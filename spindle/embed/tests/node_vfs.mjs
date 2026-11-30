@@ -6,14 +6,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { nodeRuntime } from '../../clients/js/embedded-node.mjs';
 
 const glue = process.argv[2];
 if (!glue) throw new Error('usage: node node_vfs.mjs SPINDLE_EMBED_GLUE.js');
-const spindle = createRequire(import.meta.url)(glue);
+const { wasm: spindle } = await nodeRuntime(glue);
 
 // fs, watched: which paths were opened, and which of them were fsynced.
 const paths = new Map();

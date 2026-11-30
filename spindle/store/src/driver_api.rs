@@ -80,11 +80,14 @@ pub trait Env: Send + Sync {
         effort: Effort,
         learned: Option<u32>,
     ) -> Result<Route>;
+    /// The next model request of `state`. `picture` reads a result's picture by its
+    /// digest (`Store::picture`), for the request to show (`shape::prepared_request`).
     fn request(
         &self,
         state: &TurnContinuation,
         settings: &Settings,
         learned: Option<u32>,
+        picture: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Result<PreparedRequest<Vec<u8>>>;
     fn refusal(&self, settings: &Settings, name: &str, input: &Value) -> Option<String>;
     fn app_dispatch(
@@ -135,6 +138,16 @@ pub struct Driver {
     /// or why the host offers none (over the merge limit), for the report to say.
     pub(crate) task_changes:
         std::collections::HashMap<String, std::result::Result<crate::broker::Changes, String>>,
+    /// Whether this driver's newest model request showed a result's picture, and the
+    /// provider and model that have since refused one for its images (`Step::backoff`):
+    /// requests to them show none. In memory: another run finds out again, with one
+    /// refused request.
+    pub(crate) showed_pictures: std::sync::atomic::AtomicBool,
+    pub(crate) no_pictures: Option<(String, String)>,
+    /// The pictures that came with the prompt about to start (`attach_pictures`), by
+    /// digest: its first request is made before its turn's first step keeps them in the
+    /// store, so until then they are read from here.
+    pub(crate) fresh_pictures: Vec<(String, Vec<u8>)>,
     env: Arc<dyn Env>,
     inbox: Arc<dyn Inbox>,
     observer: Arc<dyn Observer>,
@@ -159,6 +172,9 @@ impl Driver {
             until_unknown: false,
             retries: 0,
             task_changes: std::collections::HashMap::new(),
+            showed_pictures: false.into(),
+            no_pictures: None,
+            fresh_pictures: vec![],
             head: None,
             env,
             inbox,
@@ -430,6 +446,45 @@ impl Driver {
         step.next_need(revision, &state)
     }
     /// Starts a turn; a summary may be requested before its first step commits.
+    /// The pictures that come with the next prompt (what the user attached to their
+    /// message, as a model is shown it): the line its text is to end with
+    /// (`driver::pictures_line`; none: no line), by which a request finds them. Each is a
+    /// JPEG within `broker::PICTURE_SIDE` and `PICTURE_BYTES`; any other, and those past
+    /// the first `driver::ATTACHED_SHOWN`, are left out. Called for every prompt: one
+    /// without pictures forgets the last one's.
+    pub fn attach_pictures<'a>(&mut self, pictures: impl IntoIterator<Item = &'a [u8]>) -> String {
+        self.fresh_pictures.clear();
+        for bytes in pictures {
+            if self.fresh_pictures.len() == crate::driver::ATTACHED_SHOWN {
+                break;
+            }
+            if crate::broker::picture_refusal(bytes).is_some() {
+                continue;
+            }
+            let digest = crate::artifact::object_digest(bytes);
+            if !self.fresh_pictures.iter().any(|(kept, _)| *kept == digest) {
+                self.fresh_pictures.push((digest, bytes.to_vec()));
+            }
+        }
+        let digests: Vec<String> = self
+            .fresh_pictures
+            .iter()
+            .map(|(digest, _)| digest.clone())
+            .collect();
+        crate::driver::pictures_line(&digests)
+    }
+
+    /// A prompt started again in another store (a session's first request, retried in
+    /// a fresh one) takes its pictures with it: read from `store`, which kept them, for
+    /// the start that follows (`attach_pictures`).
+    pub fn carry_pictures(&mut self, store: &Store, prompt: &str) {
+        let kept: Vec<Vec<u8>> = crate::driver::attached(prompt)
+            .into_iter()
+            .filter_map(|digest| store.picture_bytes(digest))
+            .collect();
+        self.attach_pictures(kept.iter().map(|bytes| &bytes[..]));
+    }
+
     pub fn start(
         &mut self,
         store: &mut Store,

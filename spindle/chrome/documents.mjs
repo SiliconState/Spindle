@@ -230,6 +230,10 @@ function relAttr(node, local) {
   return null;
 }
 const val = (node) => attr(node, 'val');
+/** The web address a relationship links to (a hyperlink's), or null: drawn as a link,
+ * which opens from the panel or the file's tab when clicked (page.mjs); the preview's
+ * frame itself follows none. */
+const webLink = (rel) => (rel?.external && /^https?:\/\//i.test(rel.target) ? rel.target : null);
 /** An on/off property: there and not turned off. */
 const on = (node) => node != null && !['0', 'false', 'off', 'none'].includes((val(node) ?? 'true').toLowerCase());
 /** Alternate content: the first choice (the newest markup), else the fallback. */
@@ -532,8 +536,8 @@ async function inline(node, ctx) {
         const anchor = attr(element, 'anchor');
         const to = rel?.external ? rel.target : anchor ? `#${anchor}` : '';
         const text = await inline(element, ctx);
-        // Shown as a link, its address on hover; a preview follows none.
-        html += to ? `<span class="link" title="${esc(to)}">${text}</span>` : text;
+        // A web address is a link; any other is shown as one, its address on hover.
+        html += !to ? text : webLink(rel) ? `<a class="link" href="${esc(to)}">${text}</a>` : `<span class="link" title="${esc(to)}">${text}</span>`;
         break;
       }
       case 'ins': case 'moveTo': case 'smartTag': case 'customXml': case 'fldSimple': case 'bdo': case 'dir':
@@ -751,7 +755,8 @@ async function workbook(zip, main, notes) {
     // A sheet too large to read here says so; the others still show.
     const doc = await xmlPart(zip, sheet.rel.target).catch((error) => error);
     const why = doc instanceof Error ? (doc.kind === 'too_large' ? 'this sheet is too large for a preview; download the file to open it' : doc.message) : null;
-    html += `<section class="sheet">${head}${why ? `<p class="missing">Not shown: ${esc(why)}.</p>` : sheetTable(doc, { shared, formats, date1904, stale, notes })}</section>`;
+    const rels = why ? null : await relsOf(zip, sheet.rel.target).catch(() => new Map());
+    html += `<section class="sheet">${head}${why ? `<p class="missing">Not shown: ${esc(why)}.</p>` : sheetTable(doc, { shared, formats, date1904, stale, notes, rels })}</section>`;
   }
   // More than one sheet: a list of them first (links within the page).
   const index = sheets.length > 1
@@ -967,7 +972,7 @@ function columnName(n) {
   return name;
 }
 
-function sheetTable(doc, { shared, formats, date1904, stale, notes }) {
+function sheetTable(doc, { shared, formats, date1904, stale, notes, rels }) {
   const root = doc?.documentElement;
   const cells = new Map();
   let formulas = false;
@@ -1037,6 +1042,13 @@ function sheetTable(doc, { shared, formats, date1904, stale, notes }) {
     spans.set(`${r1}:${c1}`, { rows: Math.min(r2, rows) - r1 + 1, columns: Math.min(c2, columns) - c1 + 1 });
     for (let y = r1; y <= r2 && y <= rows; y++) for (let x = c1; x <= c2 && x <= columns; x++) if (y !== r1 || x !== c1) covered.add(`${y}:${x}`);
   }
+  // Cells that link to the web (a range's link, by its first cell).
+  const links = new Map();
+  for (const link of children(child(root, 'hyperlinks'), 'hyperlink')) {
+    const [from] = (attr(link, 'ref') ?? '').split(':');
+    const to = webLink(rels.get(relAttr(link, 'id')));
+    if (to) links.set(`${Number(/\d+$/.exec(from)?.[0])}:${columnOf(from)}`, to);
+  }
   let html = '<div class="scroll"><table class="grid"><thead><tr><th></th>';
   for (let x = 1; x <= columns; x++) html += `<th>${columnName(x)}</th>`;
   html += '</tr></thead><tbody>';
@@ -1048,7 +1060,8 @@ function sheetTable(doc, { shared, formats, date1904, stale, notes }) {
       const cell = cells.get(key);
       const span = spans.get(key);
       const attrs = `${span?.columns > 1 ? ` colspan="${span.columns}"` : ''}${span?.rows > 1 ? ` rowspan="${span.rows}"` : ''}${cell?.number ? ' class="num"' : ''}`;
-      html += `<td${attrs}>${cell ? esc(cell.text) : ''}</td>`;
+      const text = cell ? esc(cell.text) : '';
+      html += `<td${attrs}>${text && links.has(key) ? `<a href="${esc(links.get(key))}">${text}</a>` : text}</td>`;
     }
     html += '</tr>';
   }
@@ -1366,7 +1379,9 @@ function textBody(body, ctx, role, lists = []) {
         (attr(rPr, 'u') ?? 'none') !== 'none' && 'text-decoration:underline',
       ].filter(Boolean).join(';');
       const text = esc(child(element, 't')?.textContent ?? '');
-      runs += css ? `<span style="${css}">${text}</span>` : text;
+      const styled = css ? `<span style="${css}">${text}</span>` : text;
+      const to = webLink(ctx.rels.get(relAttr(child(rPr, 'hlinkClick'), 'id')));
+      runs += to ? `<a href="${esc(to)}">${styled}</a>` : styled;
     }
     // A bullet: as the paragraph says, else its placeholder's list styles, else the
     // master's (a body placeholder's text is bulleted unless one turns it off).

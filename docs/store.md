@@ -955,9 +955,11 @@ directory's portable files, so a session can move where no directory is shared.
 | Files | Their bytes, in manifest order |
 | Checksum | SHA-256 of everything before it |
 
-- A store's file header may be schema 19, 20 or 21 and is checked accordingly;
-  the bundle manifest itself must name 20 or 21. A schema-19 manifest is refused,
-  even though an individual schema-19 store can migrate in place.
+- A store's file header may be schema 19, 20 or 21 and is checked accordingly.
+  Since 0.1.13 the bundle manifest may name 19, 20 or 21 (`readable_image_schema`):
+  0.1.12 and some builds before it refused a manifest naming 19, though a schema-19
+  store could migrate in place. A schema-19 image is checked as it will be migrated
+  on open; the bundle is not changed.
 - **Paths**: `(tasks/<20 hex>/)*` (at most 16 levels) followed by `store/authority.sqlite`,
   `session.json`, `pack-session-id` (a native host's session pack id, so a pack keeps
   its session across moves), or, inside a task, `task.json`. At most 4096 files. A

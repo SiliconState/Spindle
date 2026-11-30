@@ -6,15 +6,15 @@
 // goes on; an unknown task is refused.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EmbeddedClient, nodeClient } from '../../clients/js/embedded-node.mjs';
+import { EmbeddedClient, nodeClient, nodeRuntime } from '../../clients/js/embedded-node.mjs';
 import { OpfsFs, adoptSlots } from '../../clients/js/opfs.mjs';
 import { KEY, call, catalog, scriptedFetch, text } from './scripted.mjs';
 
 const glue = process.argv[2];
 if (!glue) throw new Error('usage: node node_task_storage.mjs SPINDLE_EMBED_GLUE.js');
+const runtime = await nodeRuntime(glue);
 const root = fs.mkdtempSync(join(tmpdir(), 'spindle-node-task-storage-'));
 const credentials = async () => ({ authorization: `Bearer ${KEY}` });
 
@@ -76,14 +76,14 @@ async function freesATask({ client, dir: named, left }) {
 
 // Node: directories through the VFS.
 const onNode = await freesATask({
-  client: (fetch) => nodeClient({ glue, catalog: catalog(), credentials, fetch }),
+  client: (fetch) => nodeClient({ runtime, catalog: catalog(), credentials, fetch }),
   dir: (name) => join(root, name),
   left: (dir) => [join(dir, 'tasks'), join(dir, 'tasks.removing')]
     .flatMap((path) => (fs.existsSync(path) ? fs.readdirSync(path) : [])),
 });
 
 // OPFS: a pool of in-memory slots behind Web Locks.
-const wasm = createRequire(import.meta.url)(glue);
+const { wasm } = runtime;
 const held = new Set();
 Object.defineProperty(globalThis, 'navigator', {
   configurable: true,

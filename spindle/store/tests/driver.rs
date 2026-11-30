@@ -97,6 +97,7 @@ impl Env for Facts {
         state: &TurnContinuation,
         settings: &Settings,
         _: Option<u32>,
+        _: &mut dyn FnMut(&str) -> Option<String>,
     ) -> driver::Result<PreparedRequest<Vec<u8>>> {
         PreparedRequest::new(
             Identity {
@@ -388,7 +389,9 @@ fn an_admitted_prepare_replays_identical_bytes_after_settings_change() {
         &serde_json::from_slice(&store.metadata("settings").unwrap().unwrap()).unwrap(),
     )
     .unwrap();
-    let request = facts.request(&before, &settings, None).unwrap();
+    let request = facts
+        .request(&before, &settings, None, &mut |_| None)
+        .unwrap();
     let waiting = dext_core::model::ModelWait::new(request);
     let bytes = waiting.checkpoint();
     let expected_intent = waiting.start().unwrap().checkpoint();
@@ -528,6 +531,7 @@ fn app_answers_keep_files_and_state_together_and_reuse_after_reopen() {
                 directories: vec![],
                 state: Some(json!({"found":true})),
                 details: Some(json!({"private":"not-for-model"})),
+                picture: None,
             },
         )
         .unwrap();
@@ -611,6 +615,7 @@ fn app_output_limit_and_store_incarnation_survive_reopen() {
                 directories: vec![],
                 state: None,
                 details: Some(json!({"ui":"private-value"})),
+                picture: None,
             },
         )
         .unwrap();
@@ -1156,6 +1161,8 @@ fn retry_after_is_retained_exactly_and_reused_after_reopen() {
 fn retry_policy_is_scripted_without_sleeping_or_a_network() {
     for (status, seconds) in [
         (429, vec![4, 8, 16, 32, 64, 64]),
+        // Cloudflare in front of a provider that did not answer in time.
+        (522, vec![4, 8, 16, 32, 64, 64]),
         (driver::DROPPED, vec![1, 2, 4]),
     ] {
         let (_realm, mut store, _facts, mut engine) = setup();
@@ -1480,6 +1487,7 @@ fn answer(driver: &mut Driver, store: &mut Store, content: &str) {
                 directories: vec![],
                 state: None,
                 details: None,
+                picture: None,
             },
         )
         .unwrap();

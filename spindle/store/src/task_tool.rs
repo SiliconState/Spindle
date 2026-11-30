@@ -73,6 +73,7 @@ pub fn refused(why: &str) -> AppAnswer {
         directories: vec![],
         state: None,
         details: None,
+        picture: None,
     }
 }
 

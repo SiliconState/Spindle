@@ -277,6 +277,7 @@ impl driver::Env for Facts {
         state: &TurnContinuation,
         config: &Settings,
         learned: Option<u32>,
+        picture: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Result<PreparedRequest<Vec<u8>>> {
         let route = self.shape_route(&config.provider, Some(&config.model), learned)?;
         shape::prepared_request(
@@ -290,6 +291,7 @@ impl driver::Env for Facts {
                 subscription: false,
                 identity: None,
             },
+            picture,
         )
     }
     fn refusal(&self, settings: &Settings, name: &str, input: &Value) -> Option<String> {

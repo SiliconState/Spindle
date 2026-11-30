@@ -693,12 +693,16 @@ fn manifest(reader: &mut impl std::io::Read, length: usize) -> Result<Manifest, 
     }
     let manifest: Value = serde_json::from_slice(&take(reader, manifest_length)?)
         .map_err(|_| refused("its manifest is not JSON"))?;
-    let schema = manifest["schema"].as_i64().unwrap_or(-1);
-    if schema != i64::from(crate::CAPABILITIES.schema) && schema != crate::PREVIOUS_SCHEMA {
-        return Err(format!(
-            "the bundle holds schema {schema} stores; this build reads schema {}",
-            crate::CAPABILITIES.schema
-        ));
+    let schema = manifest["schema"]
+        .as_i64()
+        .ok_or_else(|| refused("its manifest has no integer store schema"))?;
+    if !crate::readable_image_schema(schema) {
+        return Err(refused(&format!(
+            "it declares store schema {schema} (this build reads {}, {} and {})",
+            crate::MIGRATED_SCHEMA,
+            crate::PREVIOUS_SCHEMA,
+            crate::SCHEMA
+        )));
     }
     let listed = manifest["files"]
         .as_array()

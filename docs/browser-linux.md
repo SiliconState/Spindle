@@ -87,6 +87,12 @@ git, the network, C extensions, programs a command saved) stays on v86.
 3. After a wasm run, `wantsV86(result, {network, compiled})` decides whether to run the command
    again on v86. A command the user stopped is never rerun.
 
+The runner tells the engine as each run starts (`onRun(session, kind, command)`), and the engine
+tells the panel, so a command's step in an open panel says on hover which Linux runs it ("In
+the wasm Linux", "In the v86 Linux", "In the wasm Linux, then the v86 Linux") (since
+0.1.13). A panel opened after a command started does not know where it ran, and a task's
+commands are not told.
+
 ```mermaid
 flowchart TD
   cmd(["A bash command of a runner: app thread"]) --> carried{"wasm Linux carried<br/>and not disabled?"}
@@ -387,10 +393,17 @@ flowchart LR
    `localhost`, `local`, `internal`, `lan`, `localdomain` or `home.arpa`; IPv4 `0/8`, `10/8`,
    `127/8`, `169.254/16`, `172.16/12`, `192.168/16`, `100.64/10` and `224/4` and above; and IPv6
    `::`-prefixed, `fc00::/7`, `fe80::/10` and `ff00::/8` addresses, NAT64 encodings of
-   local IPv4 addresses, and benchmark range `198.18.0.0/15`. Before fetching a public
+   local IPv4 addresses, and benchmark range `198.18.0.0/15`. Since 0.1.13 an IPv6
+   address is judged as `URL` writes it, whatever way it was spelled
+   (`0:0:0:0:0:0:0:1` is `::1`), the old site-local `fec0::/10` counts as local, and
+   what is no address at all is refused. Before fetching a public
    name, `resolvesLocal` checks A and AAAA answers over Cloudflare DNS-over-HTTPS
-   (Cloudflare sees the name); any returned local address is refused. Verdicts cache
-   for 30 seconds to five minutes. Failed or slow lookups pass; a transport failure
+   (Cloudflare sees the name); any returned local address is refused, and since 0.1.13
+   so is a name it knows no address for (no such name, or no A or AAAA record): only a
+   local network's or a VPN's own lookup would resolve it, and Chrome's lookup would
+   then reach it. Verdicts cache
+   for 30 seconds to five minutes. Failed or slow lookups pass (a DNS server failure
+   is a failed lookup, not an answer); a transport failure
    pauses checks for a minute. Chrome resolves the name again, so rebinding is still
    possible. This is a best-effort check, not a private-network firewall. A request to the browser's
    own extension store (Chrome's or Edge's) also gets a `403`, which says the browser never
@@ -488,8 +501,8 @@ thread is opened or created. It warms v86 then only if that thread used v86 in t
 day; a chat-only thread leaves v86 and its 512 MiB unstarted. A command that needs v86
 starts it then.
 Choosing This browser as a thread's runner explicitly warms both (`warm()`;
-`warm({v86: false})` skips v86). The engine's `onRan` callback notes on the thread when it
-last ran a command on v86. A Linux worker that has run nothing for 10 minutes is terminated
+`warm({v86: false})` skips v86). The engine's `onRun` callback notes on the thread when it
+last ran a command on v86 (and, since 0.1.13, tells the panel which Linux each command runs in; through 0.1.12 the callback was `onRan`, called after each run). A Linux worker that has run nothing for 10 minutes is terminated
 (`IDLE_MS`), giving its memory back. Sources:
 [`engine-worker.mjs`](../spindle/chrome/engine-worker.mjs) and
 [`linux-runner.mjs`](../spindle/chrome/linux-runner.mjs).
@@ -685,7 +698,7 @@ but `linux_bench.mjs` run in Node alone; none needs a provider; all but `linux_r
 | --- | --- | --- |
 | [`linux_node.mjs`](../spindle/chrome/tests/linux_node.mjs) | `node --max-old-space-size=4096 --wasm-num-compilation-tasks=2 chrome/tests/linux_node.mjs [LINUX_DIST]` | The v86 Linux in Node: commands with bash, Python and Node over a 9p workspace, writes coming back, timeouts, commands side by side in their own namespaces, the workspace kept between commands, the code bridge from all three interfaces, resuming with the browser's clock, and the network: none without it; HTTP and HTTPS through the gateway from curl, Python, Node, pip and git; never a local address; a test WISP relay. The network checks need the internet. |
 | [`linux_route.mjs`](../spindle/chrome/tests/linux_route.mjs) | `node chrome/tests/linux_route.mjs` | `wasmCanRun` and `wantsV86`, including the results a saved program refused on the wasm Linux gives; since 0.1.12, `needsV86` (kept directories with network on and off, network use in a command and in the workspace scripts and modules it reaches, a pip-installed package) and the reruns for a missing network and a compiled module. |
-| [`linux_warm.mjs`](../spindle/chrome/tests/linux_warm.mjs) | `node chrome/tests/linux_warm.mjs` | Which Linux starts ahead of a command, with stand-in workers: `warm()` starts both, `warm({ v86: false })` the wasm Linux alone, nothing without a wasm Linux; v86 starts with the first command that needs it; `onRan` says which Linux ran each command; since 0.1.10, `prepare()` makes v86's state and lets the machine go, unless a command came meanwhile; since 0.1.12, a plain command of a thread with network runs on the wasm Linux, and a compiled module reruns on v86 only in a workspace holding compiled code. |
+| [`linux_warm.mjs`](../spindle/chrome/tests/linux_warm.mjs) | `node chrome/tests/linux_warm.mjs` | Which Linux starts ahead of a command, with stand-in workers: `warm()` starts both, `warm({ v86: false })` the wasm Linux alone, nothing without a wasm Linux; v86 starts with the first command that needs it; `onRun` says which Linux each command runs in (since 0.1.13 as it starts, with the command's text; a notice that throws leaves the command alone); since 0.1.10, `prepare()` makes v86's state and lets the machine go, unless a command came meanwhile; since 0.1.12, a plain command of a thread with network runs on the wasm Linux, and a compiled module reruns on v86 only in a workspace holding compiled code. |
 | [`wasm_linux_runner.mjs`](../spindle/chrome/tests/wasm_linux_runner.mjs) | `node chrome/tests/wasm_linux_runner.mjs VMLINUX_WASM USERLAND_ROOT GUEST_BIN [CPUS]` | `WasmLinux` as a runner: workspaces, exit statuses, threads side by side, Spindle calls, timeouts, Stop, isolation (no program a command saved in its workspace, `/tmp` or home runs, `/run` takes nothing, a script run through `sh` does), and a runaway loop that only a restart ends. |
 | [`wasm_linux_python.mjs`](../spindle/chrome/tests/wasm_linux_python.mjs) | `node chrome/tests/wasm_linux_python.mjs [DIST [V86_WASM]]` | Python from the built image (since 0.1.10 its files zstd-decompressed with `V86_WASM`'s decoder, default `chrome/linux/dist/v86.wasm`): the version, Alpine's compiled modules used as they are, C modules, threads, files, `subprocess` via `posix_spawn`, asyncio, Unix sockets, the `spindle` module; since 0.1.10 also ripgrep (searching what is piped to it too), and `rg -P` refused as v86's rerun expects. |
 | [`find_paths.mjs`](../spindle/chrome/tests/find_paths.mjs) | `node chrome/tests/find_paths.mjs DIR STRING...` | Since 0.1.10: no file under `DIR`, a `.zst` one as it decompresses, holds any `STRING` (the release workflows give their machine's directories). Needs Node 22.15 or later. |

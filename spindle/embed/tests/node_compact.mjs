@@ -7,12 +7,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createRequire } from 'node:module';
-import { EmbeddedClient, nodeClient } from '../../clients/js/embedded-node.mjs';
+import { EmbeddedClient, nodeClient, nodeRuntime } from '../../clients/js/embedded-node.mjs';
 import { KEY, call, catalog, hold, scriptedFetch, text } from './scripted.mjs';
 
 const glue = process.argv[2];
 if (!glue) throw new Error('usage: node node_compact.mjs SPINDLE_EMBED_GLUE.js');
+const runtime = await nodeRuntime(glue);
 const sqlite = await import('node:sqlite').catch(() => null);
 if (!sqlite) {
   console.log(`node-compact skipped: Node ${process.versions.node} has no node:sqlite`);
@@ -20,7 +20,7 @@ if (!sqlite) {
 }
 const root = fs.mkdtempSync(join(tmpdir(), 'spindle-node-compact-'));
 const credentials = async () => ({ authorization: `Bearer ${KEY}` });
-const client = (fetch) => nodeClient({ glue, catalog: catalog(), credentials, fetch });
+const client = (fetch) => nodeClient({ runtime, catalog: catalog(), credentials, fetch });
 const MIB = 1024 * 1024;
 
 /** Leaves `mib` MiB of free pages in the store at `database` (closed). */
@@ -115,7 +115,7 @@ await turn.catch(() => {});
 await c.close();
 
 // A session in memory (kept nowhere on disk): nothing to give back, and it stays open.
-const wasm = createRequire(import.meta.url)(glue);
+const { wasm } = runtime;
 const memory = new EmbeddedClient({ wasm, catalog: catalog(), credentials, fetch: scriptedFetch([text('in memory')]) });
 await memory.create('kept-in-memory', 'fake');
 await memory.prompt('kept-in-memory', 'hello');

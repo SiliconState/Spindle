@@ -11,7 +11,7 @@
 //   --dir DIR       the session directory (default ./spindle-try); created if missing
 //   --import FILE   first continue the session bundle FILE in DIR (DIR must be new)
 //   --export FILE   after the prompt, move the session into the bundle FILE
-//   --glue FILE     the package's Node glue (default: the kit's node/spindle_embed.js)
+//   --glue FILE     the package's glue (default: the kit's web/spindle_embed.js)
 //
 // The key comes from SPINDLE_KEY and stays in this process: the app adds it to each
 // request; Spindle never sees or stores it.
@@ -25,7 +25,7 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const clients = [join(here, '../clients'), join(here, '../../clients/js')].find((dir) =>
   fs.existsSync(join(dir, 'embedded-node.mjs')),
 );
-const { nodeClient, SpindleError } = await import(join(clients, 'embedded-node.mjs'));
+const { nodeClient, nodeRuntime, SpindleError } = await import(join(clients, 'embedded-node.mjs'));
 const { bundleFacts } = await import(join(clients, 'embedded.mjs'));
 
 const options = { dir: './spindle-try', words: [] };
@@ -37,14 +37,14 @@ while (args.length) {
 }
 const prompt = options.words.join(' ');
 const dir = resolve(options.dir);
-const glue = options.glue ? resolve(options.glue) : join(here, '../node/spindle_embed.js');
-if (!fs.existsSync(glue)) throw new Error(`no Node glue at ${glue}; build the kit (embed/kit.sh) or pass --glue`);
+const glue = options.glue ? resolve(options.glue) : join(here, '../web/spindle_embed.js');
+if (!fs.existsSync(glue)) throw new Error(`no glue at ${glue}; build the kit (embed/kit.sh) or pass --glue`);
 const catalogFile = options.catalog ?? join(homedir(), '.dext', 'providers.json');
 const catalog = fs.existsSync(catalogFile) ? JSON.parse(fs.readFileSync(catalogFile, 'utf8')) : undefined;
 const key = process.env.SPINDLE_KEY;
 
 const client = nodeClient({
-  glue,
+  runtime: await nodeRuntime(glue),
   catalog,
   // Only the key: the package says where it goes for each provider (from the catalog).
   credentials: async () => {

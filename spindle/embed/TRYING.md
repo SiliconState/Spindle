@@ -20,9 +20,13 @@ cd spindle
 embed/kit.sh                 # or: embed/kit.sh /path/to/wasm-bindgen OUT_DIR
 ```
 
-The kit (`embed/kit/` by default) holds the package for Node (`node/`) and browsers
-(`web/`), the JavaScript clients (`clients/`), an example (`examples/try_node.mjs`) and
-this guide.
+The kit (`embed/kit/` by default) holds the package (`web/`: one wasm and one glue, which
+Node, Electron and browsers all run), the JavaScript clients (`clients/`), an example
+(`examples/try_node.mjs`) and this guide.
+
+Or skip the build: a release's `spindle-embed-VERSION.tgz` (section 4) is this same
+folder. `tar xzf` unpacks it as `package/`, where the commands below run as they do in
+`embed/kit`.
 
 ## 2. Run a session in Node
 
@@ -70,12 +74,30 @@ example `builtin_tools: files`).
 
 ## 4. In your own app
 
+The kit is a package, and nothing in it needs a Rust toolchain. Each release of
+Spindle for Browser carries it as a tarball (the same folder as the kit, this guide and
+the examples included), which npm installs by its address; or pack the kit you built.
+It is on no registry: its `package.json` is private, so none takes it by mistake.
+
+```sh
+# From a release (VERSION as the release names it, 0.1.13 or later):
+npm install https://github.com/SiliconState/Spindle/releases/download/browser-vVERSION/spindle-embed-VERSION.tgz
+# Or from your own kit:
+npm pack ./embed/kit                # spindle-embed-VERSION.tgz
+cd /path/to/your/app && npm install /path/to/spindle-embed-VERSION.tgz
+```
+
+The release's page has the tarball's SHA-256 beside it (`spindle-embed-VERSION.tgz.sha256`),
+and `gh attestation verify spindle-embed-VERSION.tgz -R SiliconState/Spindle` checks where
+it was built. The package's API may change from one version to the next: read a
+release's notes before moving an app to it.
+
 ```js
-import { fileURLToPath } from 'node:url';
-import { nodeClient } from './clients/embedded-node.mjs';
+import { nodeClient, nodeRuntime } from 'spindle-embed';
 
 const spindle = nodeClient({
-  glue: fileURLToPath(new URL('./node/spindle_embed.js', import.meta.url)),
+  // The package, running (its own glue and wasm): one runtime serves any number of clients.
+  runtime: await nodeRuntime(),
   // Only the key: the package says where it goes for each provider, from the catalog.
   credentials: async () => ({ key: KEY }),
 });
@@ -130,8 +152,10 @@ and only requests from its own page.
    tab on the same session is refused while the first has it.
 
 In your own app, run the client in a Dedicated Worker over http(s) with `storage:
-'opfs'`, `pool: () => openOpfsPool()` and the `web/` package (call its `init()` first),
-and send its requests through your own relay (see `examples/browser/worker.mjs`).
+'opfs'`, `pool: () => openOpfsPool()` and a runtime of the `web/` package
+(`createRuntime({ glue })` in `clients/runtime.mjs`, given the address of
+`web/spindle_embed.js`: its `wasm` is the client's), and send its requests through your
+own relay (see `examples/browser/worker.mjs`).
 
 **The automated real-browser test** runs all of this against a real provider in a real
 browser, with every step checked and every model request counted at the relay:
@@ -167,9 +191,12 @@ is fine.
 
 ## Limits
 
-- Not available inside an app: background tasks, `max_usd` budgets, `usage`/`doctor`,
-  session packs, `run_code`, background jobs.
+- Not offered inside an app: `doctor` and the plain `export`; `docs/API.md` 6.4 says what
+  is, and under which settings (tasks, spending limits, scripts and their runner).
 - Untested: Electron, Safari, Firefox, macOS.
-- The package is about 5 MB of wasm (1.8 MB compressed).
-- This `spindle` upgrades older sessions it opens (schema 14-18 to 19): do not point it
+- The package is about 7 MB of wasm (2.2 MB as the packed tarball, clients included).
+- Spindle is MIT licensed. The wasm also holds the Rust crates it is built from (each
+  under its own license: MIT, Apache-2.0 and like permissive ones, at the versions in
+  the repository's `Cargo.lock`) and SQLite (public domain).
+- This `spindle` upgrades older sessions it opens (schema 14-19 to 20): do not point it
   at sessions an older installed Spindle still uses.

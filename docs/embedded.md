@@ -87,9 +87,12 @@ the wasm-bindgen CLI that generates the JavaScript glue must match it exactly.
 Requirements: the Rust target `wasm32-unknown-unknown`, clang (which compiles SQLite for that
 target), the wasm-bindgen CLI at the pinned version, and Node 20 or newer.
 
-[`embed/kit.sh`](../spindle/embed/kit.sh) (run from the `spindle` directory) checks the
-CLI version against the crate's pin, builds the release wasm, generates both glue
-targets and assembles a folder:
+[`embed/kit.sh`](../spindle/embed/kit.sh) (run from the `spindle` directory) builds the
+release wasm, generates its glue with [`embed/glue.sh`](../spindle/embed/glue.sh) (which
+checks the CLI version against the crate's pin) and assembles a folder. Since 0.1.13
+there is one glue, wasm-bindgen's `--target web` module, which Node, Electron and
+browsers all run (through 0.1.12 the kit also had a `--target nodejs` glue in `node/`),
+and the folder is an npm package:
 
 ```sh
 embed/kit.sh [WASM_BINDGEN_CLI] [OUT_DIR]   # OUT_DIR defaults to embed/kit
@@ -97,11 +100,11 @@ embed/kit.sh [WASM_BINDGEN_CLI] [OUT_DIR]   # OUT_DIR defaults to embed/kit
 
 | Kit path | Contents |
 | --- | --- |
-| `node/` | `wasm-bindgen --target nodejs` glue and the wasm (`spindle_embed.js`, `spindle_embed_bg.wasm`) |
-| `web/` | `wasm-bindgen --target web` module; call its `init()` before use |
-| `clients/` | `common.mjs`, `embedded.mjs`, `embedded-node.mjs`, `embedded.d.mts`, `opfs.mjs`, `spindle.mjs` |
+| `web/` | The glue and the wasm (`spindle_embed.js`, `spindle_embed_bg.wasm`); a [runtime](#the-runtime) starts them |
+| `clients/` | `common.mjs`, `embedded.mjs`, `embedded-node.mjs`, `runtime.mjs`, `opfs.mjs`, `spindle.mjs`, and the types `embedded.d.mts`, `embedded-node.d.mts`, `runtime.d.mts` |
 | `examples/` | `try_node.mjs`, `relay.mjs`, `browser/` (page and worker) |
 | `TRYING.md` | A hands-on guide |
+| `package.json`, `LICENSE` | The package's name (`spindle-embed`), version (the release's) and entry points |
 
 [`embed/tests/package.sh`](../spindle/embed/tests/package.sh) builds the debug wasm the
 same way into a temporary folder, runs every `embed/tests/node_*.mjs` (helpers named
@@ -109,6 +112,67 @@ same way into a temporary folder, runs every `embed/tests/node_*.mjs` (helpers n
 Chromium binary) enables the browser test, and `SPINDLE_BIN` (a native `spindle`)
 enables the cross-host cases: the remote runner, in-place moves, and a native host
 continuing a browser export. See [testing.md](testing.md).
+
+### Install the package
+
+Since 0.1.13 the kit is a package an app installs, and nothing in it needs a Rust
+toolchain. Each release of Spindle for Browser carries it as
+`spindle-embed-VERSION.tgz` (with its SHA-256 and a build attestation), built from the
+release's tag by [`browser-release.yml`](../.github/workflows/browser-release.yml). npm
+installs a tarball by its address, or from a file:
+
+```sh
+npm install https://github.com/SiliconState/Spindle/releases/download/browser-vVERSION/spindle-embed-VERSION.tgz
+# or a kit you built yourself:
+npm pack ./embed/kit && npm install ./spindle-embed-VERSION.tgz
+```
+
+The package is on no registry: its `package.json` is marked private, so `npm publish`
+refuses it. Its API may change from one version to the next. Its entry points:
+
+| Import | Is |
+| --- | --- |
+| `spindle-embed` | [`embedded-node.mjs`](../spindle/clients/js/embedded-node.mjs): `nodeClient`, `nodeRuntime`, `createRuntime`, `EmbeddedClient`, `bundleFacts`, `remoteRunner`, `SpindleError` |
+| `spindle-embed/clients/NAME` | Any file of `clients/`, for example `clients/embedded.mjs` and `clients/runtime.mjs` (a browser worker, which must not import Node's modules), `clients/opfs.mjs`, `clients/spindle.mjs` (the `spindle api` client) |
+| `spindle-embed/web/NAME` | The glue and the wasm, for a bundler or a server that serves them to a worker |
+
+[`embed/tests/pack.sh`](../spindle/embed/tests/pack.sh) is the proof: it builds the kit,
+packs it, installs the tarball into an empty project and runs
+[`packed.mjs`](../spindle/embed/tests/packed.mjs) there with no Rust toolchain on `PATH`
+(turns, a reopen, an owner killed with a request on its way, a move out). With
+`SPINDLE_BIN` a native `spindle` continues the session's bundle, and with
+`SPINDLE_BROWSER` and `SPINDLE_DIST` Spindle for Browser imports and continues it too.
+With `SPINDLE_PACKED=DIR` the tarball it tested is left in `DIR`: that is the one a
+release attaches.
+
+### The runtime
+
+A runtime is a running copy of the package: its glue over an instance of its wasm
+([`runtime.mjs`](../spindle/clients/js/runtime.mjs), types in
+[`runtime.d.mts`](../spindle/clients/js/runtime.d.mts); since 0.1.13). The extension, Node
+apps and the tests all start the package through it.
+
+- `createRuntime({ glue, module })` resolves to `{ wasm, module, memory, drop() }`. `glue`
+  is the absolute address of `spindle_embed.js`. `module` is the compiled wasm (a
+  `WebAssembly.Module` or a promise of one); without it the `spindle_embed_bg.wasm` beside
+  the glue is fetched and compiled while the glue loads, which is what a browser does.
+- `nodeRuntime(glue, { module })` in `embedded-node.mjs` is the same for Node, whose
+  `fetch` reads no files: it reads the wasm from disk. `glue` is a path and defaults to
+  the package's own `web/spindle_embed.js`.
+- `wasm` is what `EmbeddedClient` takes as its `wasm` option. One runtime serves any
+  number of clients.
+- `memory` is the instance's `WebAssembly.Memory`, and `drop()` lets the instance go.
+  Wasm memory only grows, so an app whose sessions rest gives a grown instance's memory
+  back by closing its clients, making a fresh runtime from the same `module` (nothing is
+  compiled again) and dropping the old one; sessions are in storage, so nothing is lost.
+  Nothing made of a dropped runtime may be used again. Spindle for Browser does this
+  after a rest once its instance has grown past 64 MiB (see
+  [chrome.md](chrome.md#sessions-in-opfs)).
+
+wasm-bindgen's glue keeps one instance per module, and a module is never unloaded, so
+each runtime imports its own copy of the glue (the same file under an address with
+`?runtime=N`), and `glue.sh` appends `__spindleDrop` to the glue so that a copy can let
+go of its instance and the views of its memory.
 
 ### The wasm-bindgen surface
 
@@ -138,15 +202,17 @@ message, and API faults use the fault's kind.
 
 ### Node or Electron
 
-[`embedded-node.mjs`](../spindle/clients/js/embedded-node.mjs) exports `nodeClient`,
-which loads the Node glue, installs `node:fs`, resolves each `dir` with
+[`embedded-node.mjs`](../spindle/clients/js/embedded-node.mjs) exports `nodeRuntime`
+(the package, running; see [The runtime](#the-runtime)) and `nodeClient`, which takes
+one as `runtime`, installs `node:fs`, resolves each `dir` with
 `path.resolve`, and names the owner in lock files as `pid <pid> on <hostname>`.
+Through 0.1.12 `nodeClient` took `glue`, the path of the Node glue, in place of `runtime`.
 
 ```js
-import { nodeClient } from './clients/embedded-node.mjs';
+import { nodeClient, nodeRuntime } from 'spindle-embed';   // or './clients/embedded-node.mjs' in a kit
 
 const spindle = nodeClient({
-  glue: '/absolute/path/to/kit/node/spindle_embed.js',
+  runtime: await nodeRuntime(),   // the package's own glue and wasm
   credentials: async () => ({ key: process.env.PROVIDER_KEY }),
 });
 spindle.on('event', (event) => {
@@ -165,14 +231,16 @@ import or export a bundle (`--import FILE`, `--export FILE`).
 ### Browser worker
 
 OPFS synchronous file access exists only in a Dedicated Worker, so the client runs
-there and uses the `web/` module:
+there, on a runtime of the same `web/` glue (through 0.1.12 the worker imported the glue
+and called its `init()` itself):
 
 ```js
-import init, * as wasm from './web/spindle_embed.js';
 import { EmbeddedClient } from './clients/embedded.mjs';
+import { createRuntime } from './clients/runtime.mjs';
 import { openOpfsPool } from './clients/opfs.mjs';
 
-await init({ module_or_path: new URL('./web/spindle_embed_bg.wasm', import.meta.url) });
+// The glue's address; the wasm beside it is fetched and compiled.
+const { wasm } = await createRuntime({ glue: new URL('./web/spindle_embed.js', import.meta.url) });
 const client = new EmbeddedClient({
   wasm,
   storage: 'opfs',
@@ -207,7 +275,7 @@ overlap, and each returns a Promise of its result. `prompt`, `resume`, `retry`,
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `wasm` | required | The wasm-bindgen module: the Node glue, or the web module after `init()` |
+| `wasm` | required | The package's wasm-bindgen module, running: a runtime's `wasm` (see [The runtime](#the-runtime)) |
 | `storage` | `'memory'` | `'memory'`, `'node'` or `'opfs'` (see [Storage](#storage)) |
 | `storageOptions` | `{}` | `{ journal: 'wal' \| 'delete', note }`; `note` names this owner in Node lock files. The journal defaults to `wal`, the note to `spindle-embed` |
 | `fs`, `platform` | none, `'linux'` | `storage: 'node'`: the `node:fs` module (or an object with the same synchronous methods) and `process.platform` |
@@ -228,7 +296,7 @@ overlap, and each returns a Promise of its result. `prompt`, `resume`, `retry`,
 | `create(dir, provider, settings)` | `create`; registered app tools are offered unless `settings.tools` is given |
 | `open(dir)`, `status(dir, { history })`, `closeSession(dir)` | `open`, `status`, `close`. `closeSession` also waits for an OPFS session's Web Lock to be released. `status` with `history: {from}` adds `history` (as the `history` method reads the head's, from message `from` on), both from one read of the head |
 | `restSession(dir)` | `rest` (embedded only): the session's store rests (`closed=1` written while it stays open), so an app stopped before closing it (a browser quit) leaves it as a clean close does; nothing for a session that runs or is not open here. The next method that may write ends the rest. `{session, rested}` |
-| `prompt(dir, text, { files, state, expectedHead })` | `prompt` |
+| `prompt(dir, text, { files, state, pictures, expectedHead })` | `prompt`. Since 0.1.13, `pictures` is what the sender attached, as a model that takes images is shown it with the message: base64 JPEGs, at most four, each within 1568 pixels on its longer side and 1 MiB. An empty list shows none; left out, those of `files` that are already such JPEGs are shown (see [API.md](API.md#pictures-with-a-prompt)) |
 | `resume(dir, { expectedHead, until })` | `continue` |
 | `retry(dir, { expectedHead })`, `rewind(dir, revision, { expectedHead })` | `retry`, `rewind` |
 | `stop(dir)`, `steer(dir, text, { now })` | `stop`, `steer` (`now` asks for queued messages to be read now, cutting a streaming reply) |
@@ -274,7 +342,10 @@ The package test checks this contract with pinned TypeScript (see [testing.md](t
 
 `tool(definition)` registers an app tool with the same fields and answer shaping as
 the other clients' ([clients.md](clients.md#app-tools)); sessions this client creates
-offer it. The handler's `call` is the `app_tool` event with two more fields:
+offer it. Since 0.1.13 an answer may carry `picture`, a base64 JPEG a model that takes
+images sees with the result ([API.md](API.md#app-tool-answer)); Spindle for Browser's
+`screenshot` tool answers with one. The handler's `call` is the `app_tool` event with
+two more fields:
 
 - `call.session`: the session's `dir`. A task's call is announced among the
   session's own events, its `call.call` beginning `tasks/<task key>/` (once per level
@@ -748,7 +819,7 @@ JSON). Reading checks the framing, then the manifest and the layout it describes
 (every path, none twice, the session's own store, each sidecar beside a store) before
 any file is taken, then every digest and every store (as a full check would); stores
 use schema 20 or 21, or an individual schema-19 store which migrates on open. The
-bundle manifest must name 20 or 21; a manifest naming 19 is refused. Each `session.json` is rebuilt
+bundle manifest may name 19, 20 or 21 (since 0.1.13; 0.1.12 refused one naming 19). Each `session.json` is rebuilt
 from its store's own settings, and settings over 4 MiB are refused before they are
 kept. The package reads a bundle in memory, and all of this happens before it writes
 any file. A native host instead unpacks the bundle into a private staging directory

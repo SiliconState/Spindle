@@ -339,6 +339,7 @@ fn answer(content: String, failed: bool, files: Changes) -> AppAnswer {
         directories: files.3,
         state: None,
         details: None,
+        picture: None,
     }
 }
 

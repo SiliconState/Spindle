@@ -36,7 +36,7 @@
       <input id="thread-search" type="search" placeholder="Search threads" autocomplete="off" spellcheck="false">
     </div>
     <nav id="threads" aria-label="Threads"></nav>
-    <label class="import-row"><input id="import-file" type="file" accept=".spindle" hidden><span data-icon="upload" data-size="14"></span><span>Import a .spindle thread</span></label>
+    <label class="import-row"><input id="import-file" type="file" accept=".spindle" class="sr-only"><span data-icon="upload" data-size="14"></span><span>Import a .spindle thread</span></label>
   </section>
   <section id="thread" hidden aria-label="Conversation">
     <div id="history"></div>
@@ -179,7 +179,7 @@
             <div class="sub-body">
               <p id="catalog-state" class="note"></p>
               <div class="confirm-actions">
-                <label class="button-like"><input id="catalog-file" type="file" accept=".json,application/json" hidden><span>Import providers.json</span></label>
+                <label class="button-like"><input id="catalog-file" type="file" accept=".json,application/json" class="sr-only"><span>Import providers.json</span></label>
                 <button id="catalog-builtin" type="button">Use the built-ins</button>
               </div>
             </div>
@@ -294,7 +294,7 @@
       <div class="fold-body padded">
         <p class="field-label" id="theme-heading">Theme</p>
         <div id="theme-choice" class="seg" role="group" aria-labelledby="theme-heading">
-          <button type="button" data-mode="paper">Paper</button><button type="button" data-mode="light">Light</button><button type="button" data-mode="dim">Dim</button><button type="button" data-mode="system">System</button>
+          <button type="button" data-mode="paper">Paper</button><button type="button" data-mode="light">Light</button><button type="button" data-mode="dim">Dim</button><button type="button" data-mode="dark">Dark</button><button type="button" data-mode="system">System</button>
         </div>
         <p class="field-label" id="texture-heading">Background</p>
         <div id="texture-choice" class="seg seg-2" role="group" aria-labelledby="texture-heading">

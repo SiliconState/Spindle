@@ -1,11 +1,11 @@
 // The real-browser test's worker: the package's EmbeddedClient over OPFS, its model
 // requests through the relay that served the page (the relay's catalog, and its marker
 // in place of the key). The page calls client methods by name and hears every event.
-import init, * as wasm from '../../web/spindle_embed.js';
 import { EmbeddedClient } from '../../clients/embedded.mjs';
+import { createRuntime } from '../../clients/runtime.mjs';
 import { openOpfsPool } from '../../clients/opfs.mjs';
 
-await init({ module_or_path: new URL('../../web/spindle_embed_bg.wasm', import.meta.url) });
+const { wasm } = await createRuntime({ glue: new URL('../../web/spindle_embed.js', import.meta.url) });
 const [{ marker }, catalog] = await Promise.all(['/relay/config', '/relay/catalog'].map(async (path) => {
   const response = await fetch(path);
   if (!response.ok) throw new Error(`${path} answered ${response.status}`);

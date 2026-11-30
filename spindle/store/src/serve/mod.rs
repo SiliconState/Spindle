@@ -1410,6 +1410,10 @@ impl Host {
                 }
             };
         }
+        // (Its pictures too: one that is gone refuses the command, not the turn.)
+        if kind == "say" {
+            pictures_in(&self.dir(id).join("uploads"), &data["pictures"]).map_err(bad)?;
+        }
         if kind == "update" && self.source.is_none() {
             return Err(bad("self-edit is not configured on this host"));
         }
@@ -2003,7 +2007,16 @@ impl Host {
                         "new" => session.prompt(&prompt),
                         "say" => self
                             .attachments(id, &data["attachments"])
-                            .and_then(|files| session.prompt_with_files(&prompt, files)),
+                            .and_then(|files| {
+                                // What was attached, as a model is shown it (unsaid:
+                                // the files that are such pictures as they are).
+                                let dir = self.dir(id).join("uploads");
+                                session.pictures_with_next_prompt(pictures_in(
+                                    &dir,
+                                    &data["pictures"],
+                                )?);
+                                session.prompt_with_files(&prompt, files)
+                            }),
                         "continue" if data["until"] == "unknown" => session.resume_until_unknown(),
                         "continue" => session.resume(),
                         "task_start" => {
@@ -2623,6 +2636,14 @@ impl Host {
                     stop = Some(agent::stop_text(kind));
                 }
                 messages = state.transcript().map_err(|_| spindle_store::Error::Incompatible)?.messages;
+                // (A message as it was written: without the engine's line for its pictures.)
+                for message in messages.iter_mut().filter(|message| message.role == "user") {
+                    for block in &mut message.content {
+                        if let dext_transcript::Block::Text { text } = block {
+                            text.truncate(agent::unpictured(text).len());
+                        }
+                    }
+                }
                 for effect in state.pending_effects().map_err(|_| spindle_store::Error::Incompatible)? {
                     match effect {
                         dext_transcript::turn::Effect::Tool {call,..} => pending.push(json!({"id":call.id,"name":call.name,"input":call.input})),
@@ -2867,6 +2888,36 @@ fn upload_into(
             err(error)
         })?;
     Ok(json!({"digest":digest,"size":bytes.len()}))
+}
+
+/// A `say` command's `pictures` (what its sender attached, as a model that takes images
+/// is shown it): the uploads of these digests, in `dir`. None when the command says
+/// none (`Session::pictures_with_next_prompt`).
+fn pictures_in(dir: &Path, list: &Value) -> Result<Option<Vec<Vec<u8>>>> {
+    let list = match list {
+        Value::Null => return Ok(None),
+        Value::Array(list) if list.len() <= MAX_ATTACHMENTS => list,
+        _ => {
+            return Err(format!(
+                "`pictures` lists at most {MAX_ATTACHMENTS} upload digests"
+            ));
+        }
+    };
+    list.iter()
+        .map(|digest| {
+            let digest = digest
+                .as_str()
+                .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+                .ok_or("`pictures` lists upload digests")?;
+            let bytes = std::fs::read(dir.join(digest))
+                .map_err(|_| "the upload for a picture is gone; attach it again")?;
+            match hash(&bytes) == digest {
+                true => Ok(bytes),
+                false => Err("the upload for a picture changed; attach it again".into()),
+            }
+        })
+        .collect::<Result<_>>()
+        .map(Some)
 }
 
 /// Attachments `[{path, digest}]` read back from the uploads directory `dir` and

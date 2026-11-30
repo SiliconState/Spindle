@@ -7,11 +7,13 @@ export function catalog() {
   return { version: 4, active_provider: 'fake', providers: [{
     id: 'fake', display_name: 'Fake', api_provider: 'openai',
     request_contract: 'openai-chat-completions', base_url: 'https://fake.invalid/v1',
-    default_model: 'fake-model', models: ['fake-model', 'small-model'], requires_api_key: true,
-    // small-model keeps about 37 KiB of history before a turn compacts it.
+    default_model: 'fake-model', models: ['fake-model', 'small-model', 'seeing-model'], requires_api_key: true,
+    // small-model keeps about 37 KiB of history before a turn compacts it; seeing-model
+    // takes images.
     model_specs: {
       'fake-model': { context_window: 200000, max_output_tokens: 4096 },
       'small-model': { context_window: 20000, max_output_tokens: 4096 },
+      'seeing-model': { context_window: 200000, max_output_tokens: 4096, capabilities: { image_input: true } },
     },
   }] };
 }

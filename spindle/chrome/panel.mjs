@@ -9,7 +9,7 @@ import { BUNDLE_MOST } from './host-moves.mjs';
 import { FRAMED, containment, documentFrame, downloadName, kindOf, pageOf, pdfShows, pictureBlob, previewFrame, previewNote, saveFile, svgPage, typeOf } from './page.mjs';
 import { MAX_DOCUMENT, documentPage } from './documents.mjs';
 import { mdNodes } from './markdown.mjs';
-import { CHANNEL, accessFor, keepPreviewChoice, keysOf, merge, previewChoice, read, remove, startEngine, take, write, REQUESTS, answersFor } from './shared.mjs';
+import { CHANNEL, accessFor, keepPreviewChoice, keepsSecrets, keysOf, merge, previewChoice, read, remove, startEngine, take, write, REQUESTS, answersFor } from './shared.mjs';
 import { CHATGPT_USAGE, connectInTab, flowOf, planSignIn, signInInTab, signInSites } from './signin.mjs';
 import { clock, describe, duration, elapsed, isNotes, isScratch, isSpan, partsFrom, retried, shownName, tabsFrom, taskTitle } from './steps.mjs';
 
@@ -275,6 +275,7 @@ channel.onmessage = ({ data }) => {
     renderAsking();
   }
   else if (data?.type === 'linux') onLinux(data);
+  else if (data?.type === 'linux_run') onLinuxRun(data);
   else if (data?.type === 'host' || data?.type === 'sites' || data?.type === 'relay') {
     if (engine) engine[data.type] = data[data.type];
     if ($('settings-dialog').open) renderCommands();
@@ -350,6 +351,12 @@ async function askRestartEngine() {
 const threads = new Map();
 /** The open thread's id (null: the thread list). */
 let current = null;
+/** Which Linux ran each command step this panel saw start (v86 after the wasm Linux when
+ * that lacked what it needed), said on the step's row when hovered; by `linuxKey`. */
+const linuxOf = new Map();
+/** A command step's key there: its thread, call id and command (a provider may number each
+ * response's calls afresh, so an id alone can come again). */
+const linuxKey = (card) => `${current}\u0000${card.dataset.id}\u0000${card.input?.command ?? card.input?.code ?? ''}`;
 /** Providers with a saved key (never the keys themselves). */
 let keyed = new Set();
 const STATES = { idle: 'ready', running: 'running', stopped: 'stopped', failed: 'failed', interrupted: 'interrupted', moved: 'moved out' };
@@ -1648,7 +1655,9 @@ function relabel(card) {
   card.pageUrl = url ?? null;
   // A page step's page, for screen readers (the row shows its site's icon).
   card.row.where.textContent = short !== label && (domain || title) ? ` on ${domain || title}` : '';
-  card.row.summary.title = [label, title && title !== domain ? title : null, url].filter(Boolean).join('\n');
+  const linux = card.dataset.id ? linuxOf.get(linuxKey(card)) : null;
+  card.row.summary.title = [label, title && title !== domain ? title : null, url, linux && `In the ${linux.join(' Linux, then the ')} Linux`]
+    .filter(Boolean).join('\n');
   const place = card.row.icon;
   const shows = state === 'running' ? 'spinner'
     : state === 'failed' ? (card.classList.contains('retried') ? 'retry' : 'x')
@@ -2221,7 +2230,7 @@ async function previewInto(body, id, path, options = {}) {
       // A choice just made is kept for the version it was made on.
       if (options.allowed && page.version && (options.allowed.version ?? page.version) === page.version) await keepPreviewChoice(id, path, page.version, options.allowed).catch(() => {});
       const again = (allowed) => newest() && previewInto(body, id, path, { ...options, allowed });
-      const frame = previewFrame(page, path, { refused: () => again(options.allowed) });
+      const frame = previewFrame(page, path, { refused: () => again(options.allowed), open: (file, behind) => chrome.tabs.create({ url: viewUrl(id, file), active: !behind }) });
       frame.className = 'file-frame';
       body.replaceChildren(frame);
       const note = el('p', 'note file-web');
@@ -3501,26 +3510,20 @@ function renderBudget(thread) {
   sheet.compactTyped = false;
   const shownCompact = (tokens) => (tokens ? String(Math.round(tokens / 1000)) : '');
   $('model-compact').value = '';
+  $('budget-note').textContent = 'Per thread, tasks included';
   if (!thread) {
     sheet.compact = choice.compact_tokens === undefined ? 256_000 : choice.compact_tokens;
     $('model-compact').value = shownCompact(sheet.compact);
-  } else {
-    ask('spend', { id: thread.id }).then((spend) => {
-      if (sheet.thread !== thread.id) return;
-      sheet.compact = spend.compact_tokens ?? null;
-      if (!sheet.compactTyped) $('model-compact').value = shownCompact(sheet.compact);
-    }).catch(() => {});
-  }
-  $('budget-note').textContent = 'Per thread, tasks included';
-  if (!thread) {
     sheet.budget = choice.max_usd ?? null;
     $('model-budget').value = choice.max_usd ?? '';
     return;
   }
   ask('spend', { id: thread.id }).then((spend) => {
     if (sheet.thread !== thread.id) return;
+    sheet.compact = spend.compact_tokens ?? null;
     sheet.budget = spend.max_usd ?? null;
     // What the user typed meanwhile stays.
+    if (!sheet.compactTyped) $('model-compact').value = shownCompact(sheet.compact);
     if (!sheet.budgetTyped) $('model-budget').value = spend.max_usd ?? '';
     const others = [spend.subscription && `${spend.subscription} by subscription`, spend.unpriced && `${spend.unpriced} with no known price`, spend.unknown && `${spend.unknown} whose outcome is unknown`].filter(Boolean);
     $('budget-note').textContent = `Per thread, tasks included · ${money(spend.usd)} spent`;
@@ -3590,7 +3593,7 @@ $('model-apply').onclick = () => {
     const compactChanged = sheet.compact === undefined ? compactAt != null : compactAt !== sheet.compact;
     const changes = { provider, model, effort, ...(moved && { runner }), ...(networkChange && { network }), ...(budgetChanged && { max_usd: budget }), ...(compactChanged && { compact_tokens: compactAt }), ...(tasksChanged && { tasks: sheet.tasks }) };
     const limit = `${budgetChanged ? (budget == null ? ', no spending limit' : `, a US$${budget} spending limit`) : ''}${compactChanged ? (compactAt ? `, history compacting past ${compactAt / 1000}K tokens` : ', history compacting at the model\'s window') : ''}`;
-    const also = `${moved ? `, ${where}` : ''}${networkChange ? (network ? ', commands with network' : ', commands without network') : ''}${tasksChanged ? (sheet.tasks ? ', tasks on' : ', tasks off') : ''}${limit}.${refused ? " ${BROWSER} did not give access to sites, so the thread's network stays off." : ''}`;
+    const also = `${moved ? `, ${where}` : ''}${networkChange ? (network ? ', commands with network' : ', commands without network') : ''}${tasksChanged ? (sheet.tasks ? ', tasks on' : ', tasks off') : ''}${limit}.${refused ? ` ${BROWSER} did not give access to sites, so the thread's network stays off.` : ''}`;
     if (halted) {
       const { from } = await ask('restart', { id: thread.id, changes });
       // The conversation as it is now: from the stopped request, or the turn started over.
@@ -4146,6 +4149,25 @@ function onLinux(state) {
   }
 }
 
+/** A command of the open thread started in a Linux: its step says which. That is the
+ * running step whose command it is (after the lines the package puts first, such as `set -o
+ * pipefail`; a run_code step's by its code), or a background job's (start_job), whose step
+ * was done when its command started. */
+function onLinuxRun({ thread, kind, command }) {
+  if (thread !== current) return;
+  const ours = (asked) => typeof asked === 'string' && asked && (command === asked || command.endsWith(`\n${asked}`));
+  const steps = [...document.querySelectorAll('#history .tool[data-id]')]
+    .filter((card) => ours(card.input?.command) || (card.input?.code && command.includes(card.input.code)));
+  const step = steps.findLast((card) => card.classList.contains('running'))
+    ?? steps.findLast((card) => card.dataset.tool === 'start_job');
+  if (!step) return;
+  const key = linuxKey(step);
+  const kinds = linuxOf.get(key) ?? [];
+  if (kinds.at(-1) !== kind) linuxOf.set(key, [...kinds, kind]);
+  if (linuxOf.size > 2000) linuxOf.delete(linuxOf.keys().next().value);
+  relabel(step);
+}
+
 /** The computer this browser runs on, in a word (a name for it on the user's host). */
 function platformName() {
   const said = navigator.userAgentData?.platform || navigator.platform || '';
@@ -4154,6 +4176,22 @@ function platformName() {
   if (/cros|chrome ?os/i.test(said)) return 'ChromeOS';
   if (/linux/i.test(said)) return 'Linux';
   return 'this computer';
+}
+
+/** The host address typed (a URL), or null once a toast said why not: not a URL, or
+ * one its token would reach unencrypted (the engine refuses those too), told before
+ * Chrome is asked to reach it. */
+function hostAddress(url) {
+  let address;
+  try {
+    address = new URL(url);
+  } catch {
+    toast('That address is not a URL.');
+    return null;
+  }
+  if (keepsSecrets(address)) return address;
+  toast(`Connect over https:// (a tunnel's address, say) or this computer's own: over http:// to ${address.host}, your host's token would cross the network unencrypted.`, { ms: 10_000 });
+  return null;
 }
 
 /** Connect: the host's own page, in a tab, gives this browser a token of its own (a
@@ -4169,16 +4207,12 @@ $('host-form').onsubmit = (event) => {
     return;
   }
   const url = $('host-url').value.trim().replace(/\/+$/, '');
-  let origin;
-  try {
-    origin = new URL(url).origin;
-  } catch {
-    toast('That address is not a URL.');
-    return;
-  }
+  const address = hostAddress(url);
+  if (!address) return;
+  const { origin } = address;
   // Asked in the click itself (Chrome needs the gesture): the host's site, whose pages
   // the tab opens and whose address the connect is caught at.
-  const granted = mayReach(`${origin}/*`, new URL(url).host);
+  const granted = mayReach(`${origin}/*`, address.host);
   const button = $('host-connect');
   (async () => {
     if (!(await granted)) {
@@ -4207,18 +4241,14 @@ $('host-token-form').onsubmit = (event) => {
   event.preventDefault();
   const url = $('host-url').value.trim();
   const token = $('host-token').value.trim();
-  let origin;
-  try {
-    origin = new URL(url).origin;
-  } catch {
-    toast('That address is not a URL.');
-    return;
-  }
+  const address = hostAddress(url);
+  if (!address) return;
+  const { origin } = address;
   if (!token) {
     toast('Paste a token from your host (spindle token new NAME --browser, or --runner).');
     return;
   }
-  mayReach(`${origin}/*`, new URL(url).host)
+  mayReach(`${origin}/*`, address.host)
     .then(async (granted) => {
       if (!granted) {
         toast(`Spindle needs to reach ${origin} to use your host.`);
@@ -4330,7 +4360,7 @@ for (const change of [chrome.permissions.onAdded, chrome.permissions.onRemoved])
 
 function renderTheme() {
   const theme = globalThis.spindleTheme;
-  const mode = { paper: 'Paper', light: 'Light', dim: 'Dim', system: 'System' }[theme?.get()] ?? 'Paper';
+  const mode = { paper: 'Paper', light: 'Light', dim: 'Dim', dark: 'Dark', system: 'System' }[theme?.get()] ?? 'Paper';
   $('appearance-summary').textContent = `${mode} · ${theme?.texture() === 'plain' ? 'plain' : 'textured'}`;
   const marks = [['theme-choice', 'mode', theme?.get(), (value) => theme?.set(value)], ['texture-choice', 'texture', theme?.texture(), (value) => theme?.setTexture(value)]];
   for (const [group, key, value, choose] of marks) {

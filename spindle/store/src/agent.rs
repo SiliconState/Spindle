@@ -31,6 +31,11 @@ pub use crate::driver::app_tools;
 use crate::driver::model_error;
 pub use crate::reads::{annotate_steering, steered_text};
 pub use crate::shape::Route;
+/// A prompt's text as its sender wrote it (without the line the engine ends it with when
+/// pictures came with it): what a client shows of a message.
+pub fn unpictured(text: &str) -> &str {
+    crate::driver::unpictured(text)
+}
 use crate::shape::*;
 mod catalog;
 mod cost;
@@ -1909,6 +1914,9 @@ pub struct Session {
     /// What the next turn's first step does to the app state; taken by that start (a
     /// prompt call clears it whatever happens), so nothing is left for a later one.
     start_state: Option<StartState>,
+    /// What the next prompt's sender attached, as a model is shown it
+    /// (`pictures_with_next_prompt`); taken by that prompt.
+    next_pictures: Option<Vec<Vec<u8>>>,
 }
 
 impl Session {
@@ -1980,6 +1988,7 @@ impl Session {
             hurry,
             state_queue,
             start_state: None,
+            next_pictures: None,
             observer,
             credentials,
             initial_files: None,
@@ -2105,8 +2114,10 @@ impl Session {
     /// Start a turn with `text` and drive it to its next stop.
     pub fn prompt(&mut self, text: &str) -> Result<()> {
         let outcome = self.prompt_inner(text);
-        // A state given for this prompt never outlives it (it may fail before starting).
+        // A state given for this prompt never outlives it (it may fail before starting),
+        // nor do its pictures.
         self.start_state = None;
+        self.next_pictures = None;
         outcome
     }
 
@@ -2115,9 +2126,16 @@ impl Session {
         // Finished background tasks' files go with their reports: delivered as the
         // prompt starts, or at the end of the turn a stopped one goes on with.
         self.offer_task_files()?;
+        let pictures = self.next_pictures.take().unwrap_or_default();
         if driver::Driver::takes_message(&mut self.store)? {
-            return self.say_inner(text);
+            return match pictures.is_empty() {
+                true => self.say_inner(text),
+                false => Err(driver::STOPPED_TEXT_ONLY.into()),
+            };
         }
+        let shown = self
+            .driver
+            .attach_pictures(pictures.iter().map(|bytes| &bytes[..]));
         let start = match self.initial_files.take() {
             Some(files) => Start::Import(files, vec![], vec![]),
             // A session whose first turn never started (its creator stopped first) still
@@ -2128,8 +2146,8 @@ impl Session {
             None => Start::Same,
         };
         let text = match &start {
-            Start::Import(files, _, _) => format!("{text}{}", workspace_note(files)),
-            _ => text.to_string(),
+            Start::Import(files, _, _) => format!("{text}{}{shown}", workspace_note(files)),
+            _ => format!("{text}{shown}"),
         };
         self.start_turn(&text, start)?;
         self.drive()
@@ -2141,6 +2159,7 @@ impl Session {
     pub fn prompt_with_files(&mut self, text: &str, files: Vec<File>) -> Result<()> {
         let outcome = self.prompt_with_files_inner(text, files);
         self.start_state = None;
+        self.next_pictures = None;
         outcome
     }
 
@@ -2151,6 +2170,14 @@ impl Session {
         if driver::Driver::takes_message(&mut self.store)? {
             return Err(driver::STOPPED_TEXT_ONLY.into());
         }
+        let pictures = self.next_pictures.take();
+        let shown = self.driver.attach_pictures(match &pictures {
+            None => files
+                .iter()
+                .map(|(_, bytes, _)| &bytes[..])
+                .collect::<Vec<_>>(),
+            Some(given) => given.iter().map(|bytes| &bytes[..]).collect(),
+        });
         let first = self.store.snapshot().map_err(store_error)?.revision == 0;
         let start = match self.initial_files.take() {
             Some(mut initial) if first => {
@@ -2165,8 +2192,8 @@ impl Session {
             _ => Start::Add(files),
         };
         let text = match &start {
-            Start::Import(files, _, _) => format!("{text}{}", workspace_note(files)),
-            _ => text.to_string(),
+            Start::Import(files, _, _) => format!("{text}{}{shown}", workspace_note(files)),
+            _ => format!("{text}{shown}"),
         };
         self.start_turn(&text, start)?;
         self.drive()
@@ -3430,6 +3457,13 @@ impl Session {
         self.state_queue.clone()
     }
 
+    /// The next prompt comes with these pictures (JPEGs: what its sender attached, as a
+    /// model that takes images is shown it; `Driver::attach_pictures`). Without them, a
+    /// prompt's own files that are such pictures as they are come with it.
+    pub fn pictures_with_next_prompt(&mut self, pictures: Option<Vec<Vec<u8>>>) {
+        self.next_pictures = pictures;
+    }
+
     /// The next prompt's first step also applies `patch` to the app state (one commit
     /// with the prompt).
     pub fn state_with_next_prompt(&mut self, patch: Value) -> Result<()> {
@@ -3577,6 +3611,11 @@ impl Session {
             .map(|key| self.store.metadata(key).map(|bytes| (key, bytes)))
             .collect::<crate::Result<Vec<_>>>()
             .map_err(store_error)?;
+        // The pictures that came with the prompt go with it into the fresh store.
+        let pictures: Vec<Vec<u8>> = crate::driver::attached(&prompt)
+            .into_iter()
+            .filter_map(|digest| self.store.picture_bytes(digest))
+            .collect();
         let dir = self.dir.clone();
         let observer = self.observer.clone();
         let credentials = self.credentials.clone();
@@ -3616,6 +3655,9 @@ impl Session {
             state_queue: session.state_queue.clone(),
         }));
         session.start_state = Some(StartState::Exact(carried));
+        session
+            .driver
+            .attach_pictures(pictures.iter().map(|bytes| &bytes[..]));
         session.start_turn(&prompt, start)?;
         session.drive()
     }
@@ -4088,6 +4130,7 @@ impl driver::Env for NativeEnv {
         state: &TurnContinuation,
         config: &Settings,
         learned: Option<u32>,
+        picture: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Result<PreparedRequest<Vec<u8>>> {
         let mut route = self
             .credentials
@@ -4128,6 +4171,7 @@ impl driver::Env for NativeEnv {
                 subscription,
                 identity,
             },
+            picture,
         )
     }
     fn refusal(&self, settings: &Settings, name: &str, input: &Value) -> Option<String> {
@@ -4286,7 +4330,7 @@ mod tests {
                     account_uuid: "account".into(),
                 }),
             };
-            let found = prepared_request(&state, &shape).unwrap();
+            let found = prepared_request(&state, &shape, &mut |_| None).unwrap();
             let wire: Value = serde_json::from_slice(found.body()).unwrap();
             assert_eq!(wire["model"], found.identity().model);
             let body = request_body_for(
@@ -4297,6 +4341,7 @@ mod tests {
                 Some("Host guidance."),
                 Effort::High,
                 &state.transcript().unwrap(),
+                &mut |_| None,
                 shape.config.offer(true),
             )
             .unwrap();
@@ -4318,7 +4363,9 @@ mod tests {
             );
             assert_eq!(
                 found.body(),
-                prepared_request(&state, &shape).unwrap().body()
+                prepared_request(&state, &shape, &mut |_| None)
+                    .unwrap()
+                    .body()
             );
         }
     }
@@ -4393,6 +4440,106 @@ mod tests {
         for codex in ["chatgpt-account-id", "originator", "openai-beta"] {
             assert!(headers.get(codex).is_none(), "{codex}: {headers:?}");
         }
+    }
+
+    #[test]
+    fn a_request_shows_the_newest_results_pictures_to_a_model_that_takes_images() {
+        // Four screenshots, each result with its picture; the third's is kept no longer.
+        let mut messages = vec![text("user", "go")];
+        for n in 1..=4 {
+            messages.extend(
+                serde_json::from_value::<Vec<Message>>(json!([
+                    {"role": "assistant", "content": [{"type": "tool_use", "id": format!("call_{n}"),
+                        "name": "bash", "input": {"command": "true"}}]},
+                    {"role": "user", "content": [{"type": "tool_result",
+                        "tool_use_id": format!("call_{n}"), "content": format!("Saved shot {n}"),
+                        "is_error": false,
+                        "metadata": {"status": "picture", "artifact": format!("digest-{n}")}}]},
+                ]))
+                .unwrap(),
+            );
+        }
+        let transcript = TranscriptCheckpoint {
+            route_binding: ROUTE.into(),
+            messages,
+        };
+        let shaped = |route: &Route| {
+            let mut asked = vec![];
+            let body = request_body_for(
+                route,
+                "s",
+                false,
+                false,
+                None,
+                Effort::High,
+                &transcript,
+                &mut |digest| {
+                    asked.push(digest.to_string());
+                    (digest != "digest-3").then(|| format!("PIXELS-{digest}"))
+                },
+                Offer::BUILTIN,
+            )
+            .unwrap();
+            (body.to_string(), asked)
+        };
+        for (route, sent) in [
+            (
+                builtin("anthropic", "claude-opus-5-5"),
+                r#"{"source":{"data":"PIXELS-digest-4","media_type":"image/jpeg","type":"base64"},"type":"image"}"#,
+            ),
+            (
+                builtin("deepseek", "deepseek-flash"),
+                r#"{"image_url":{"url":"data:image/jpeg;base64,PIXELS-digest-4"},"type":"image_url"}"#,
+            ),
+            (
+                builtin("openai", "gpt-6.1-sol"),
+                r#"{"image_url":"data:image/jpeg;base64,PIXELS-digest-4","type":"input_image"}"#,
+            ),
+            // A ChatGPT sign-in's two routes (the plan's names its tools in a namespace).
+            (
+                builtin("chatgpt", "gpt-6.1-sol"),
+                r#"{"image_url":"data:image/jpeg;base64,PIXELS-digest-4","type":"input_image"}"#,
+            ),
+            (
+                builtin("chatgpt-plan", "gpt-6.1-sol"),
+                r#"{"image_url":"data:image/jpeg;base64,PIXELS-digest-4","type":"input_image"}"#,
+            ),
+            // (GLM is reached in Anthropic's form.)
+            (
+                builtin("glm", "glm-5.4"),
+                r#"{"source":{"data":"PIXELS-digest-4","media_type":"image/jpeg","type":"base64"},"type":"image"}"#,
+            ),
+        ] {
+            let name = &route.model;
+            let (body, asked) = shaped(&route);
+            // The newest three are asked for, newest first, and those still kept are sent,
+            // each once, after its own result and before the next call.
+            assert_eq!(asked, ["digest-4", "digest-3", "digest-2"], "{name}");
+            assert!(body.contains(sent), "{name}: {body}");
+            let at = |text: &str| {
+                let found: Vec<_> = body.match_indices(text).map(|(at, _)| at).collect();
+                assert_eq!(found.len(), 1, "{name}: {text} once in {body}");
+                found[0]
+            };
+            assert!(at("Saved shot 2") < at("PIXELS-digest-2"), "{name}");
+            assert!(at("PIXELS-digest-2") < at("Saved shot 3"), "{name}");
+            assert!(at("Saved shot 4") < at("PIXELS-digest-4"), "{name}");
+            for gone in ["PIXELS-digest-1", "PIXELS-digest-3", "image not available"] {
+                assert!(!body.contains(gone), "{name}: {gone}");
+            }
+        }
+        // What came before a picture is cached past it: the newest result carries a
+        // marker, though pictures come before it (a picture itself carries none).
+        let (cached, _) = shaped(&builtin("anthropic", "claude-opus-5-5"));
+        assert!(
+            cached.contains(r#"{"cache_control":{"type":"ephemeral"},"content":"Saved shot 4""#),
+            "{cached}"
+        );
+        assert!(!cached.contains(r#""type":"image","cache_control""#));
+        // A model that takes no images is sent none, and none is read for it.
+        let (body, asked) = shaped(&builtin("deepseek", "deepseek-v4-pro"));
+        assert!(asked.is_empty() && !body.contains("PIXELS"), "{body}");
+        assert!(body.contains("Saved shot 4"));
     }
 
     #[test]
@@ -5095,6 +5242,119 @@ mod tests {
             None,
             "a context overflow is not an output limit"
         );
+    }
+
+    #[test]
+    fn a_request_shows_the_pictures_that_came_with_the_newest_prompt_that_has_any() {
+        let (first, second, old) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let line = |digests: &[&String]| {
+            crate::driver::pictures_line(&digests.iter().map(|d| d.to_string()).collect::<Vec<_>>())
+        };
+        // An old message with a picture, a newer one with two, a result's picture after
+        // it, and a newest message with none.
+        let messages: Vec<Message> = vec![
+            text("user", &format!("the old one{}", line(&[&old]))),
+            text("assistant", "seen"),
+            text(
+                "user",
+                &format!("look at these{}", line(&[&first, &second])),
+            ),
+        ]
+        .into_iter()
+        .chain(
+            serde_json::from_value::<Vec<Message>>(json!([
+                {"role": "assistant", "content": [{"type": "tool_use", "id": "call_1",
+                    "name": "bash", "input": {"command": "true"}}]},
+                {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "call_1",
+                    "content": "Saved shot", "is_error": false,
+                    "metadata": {"status": "picture", "artifact": "digest-shot"}}]},
+            ]))
+            .unwrap(),
+        )
+        .chain([text("assistant", "done"), text("user", "and then?")])
+        .collect();
+        let transcript = TranscriptCheckpoint {
+            route_binding: ROUTE.into(),
+            messages,
+        };
+        for route in [
+            builtin("anthropic", "claude-opus-5-5"),
+            builtin("deepseek", "deepseek-flash"),
+            builtin("chatgpt-plan", "gpt-6.1-sol"),
+        ] {
+            let mut asked = vec![];
+            let body = request_body_for(
+                &route,
+                "s",
+                false,
+                false,
+                None,
+                Effort::High,
+                &transcript,
+                &mut |digest| {
+                    asked.push(digest.to_string());
+                    Some(format!("PIXELS-{}", &digest[..1]))
+                },
+                Offer::BUILTIN,
+            )
+            .unwrap()
+            .to_string();
+            let name = &route.model;
+            // The result's, then the newest pictured prompt's (the old prompt's no more).
+            assert_eq!(asked, ["digest-shot", &second, &first], "{name}");
+            let at = |text: &str| body.find(text).unwrap_or_else(|| panic!("{name}: {text}"));
+            assert!(at("look at these") < at("PIXELS-a"), "{name}");
+            assert!(
+                at("PIXELS-a") < at("PIXELS-b"),
+                "{name}: in the order they came"
+            );
+            assert!(at("PIXELS-b") < at("Saved shot"), "{name}");
+            assert!(at("Saved shot") < at("PIXELS-d"), "{name}");
+            assert!(!body.contains("PIXELS-c"), "{name}");
+        }
+        // What a client is shown of a message is what was written.
+        assert_eq!(
+            crate::driver::unpictured(&format!("look{}", line(&[&first]))),
+            "look"
+        );
+        for written in [
+            "plain",
+            "[Shown with this message to a model that takes images: nothing]",
+        ] {
+            assert_eq!(crate::driver::unpictured(written), written);
+        }
+        assert_eq!(line(&[]), "");
+    }
+
+    #[test]
+    fn a_refusal_of_images_is_told_from_other_refusals() {
+        use crate::driver::refuses_images;
+        for (status, body) in [
+            (
+                400,
+                "Invalid content type. image_url is only supported by certain models.",
+            ),
+            (422, "unknown variant `image_url`, expected `text`"),
+            (404, "No endpoints found that support image input"),
+            (
+                400,
+                r#"{"error":{"message":"This model is not a Vision model"}}"#,
+            ),
+            (
+                500,
+                "image input is not supported - hint: provide the mmproj",
+            ),
+        ] {
+            assert!(refuses_images(status, body), "{status} {body}");
+        }
+        for (status, body) in [
+            (400, "max_tokens is too large: 32768"),
+            (401, "invalid api key for image models"),
+            (429, "image rate limit reached"),
+            (503, "the vision service is overloaded"),
+        ] {
+            assert!(!refuses_images(status, body), "{status} {body}");
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // Which Linux starts ahead of a command (a Node test of linux-runner.mjs with stand-in
 // workers): `warm()` starts both, `warm({ v86: false })` the wasm Linux alone, and
 // without a wasm Linux in the build it starts nothing; v86 then starts with the first
-// command that goes to it, and `onRan` says which Linux ran each command. `prepare()`
+// command that goes to it, and `onRun` says which Linux each command starts on. `prepare()`
 // (after an install or update) has v86 make its saved state and then lets the machine
 // go, unless a command came for it meanwhile.
 import assert from 'node:assert/strict';
@@ -17,6 +17,8 @@ class StandIn {
   postMessage(message) {
     this.got.push(message.type);
     if (message.type !== 'run') return;
+    // Told before the command runs (the panel names it in the running step).
+    if (told) assert.deepEqual(ran.at(-1), [message.session, this.kind, message.command], 'onRun comes first');
     // Answer the command as the Linux would (the wasm Linux's Python loads no compiled
     // module).
     const result = this.kind === 'wasm' && message.command.includes('import fast')
@@ -47,7 +49,8 @@ const kinds = () => started.map((worker) => worker.kind).sort();
 
 // A thread that only talks: the wasm Linux only.
 let ran = [];
-let runner = linuxRunner({ onRan: (session, kind) => ran.push([session, kind]) });
+let told = true;
+let runner = linuxRunner({ onRun: (session, kind, command) => ran.push([session, kind, command]) });
 runner.warm({ v86: false });
 await settle();
 assert.deepEqual(kinds(), ['wasm'], 'v86 stays unstarted');
@@ -59,7 +62,7 @@ assert.equal((await runner.run({ ...job, command: 'echo hi', network: true })).s
 assert.deepEqual(kinds(), ['wasm']);
 assert.equal((await runner.run({ ...job, command: 'echo hi > .cache/page.html', network: true })).success, true);
 assert.deepEqual(kinds(), ['v86', 'wasm'], 'v86 starts with the command that needs it');
-assert.deepEqual(ran, [[job.session, 'wasm'], [job.session, 'wasm'], [job.session, 'v86']]);
+assert.deepEqual(ran.map(([session, kind]) => [session, kind]), [[job.session, 'wasm'], [job.session, 'wasm'], [job.session, 'v86']]);
 // A compiled module the wasm Linux cannot load: v86 runs the command again, but only in a
 // workspace that holds compiled code (otherwise the import error is the script's).
 ran = [];
@@ -71,6 +74,11 @@ assert.deepEqual(ran.map(([, kind]) => kind), ['wasm', 'v86']);
 ran = [];
 assert.equal((await runner.run({ ...job, command: 'PYTHONPATH=pylib python3 -c "import fast"', files: [fast], read: () => new Uint8Array(1) })).success, false);
 assert.deepEqual(ran.map(([, kind]) => kind), ['wasm']);
+
+told = false;
+// The notice is never in a command's way (a panel gone, say).
+const sturdy = linuxRunner({ onRun: () => { throw new Error('no one to tell'); } });
+assert.equal((await sturdy.run({ ...job, command: 'echo hi' })).success, true, 'a failing onRun does not fail the command');
 
 // A thread that used v86 lately, or the user asking: both.
 started.length = 0;
@@ -129,5 +137,5 @@ await settle();
 assert.equal(v86.got.length, asked);
 assert.equal(started.length, 1);
 
-console.log('linux-warm passed: v86 starts only when asked or with a command that needs it; the wasm Linux on open; which ran each command told; a compiled module reruns on v86; prepare() makes v86\'s state and lets it go');
+console.log('linux-warm passed: v86 starts only when asked or with a command that needs it; the wasm Linux on open; which Linux each command starts on told; a compiled module reruns on v86; prepare() makes v86\'s state and lets it go');
 process.exit(0);

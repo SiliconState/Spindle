@@ -3,10 +3,11 @@
 // killed. With `stop`, its turn runs a command in the app's runner, the user stops it,
 // and the runner never answers: it says so, and waits to be killed between the stop and
 // the stopped command's record.
-import { nodeClient } from '../../clients/js/embedded-node.mjs';
+import { nodeClient, nodeRuntime } from '../../clients/js/embedded-node.mjs';
 import { KEY, call, catalog, hold, scriptedFetch } from './scripted.mjs';
 
 const [glue, dir, mode] = process.argv.slice(2);
+const runtime = await nodeRuntime(glue);
 const credentials = async () => ({ authorization: `Bearer ${KEY}` });
 if (mode === 'stop') {
   let client;
@@ -16,13 +17,13 @@ if (mode === 'stop') {
       return new Promise(() => {});
     },
   };
-  client = nodeClient({ glue, catalog: catalog(), credentials, fetch: scriptedFetch([call('bash', { command: 'sleep 100' })]), runner });
+  client = nodeClient({ runtime, catalog: catalog(), credentials, fetch: scriptedFetch([call('bash', { command: 'sleep 100' })]), runner });
   await client.create(dir, 'fake', { runner: 'app' });
   client.prompt(dir, 'run it').catch(() => {});
 } else {
   const fetch = scriptedFetch([hold()]);
   fetch.holding = () => process.stdout.write('sent\n');
-  const client = nodeClient({ glue, catalog: catalog(), credentials, fetch });
+  const client = nodeClient({ runtime, catalog: catalog(), credentials, fetch });
   await client.create(dir, 'fake');
   client.prompt(dir, 'hello').catch(() => {});
 }

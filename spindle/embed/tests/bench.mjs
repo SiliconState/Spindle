@@ -10,11 +10,10 @@
 //
 // usage: node embed/tests/bench.mjs GLUE.js [--quick] [--only small,long,...] [--out FILE] [--keep]
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { nodeClient } from '../../clients/js/embedded-node.mjs';
+import { nodeClient, nodeRuntime } from '../../clients/js/embedded-node.mjs';
 import { catalog, sse } from './scripted.mjs';
 
 const args = process.argv.slice(2);
@@ -27,13 +26,12 @@ const SIZES = quick
   ? { small: 5, long: 30, reads: 10, reopens: 4, files: 100, compacting: 12, exports: 2, concurrent: 6 }
   : { small: 20, long: 150, reads: 30, reopens: 10, files: 400, compacting: 30, exports: 3, concurrent: 20 };
 
-// The glue keeps its instance to itself; a copy beside it (so it finds its .wasm) also
-// hands out the memory.
-const measured = join(dirname(glue), 'spindle_embed.bench.cjs');
-fs.writeFileSync(measured, `${fs.readFileSync(glue, 'utf8')}\nexports.__benchMemory = () => wasm.memory;\n`);
-// nodeClient requires the same file, so both share the one instance.
-const instance = createRequire(import.meta.url)(measured);
-const memory = () => instance.__benchMemory().buffer.byteLength;
+// One runtime for every scenario, its start timed (the glue loaded, the wasm compiled
+// and instantiated).
+const starting = performance.now();
+const runtime = await nodeRuntime(glue);
+const startMs = performance.now() - starting;
+const memory = () => runtime.memory.buffer.byteLength;
 
 const root = fs.mkdtempSync(join(tmpdir(), 'spindle-bench-'));
 
@@ -85,7 +83,7 @@ function filesThenAnswer(size = 1536) {
 
 function client(fetch) {
   return nodeClient({
-    glue: measured, catalog: catalog(), fetch,
+    runtime, catalog: catalog(), fetch,
     credentials: async () => ({ authorization: 'Bearer bench' }),
   });
 }
@@ -104,9 +102,14 @@ function stats(times) {
   return { n: times.length, p50: round(at(0.5)), p95: round(at(0.95)), max: round(sorted.at(-1)) };
 }
 
-const results = {};
+// The runtime's start is a result like the others (bench.sh compares results).
+const results = { start: { ms: Math.round(startMs * 10) / 10, wasm_kib: memory() >> 10 } };
+console.log('start', JSON.stringify(results.start));
 let before = memory();
 function record(name, figures) {
+  // Collected first where Node lets it be (--expose-gc, as bench.sh runs it): resident
+  // memory is then what is held, not what awaits a collection.
+  globalThis.gc?.();
   const now = memory();
   results[name] = { ...figures, wasm_kib: now >> 10, grew_kib: (now - before) >> 10, rss_mib: process.memoryUsage().rss >> 20 };
   before = now;
@@ -236,4 +239,3 @@ const report = { host: 'wasm', quick, node: process.versions.node, sizes: SIZES,
 if (out) fs.writeFileSync(out, `${JSON.stringify(report, null, 2)}\n`);
 if (args.includes('--keep')) console.log(`kept ${root}`);
 else fs.rmSync(root, { recursive: true, force: true });
-fs.rmSync(measured, { force: true });

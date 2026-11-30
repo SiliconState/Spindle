@@ -116,7 +116,8 @@ your key.
   `.home.arpa`, and loopback, private, link-local, shared (100.64.0.0/10) and multicast
   addresses; a public name is looked up over DNS-over-HTTPS first, at cloudflare-dns.com,
   so Cloudflare sees each name a command reaches, and refused if any of its addresses is
-  one of those. Chrome then looks it up again itself, so a name that answers otherwise
+  one of those, or if it has none there (a name only your local network or VPN knows).
+  Chrome then looks it up again itself, so a name that answers otherwise
   the second time, or whose lookup fails or is too slow, is not caught). Redirects are refused: Chrome does not tell an extension where a
   redirect leads, so the gateway answers every redirect with an error (HTTP 502) rather
   than reach an unchecked address. Ask for the final public address directly, or use
@@ -145,7 +146,9 @@ your key.
   such as `Bearer`), so it can be found in what comes back. Adding a listed address
   again updates it (leave the value empty to keep its header); removing the site
   removes it.
-- **Run on my host:** in Settings, Your Spindle host, type its address and press
+- **Run on my host:** in Settings, Your Spindle host, type its address (https://, a
+  tunnel's say, or this computer's own: over plain http to another computer the host's
+  token would cross the network unencrypted, so Spindle refuses it) and press
   **Connect**: Chrome asks to reach it, and your host's own page opens in a tab to
   approve this browser (it asks for the host's pairing key first if that tab is not
   paired). The browser connects under a name of its own ("Chrome on Windows" and a
@@ -189,7 +192,8 @@ your key.
   on, when Chrome asks for access to sites): threads can list your tabs and read the
   page you are looking at with `list_tabs` and `read_page`, see its parts
   (`page_elements`: headings, links, buttons, fields, tables, each part to act on with a
-  ref such as `kqm12`, which names a part of that page only) and its HTML (`page_html`,
+  ref such as `kqm12`, which names a part of that page only; a part only the page's
+  script knows is one, shown with a pointer cursor, as `clickable`) and its HTML (`page_html`,
   scripts and passwords left out). With page actions on, `read_page` with `scroll` reads
   a feed that loads as it scrolls in one call (down that many screens, each new line
   once). `read_page` and `page_elements` with `find` (words, or `/a pattern/`) give only
@@ -204,12 +208,18 @@ your key.
   pictures the tab showing once you have let Spindle picture pages, and with page actions
   on any tab, a workspace page in Spindle's tab (that page alone), the whole page
   (`full_page`) or the page laid out at a set `width` (saved in the workspace, shown in the
-  panel; a script can show it to a vision model with `spindle model --image FILE`). While
+  panel). A model that takes images sees the picture with the tool's result, scaled to at
+  most 1568 pixels on its longer side; its newest three pictures stay in view, older ones
+  are their result's text alone (to any other model a script can show one with
+  `spindle model --image FILE`). While
   the switch is off, threads read nothing, not even a provider's site Spindle may reach
   for its key.
 - **Screenshots of your own:** Capture this tab (the camera under the + in the message
   box) pictures the tab you are on and attaches it to your message (it shows with the
-  message; the thread finds it in its workspace). The first time, Chrome asks to let
+  message; the thread finds it in its workspace). A model that takes images sees the
+  pictures you attach to a message (a screenshot, an image file; the first four, each
+  scaled to at most 1568 pixels on its longer side), and goes on seeing them until you
+  attach others; like a page's text, they go to your provider. The first time, Chrome asks to let
   Spindle picture pages (`<all_urls>`, which Chrome requires for a picture of a tab; it
   covers every site, so Chrome then counts site access as given too, while the Pages
   switches stay as they are). Settings, Pages, **Remove Chrome's site access** takes it
@@ -236,7 +246,8 @@ your key.
   turns page reading on too; Chrome's debugger, which Chrome does not offer as an
   optional permission, so the extension holds it and the switch decides): threads browse
   as you would, in your browser, signed in as you: `navigate` (an address, a new tab,
-  back, forward, reload), `click`, `type`, `select` (options of a list, or with
+  back, forward, reload), `click` (or, with `hover`, only point at a part: a menu or the
+  controls a page shows under the pointer), `type`, `select` (options of a list, or with
   `files`, files of the thread's workspace put in a site's file field as if picked in
   its dialog: by the field, its label or the button beside it; up to 10 files, 25 MB
   each and 40 MB together; never from a script or a task, whose files reach the thread
@@ -271,7 +282,9 @@ your key.
   install from before Auto was the default keeps Full as it updates). **Auto** asks
   before: Enter
   (pressed, as Enter or Return, or after typing), a click on a submit button or one
-  whose words say it sends, posts, buys, pays, deletes and the like, accepting a page's
+  whose words say it sends, posts, buys, pays, deletes and the like (Space pressed on
+  such a button counts as its click; inside a frame, where Spindle cannot see what has
+  the focus, Space asks), accepting a page's
   dialog, and putting files in a file field (many sites upload them at once). A button
   counts by its words or by its accessible name, so an icon button named Send does, and
   Auto can miss one that sends under other words. **Ask** asks before every click,
@@ -370,7 +383,9 @@ your key.
   Python, a file, a folder, a task, tabs) saying what it does in plain words, in its
   tense (Running build_report.py, Ran build_report.py); a page step shows the site's
   icon and says what it did without the address (Read HTML, Typed into “Search”; the
-  address shows on hover). The same step done again and again in a row shares one row
+  address shows on hover), and a command's step says on hover which Linux runs it, from
+  when it starts (the wasm Linux, v86, or the one then the other; a panel opened later
+  does not know). The same step done again and again in a row shares one row
   (Read HTML ×3, the times added; opened, each shows). A long group shows its last rows,
   the newest, under "N earlier steps" (running or done: the newest stay in sight).
   Opened, a
@@ -564,9 +579,10 @@ your key.
   32,000 characters keeps its start in the conversation and the whole result in the
   workspace under `.pages/` (for a thread with file tools): every later request would
   send it again, so the model reads or searches the file instead.
-- **Appearance:** the native UI's Paper, Light, Dim or System (Light or Dim as the
-  system is) theme, with a Textured or Plain background. Dim is the dark theme: a soft
-  warm charcoal rather than near-black (a panel that chose the old Dark shows Dim).
+- **Appearance:** the native UI's Paper, Light, Dim, Dark or System (Light or Dim as
+  the system is) theme, with a Textured or Plain background. Dim is the soft dark theme,
+  a warm charcoal; Dark the deep one, a neutral near-black with Dim's accent (to Dim what
+  Light is to Paper; a panel that chose the old, greener Dark gets this one).
 
 ## Build and install
 
@@ -663,7 +679,7 @@ from the folder's path).
 | `documents.mjs` | the panel, `view.html` | a Word, Excel or PowerPoint file read from its parts and drawn as a static page |
 | `view.html`, `view.mjs` | a tab | one workspace file opened in a tab of its own |
 | `markdown.mjs`, `zip.mjs` | the panel, `view.html` | Markdown drawn (with `text.js`); all of a thread's files as one .zip |
-| `glue-drop.js` | (appended to wasm-bindgen's glue by build.sh) | lets a renewed engine give the old instance's memory back |
+| `clients/runtime.mjs` | engine | the package started (and started afresh): a copy of its glue over an instance of the wasm; `embed/glue.sh` makes the glue, with the drop that lets a renewed engine give the old instance's memory back |
 | `build.json` | (written by build.sh) | what the build is made of: its version, commits, tools and the Linux images' identities (Settings, About) |
 
 Short engine operations are ordered per thread (Stop bypasses that queue); global
@@ -737,8 +753,11 @@ runaways), `wasm_linux_python.mjs` (Python from the built image),
 `linux_route.mjs`; `linux_warm.mjs` checks which Linux starts ahead of a command.
 `linux_bench.mjs DIST [RUNS]` times the same commands on both Linuxes in Chrome; it
 writes its page into DIST, which must be a test build made with `SPINDLE_WASM_LINUX`,
-not the folder you load. `engine_renew.mjs WEB_DIR` (run with `node --expose-gc`)
-checks that a renewed engine gives a grown instance's memory back; `vault_host.mjs` the
+not the folder you load. `bundle_in.mjs DIST BUNDLE.spindle` imports a session another host moved
+out (`embed/tests/pack.sh` makes one) through the panel and continues it.
+`engine_renew.mjs WEB_DIR` (run with `node --expose-gc`)
+checks that a renewed engine gives a grown instance's memory back, renewal after renewal,
+with one session kept through them all; `vault_host.mjs` the
 host's token in the vault (sealed, locked with the keys, gone with a reset).
 `linux_worker.mjs` runs the v86 Linux's worker with a stand-in machine (no image): a
 boot that cannot be saved, a saved state that never loads, a command that never ends
@@ -748,7 +767,7 @@ addresses its gateway refuses. `zip.mjs` checks the .zip of a thread's files (re
 whole by Python's zipfile; refused past 65,534 files or 4 GiB).
 `panel_long_run.mjs DIST [SHOTS]` drives one long turn (34 steps, failures, a retry, a
 message sent mid-run, a page written) through the panel in each theme (Paper, Light
-with the Plain background, Dim, and System in a light and in a dark system) and checks
+with the Plain background, Dim, Dark, and System in a light and in a dark system) and checks
 how it shows: groups, labels, Stop, Latest, the workspace page, labels' contrast;
 `panel_steps.mjs` checks the step labels; `panel_tree.mjs DIST [SHOTS]` the workspace
 tree (folders shut, counts, a shared row for a folder holding only a folder, filters,
@@ -778,7 +797,7 @@ cut-off actions answering unknown, threads on your host (the /v1 client: event s
 resumed, commands sent again with their request ID, bundles in and out; connect's PKCE
 and state; moves there and back cut at every step, one live copy each time, a move
 rolled back after its first request was lost and a later one refused, a move back
-waiting on its own export) and the theme (the old Dark shows Dim).
+waiting on its own export) and the theme (Dim and Dark, System as Light or Dim).
 `review_browser.mjs DIST` uses a disposable real Chrome profile and a scripted provider
 to check permission/send races, camera gating, interrupted-reset and sealed-move
 recovery (a finished reset kept as an earlier version that opens as a thread), a moved
@@ -863,7 +882,8 @@ always removed; `SPINDLE_SHOTS=DIR` keeps only screenshots, in DIR.
   (threads stay) so you can add them again; your host disconnects, so connect it again.
   While the keys are locked your host stays disconnected.
 - A page a thread reads can carry instructions; with page reading on, a thread can read
-  any open tab and its text goes to your provider. With page actions on, such a page can
+  any open tab and its text goes to your provider, and so does a picture it takes of one
+  (to a model that takes images). With page actions on, such a page can
   steer a thread to click and type in your browser as you, on sites you are signed in
   to, and to go to any address (the sites list limits scripts' `http()`, not browsing):
   turn actions on for the work that needs them. Closing Chrome's debugging bar on a tab
@@ -876,11 +896,13 @@ always removed; `SPINDLE_SHOTS=DIR` keeps only screenshots, in DIR.
   to sites in place for threads' network; Settings, Pages, **Remove Chrome's site
   access** takes it back.
 - The page tools see the top page, not inside frames; refs last until the page changes
-  (read `page_elements` again after); a screenshot (the tool's, or one you attach) is not
-  shown to the model directly (a script can ask a vision model about it). A page opened
+  (read `page_elements` again after). A page opened
   from the workspace gets its files put in (scripts, styles, pictures, and the small
-  data files it or its scripts name, which its scripts fetch by relative address); links
-  between its pages, larger data and files whose names a script puts together are not.
+  data files it or its scripts name, which its scripts fetch by relative address);
+  larger data and files whose names a script puts together are not. A link you click in
+  a page opens from Spindle, the preview staying as it is: a web address in a new tab,
+  another file of the workspace in a tab of its own (in the file's tab, in its place). A
+  link to the web in a Word, Excel or PowerPoint document opens the same way.
 - A preview reaches nothing outside the workspace until you let it load from the web,
   and its scripts run as it shows. A page's policy cannot keep a script from sending
   what the page shows out of the browser (through WebRTC, a resource hint, or a host
@@ -889,11 +911,16 @@ always removed; `SPINDLE_SHOTS=DIR` keeps only screenshots, in DIR.
   makes no connection for the page, or for any frame or worker it makes, that the list
   does not name (nothing, or HTTPS once you let it load from the web; WebRTC never). The
   frame checks that the list holds before a page runs in it. Where it does not (an
-  older Chrome), a page shows without its scripts, frames or outside links until you
-  run that version of it, which then runs uncontained. Meta refreshes, resource hints
+  older Chrome), a page shows without its scripts or frames until you run that version
+  of it, which then runs uncontained, and its outside links hold no address the browser
+  would follow or look up by itself (each keeps its address for your click, which opens
+  it in a tab; a drawn document's links are kept the same way everywhere). Meta refreshes, resource hints
   and a page's own DNS-prefetch switch are taken out either way. A page that tries
   WebRTC from a `srcdoc` or `data:` frame it makes loses its preview (Chrome ends the
-  frame's process; nothing leaves). Its sandbox allows modals only so that it can print,
+  frame's process; nothing leaves). The frame itself never follows a link: your click on
+  one is told to the panel (or the file's tab), which opens it, and only your click is
+  (the frame holds a key the page's scripts cannot reach, so a script cannot say you
+  clicked). Its sandbox allows modals only so that it can print,
   and only when you ask: the tab's Print, Ctrl+P, or the page's own print button while
   your click is fresh (never as it loads). The page's `alert`, `confirm` and `prompt`
   still show nothing, and it never asks "Leave site?". A frame the page makes inside

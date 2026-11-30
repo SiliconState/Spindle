@@ -11,18 +11,18 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { bundleFacts, nodeClient } from '../../clients/js/embedded-node.mjs';
+import { bundleFacts, nodeClient, nodeRuntime } from '../../clients/js/embedded-node.mjs';
 import { KEY, call, catalog, scriptedFetch, text } from './scripted.mjs';
 
 const glue = process.argv[2];
 if (!glue) throw new Error('usage: node node_durable.mjs SPINDLE_EMBED_GLUE.js');
+const runtime = await nodeRuntime(glue);
 const root = fs.mkdtempSync(join(tmpdir(), 'spindle-node-durable-'));
 const credentials = async () => ({ authorization: `Bearer ${KEY}` });
-const client = (options = {}) => nodeClient({ glue, catalog: catalog(), credentials, fetch: scriptedFetch([]), ...options });
+const client = (options = {}) => nodeClient({ runtime, catalog: catalog(), credentials, fetch: scriptedFetch([]), ...options });
 const lockOf = (dir) => join(dir, 'store', 'authority.sqlite.lock');
 const taskDirs = (dir) => fs.readdirSync(join(dir, 'tasks')).map((key) => join(dir, 'tasks', key));
 
@@ -295,7 +295,7 @@ async function aRetrySwapHeldThroughout() {
   // it went; the fresh one's went with it and is the session's.
   const dir = join(root, 'swap-held');
   await killedAfterSending(dir);
-  const wasm = createRequire(import.meta.url)(resolve(glue));
+  const { wasm } = runtime;
   const store = join(dir, 'store');
   const fresh = join(dir, 'store.fresh');
   const tried = [];
@@ -330,17 +330,6 @@ async function aRetrySwapHeldThroughout() {
   assert.ok(!fs.existsSync(lockOf(dir)), 'closed whole');
 }
 
-/** The package loaded afresh (its own wasm memory, which only grows), with that memory
- * in view. */
-function freshPackage(name) {
-  const at = join(root, name);
-  fs.mkdirSync(at);
-  for (const file of fs.readdirSync(dirname(glue))) fs.copyFileSync(join(dirname(glue), file), join(at, file));
-  const copy = join(at, 'spindle_embed.js');
-  fs.appendFileSync(copy, '\nmodule.exports.__memory = wasm.memory;\n');
-  return copy;
-}
-
 async function filesAsBytes() {
   const dir = join(root, 'bytes');
   const c = client({ fetch: scriptedFetch([text('got them'), text('got more')]) });
@@ -365,15 +354,15 @@ async function filesAsBytes() {
   for (let at = 0; at < size; at += 65536) crypto.getRandomValues(big.subarray(at, at + 65536));
   const grown = {};
   for (const form of ['bytes', 'base64']) {
-    const copy = freshPackage(`package-${form}`);
-    const wasm = createRequire(import.meta.url)(copy);
-    const d = nodeClient({ glue: copy, catalog: catalog(), credentials });
+    // A runtime of its own: its own wasm memory, which only grows.
+    const fresh = await nodeRuntime(glue, { module: runtime.module });
+    const d = nodeClient({ runtime: fresh, catalog: catalog(), credentials });
     const at = join(root, `big-${form}`);
     await d.create(at, 'fake');
-    const before = wasm.__memory.buffer.byteLength;
+    const before = fresh.memory.buffer.byteLength;
     const file = form === 'bytes' ? { path: 'big.bin', bytes: big } : { path: 'big.bin', base64: Buffer.from(big).toString('base64') };
     await assert.rejects(d.prompt(at, 'take this', { files: [file], expectedHead: 99 }), (error) => error.kind === 'head_moved');
-    grown[form] = wasm.__memory.buffer.byteLength - before;
+    grown[form] = fresh.memory.buffer.byteLength - before;
     await d.close();
   }
   assert.ok(grown.bytes <= 1.5 * size, `as bytes, about the file's size: ${JSON.stringify(grown)}`);

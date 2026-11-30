@@ -285,8 +285,8 @@ function claimOf(key, path, provider) {
  * emits them.
  *
  * Options:
- *   wasm         the package's wasm-bindgen module (Node: its `--target nodejs` glue;
- *                browsers: the `--target web` module after `init()`).
+ *   wasm         the package's wasm-bindgen module, running: a runtime's `wasm`
+ *                (runtime.mjs `createRuntime`; in Node, embedded-node.mjs `nodeRuntime`).
  *   storage      'memory' (default), 'node' (directories: give `fs` (node:fs) and
  *                `platform`; `dir`s are resolved with `resolveDir`; embedded-node.mjs
  *                does both) or 'opfs' (a browser Dedicated Worker: give `pool`, an
@@ -1028,8 +1028,12 @@ export class EmbeddedClient extends Emitter {
    * after, stores}`, sizes in bytes. An open session closes first (as `closeSession`);
    * one with a turn or a background task running is refused. */
   compactSession(dir) { return this.call('compact', { dir: this.#dir(dir) }); }
-  prompt(dir, text, { files, state, expectedHead } = {}) {
-    return this.call('prompt', { dir: this.#dir(dir), text, ...(files && { files }), ...(state && { state }), ...(expectedHead != null && { expected_head: expectedHead }) });
+  /** Starts a turn. `pictures`: what the sender attached, as a model that takes images
+   * is shown it with the message (base64 JPEGs, at most four, each within 1568 pixels on
+   * its longer side and 1 MiB; an empty list: none; left out: the `files` that are such
+   * JPEGs as they are). */
+  prompt(dir, text, { files, state, pictures, expectedHead } = {}) {
+    return this.call('prompt', { dir: this.#dir(dir), text, ...(files && { files }), ...(state && { state }), ...(pictures && { pictures }), ...(expectedHead != null && { expected_head: expectedHead }) });
   }
   resume(dir, { expectedHead, until } = {}) {
     return this.call('continue', { dir: this.#dir(dir), ...(until != null && { until }), ...(expectedHead != null && { expected_head: expectedHead }) });

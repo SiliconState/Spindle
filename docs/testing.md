@@ -97,6 +97,7 @@ failure's output and rerun the affected suites separately when diagnosing it.
 | `SPINDLE_BROWSER=/path/to/chromium node --test store/tests/ui_browser.mjs` | The web UI in a real headless browser |
 | `SPINDLE_BIN=target/release/spindle node clients/js/smoke_test.mjs` | The Node client against a real `spindle api` |
 | `SPINDLE_BIN=target/release/spindle python3 clients/python/smoke_test.py` | The Python client |
+| `embed/tests/pack.sh WASM_BINDGEN` | Since 0.1.13: the package as an app installs it. Builds the kit, packs it with `npm pack`, installs the tarball into an empty project and runs `packed.mjs` there with no Rust toolchain on `PATH`; with `SPINDLE_BIN` a native `spindle` continues the session's bundle, and with `SPINDLE_BROWSER` and `SPINDLE_DIST` Spindle for Browser imports and continues it (`chrome/tests/bundle_in.mjs`). `SPINDLE_PACKED=DIR` keeps the tested tarball |
 | `embed/tests/package.sh WASM_BINDGEN` | Checks the TypeScript client contract, builds the wasm package and runs Node and optional OPFS browser tests. Includes `node_compact.mjs`: shrink session/task stores, preserve history/files/head, remove interrupted copies and refuse busy sessions (needs `node:sqlite`, Node 22.5+) |
 | `SPINDLE_KEY=... SPINDLE_REAL_BROWSER=/path/to/chrome SPINDLE_BIN=target/release/spindle node embed/tests/browser_real.mjs KIT_DIR --provider ID [--model M] [--catalog FILE]` | The package in a real browser against a real provider (`KIT_DIR` from `embed/kit.sh`): stop and resume, steering, a killed browser's unknown request, `retry`, and a bundle out to a native host and back. Real, billed requests |
 | `store/tests/wasi_probe.sh WASI_LIBC_ROOT` | The store compiled for WASI (against an extracted wasi-libc package), run under Node |
@@ -104,7 +105,9 @@ failure's output and rerun the affected suites separately when diagnosing it.
 The package test needs Node and npm. It installs the test-only TypeScript 5.9.3 compiler
 from `embed/tests/package-lock.json` with lifecycle scripts disabled, then checks
 `types.mts` against the shipped `embedded.d.mts`: resting sessions, status plus history,
-and the compaction event's `cleared` flag, including rejected argument types. Run it alone:
+and the compaction event's `cleared` flag, including rejected argument types; since
+0.1.13 also `runtime.d.mts` and `embedded-node.d.mts` (`createRuntime`, `nodeRuntime`,
+`nodeClient({ runtime })`). Run it alone:
 
 ```sh
 npm --prefix embed/tests ci --ignore-scripts --no-audit --no-fund
@@ -113,7 +116,7 @@ npm --prefix embed/tests test
 
 The embedded [`browser_opfs.mjs`](../spindle/embed/tests/browser_opfs.mjs) checks
 worker/session exclusion, reopen after Chrome restarts, and OPFS compaction with
-history and files intact when sibling Node glue and `node:sqlite` can create the
+history and files intact when `node:sqlite` can create the
 fragmented fixture. The harness waits up to 15 seconds for its exact test-page target
 before attaching; Chrome can answer DevTools before that page exists.
 [`node_opfs_replace.mjs`](../spindle/embed/tests/node_opfs_replace.mjs)
@@ -132,7 +135,12 @@ otherwise is kept apart until reclaimed. [`node_session.mjs`](../spindle/embed/t
 runs the package's sessions under Node end to end (app tools and runners, stops, a killed
 owner, budgets, background tasks), including a stopped turn ending its own app call (its
 handler's `call.signal` aborts with an `AbortError` whose `outcome` is `stopped`, and no
-answer is sent for it) while a background task's call goes on and is answered.
+answer is sent for it) while a background task's call goes on and is answered. Since
+0.1.13 it also covers pictures: an app tool answer's picture shown to a model that takes
+images and refused once by one that does not (sent again without it), and a prompt's
+pictures (on the first request, on the next turn, replaced by a later message's, a JPEG
+file shown as it is, none for a text-only model, kept by a first request retried in a
+fresh store, and history and events giving the message as written).
 
 The browser extension and the browser Linuxes have their own suites; see
 [chrome.md](chrome.md#tests) and [browser-linux.md](browser-linux.md). Tests that take a
@@ -185,9 +193,12 @@ unpacked zips with `extension_real.mjs --scripted` and `signin_vault.mjs`, runs 
 credential-refresh race regressions in `vault_host.mjs`, and tests
 the source zip with `review_browser.mjs` and
 `node --expose-gc chrome/tests/engine_renew.mjs UNPACKED/web`. It checks
-`build.json`'s version, edition and source fingerprints, then attests and
-attaches both zips and their SHA-256 files to the release (see
-[chrome.md](chrome.md#install-a-release)).
+`build.json`'s version, edition and source fingerprints. Since 0.1.13 it also runs
+`embed/tests/pack.sh` against the unpacked source zip and keeps the tarball that
+passed, `spindle-embed-VERSION.tgz`. It then attests and attaches both zips, the
+tarball and their SHA-256 files to the release (see
+[chrome.md](chrome.md#install-a-release) and
+[embedded.md](embedded.md#install-the-package)).
 
 The extension's focused suites are linked in [chrome.md](chrome.md#tests):
 `panel_tree.mjs` checks closed-folder rendering, change counts, filter/redraw state

@@ -1,10 +1,10 @@
 // The owner the crash-cut test kills: creates a store through the Node VFS, reserves
 // the probe's attempt (no receipt), says so on stdout and waits to be killed.
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
+import { nodeRuntime } from '../../clients/js/embedded-node.mjs';
 
 const [glue, database, journal, cut] = process.argv.slice(2);
-const spindle = createRequire(import.meta.url)(glue);
+const { wasm: spindle } = await nodeRuntime(glue);
 const paths = new Map();
 const halt = () => {
   process.stdout.write(`cut ${cut}\n`);

@@ -41,8 +41,10 @@ Historical additions in 0.1.7 remain marked below.
 
 All sources are in [`spindle/chrome/`](../spindle/chrome/). [`chrome/build.sh`](../spindle/chrome/build.sh)
 also copies in the JS clients ([`embedded.mjs`](../spindle/clients/js/embedded.mjs),
-[`opfs.mjs`](../spindle/clients/js/opfs.mjs), [`common.mjs`](../spindle/clients/js/common.mjs), and
-[`remote.mjs`](../spindle/clients/js/remote.mjs) for a connected host's `/v1`) and the
+[`opfs.mjs`](../spindle/clients/js/opfs.mjs), [`common.mjs`](../spindle/clients/js/common.mjs),
+[`remote.mjs`](../spindle/clients/js/remote.mjs) for a connected host's `/v1`, and since 0.1.13
+[`runtime.mjs`](../spindle/clients/js/runtime.mjs), which starts the package: see
+[embedded.md](embedded.md#the-runtime)) and the
 native UI's `store/ui/text.js` and `store/ui/theme.js`, so the panel uses the same Markdown parser
 and theme switch as the native UI.
 
@@ -58,11 +60,11 @@ and theme switch as the native UI.
 | [`steps.mjs`](../spindle/chrome/steps.mjs) | Panel, file tab | Pure functions that label tool steps in plain words with the right tense, name the page and element a browser step acted on, find failed steps that a later step redid, and pick out scratch files. |
 | [`markdown.mjs`](../spindle/chrome/markdown.mjs) | Panel, file tab | Renders `text.js` Markdown blocks as DOM nodes. |
 | [`view.html`](../spindle/chrome/view.html), [`view.mjs`](../spindle/chrome/view.mjs) | Extension page in a tab | Shows one workspace file in a tab of its own. |
-| [`preview.html`](../spindle/chrome/preview.html), [`preview.js`](../spindle/chrome/preview.js) | Sandboxed extension page (iframe) | Renders a web page a thread made. It has its own origin and no extension APIs. |
+| [`preview.html`](../spindle/chrome/preview.html), [`preview.js`](../spindle/chrome/preview.js) | Sandboxed extension page (iframe) | Renders a web page a thread made. It has its own origin and no extension APIs. Since 0.1.13 it hands a link the user clicks to its parent to open (see [Links in a preview](#links-in-a-preview)). |
 | [`page.mjs`](../spindle/chrome/page.mjs) | Panel, file tab | Workspace file helpers: file type and display kind, inlining a page's workspace resources for the preview, an SVG made fit to show as a picture (since 0.1.7), safe download names, `saveFile`. |
 | [`documents.mjs`](../spindle/chrome/documents.mjs) | Panel, file tab | Reads a Word, Excel or PowerPoint file from its zip parts and draws it as a static page for the preview (since 0.1.7). |
 | [`page-tools.mjs`](../spindle/chrome/page-tools.mjs) | Panel, engine, service worker | Page tool definitions, the host permission patterns they need, the `pageSwitches` rule, what Before acting asks about (`confirmMode`, `sends`, `actionText`), and the browser's name (`BROWSER`). |
-| [`shared.mjs`](../spindle/chrome/shared.mjs) | Panel, engine, file tab, service worker | The `BroadcastChannel` name, the extension's IndexedDB helpers, the preview choices (`previewChoice`, `keepPreviewChoice`), `accessFor`, and `startEngine`. |
+| [`shared.mjs`](../spindle/chrome/shared.mjs) | Panel, engine, file tab, service worker | The `BroadcastChannel` name, the extension's IndexedDB helpers, the preview choices (`previewChoice`, `keepPreviewChoice`), `accessFor`, and `startEngine`; since 0.1.13 also `keepsSecrets` (where a token or secret header may go) and `shownPicture` (a picture scaled as a model is shown it). |
 | [`vault.mjs`](../spindle/chrome/vault.mjs) | Engine | Credentials, the host's token and sites' secret headers at rest: sealing, opening, the passphrase lock (see [Keys at rest](#keys-at-rest)). |
 | [`signin.mjs`](../spindle/chrome/signin.mjs) | Panel (the tab), engine (the tokens) | Browser sign-in: which providers have one, the PKCE tab flow, the code exchange and refreshes. Also the tab of a host's one-click Connect (`connectInTab`). |
 | [`host-moves.mjs`](../spindle/chrome/host-moves.mjs) | Engine | Moving a thread to the connected host and back as a recorded move that finishes or rolls back by itself after any stop (see [Running a thread on your Spindle host](#running-a-thread-on-your-spindle-host)). |
@@ -234,9 +236,12 @@ new handles. A synchronous allocation can still fail before growth finishes. Aft
 a fresh copy of the wasm glue instantiates the already compiled module, and the old
 glue drops its references so that memory can return to the browser. No turn, task,
 open session or request may be using it. OPFS sessions, vault, Linux workers, sites,
-catalog and connected runner carry over. Sources:
-[`engine-worker.mjs`](../spindle/chrome/engine-worker.mjs) and
-[`glue-drop.js`](../spindle/chrome/glue-drop.js).
+catalog and connected runner carry over. Since 0.1.13 the engine starts and renews
+through the package's own runtime (`createRuntime` and its `drop()`, the same code a
+Node app uses; see [embedded.md](embedded.md#the-runtime)). Sources:
+[`engine-worker.mjs`](../spindle/chrome/engine-worker.mjs),
+[`runtime.mjs`](../spindle/clients/js/runtime.mjs) and
+[`glue-drop.js`](../spindle/embed/glue-drop.js).
 
 ### IndexedDB
 
@@ -473,8 +478,9 @@ before keeping anything:
   (`Host`, `Cookie`, `Origin`, `Referer`, `Proxy-*`, `Sec-*` and the like) are refused;
 - the value is printable ASCII (spaces and tabs allowed), at most 8 KiB, and its secret part
   (after an auth scheme such as `Bearer`) has at least 8 characters, so it can be found in what comes back;
-- the address must be `https://`, or one of this computer's own (`localhost`, `127.0.0.1`,
-  `[::1]`, `*.localhost`);
+- the address must be `https://`, or one of this computer's own (`localhost`,
+  `*.localhost`, `127.0.0.1` and, since 0.1.13, the rest of `127.0.0.0/8`, `[::1]`;
+  `keepsSecrets` in [`shared.mjs`](../spindle/chrome/shared.mjs));
 - the keys must be unlocked: the header is sealed in the vault with the provider keys
   (`keys/:site:NAME`), and only its name is kept in `kv/site-secrets`.
 
@@ -521,11 +527,11 @@ then. A new install starts with both switches off.
 | --- | --- | --- |
 | `list_tabs` | reading | Lists tabs (id, title, address) and marks the one the user is looking at. |
 | `read_page` | reading (`scroll` also needs actions) | Visible page text (default 20,000, max 100,000 characters); `find` returns matching lines with neighbours. Reads over 32,000 characters keep full text under `.pages/` in the workspace. `scroll` 1–30 collects new lines as it scrolls. Spindle's own file tabs read as their workspace text; since 0.1.10, with actions on, as the page shows, its scripts run, with what its console said since it loaded (errors, warnings, uncaught errors; the last 20). |
-| `page_elements` | reading | An indented outline with refs such as `kqm12`; `find` filters matching parts with neighbours. |
+| `page_elements` | reading | An indented outline with refs such as `kqm12`; `find` filters matching parts with neighbours. Since 0.1.13 it also lists, as `clickable`, a part that only the page's script makes clickable (see Clickable parts below). |
 | `page_html` | reading | The page's or one part's HTML, without `<script>` unless asked and without password values (default 50,000 characters, at most 200,000). |
-| `screenshot` | reading, plus the `<all_urls>` grant (visible tab) or actions (any tab) | A JPEG of a tab saved to `screenshots/` in the workspace. Since 0.1.10, with actions on: `full_page` (the whole page), `width` (laid out 200-4000 pixels wide) and Spindle's own file tabs (the page alone). |
+| `screenshot` | reading, plus the `<all_urls>` grant (visible tab) or actions (any tab) | A JPEG of a tab saved to `screenshots/` in the workspace. Since 0.1.10, with actions on: `full_page` (the whole page), `width` (laid out 200-4000 pixels wide) and Spindle's own file tabs (the page alone). Since 0.1.13 a model that takes images sees the picture with the result (see Screenshots below). |
 | `navigate` | actions (reading for `/workspace/NAME`) | Go to an http(s) address, back, forward or reload, in a tab or a new tab; or open a workspace file in a tab for the user. |
-| `click`, `type`, `press` | actions | Input through Chrome's debugger, so pages receive it as real input. |
+| `click`, `type`, `press` | actions | Input through Chrome's debugger, so pages receive it as real input. Since 0.1.13, `click` with `hover` only moves the pointer onto the part (a menu, or controls a page shows under the pointer): nothing is clicked and no page load is waited for. |
 | `select`, `scroll` | actions | Choose `<select>` options, or scroll a part into view or the page, from Spindle's script in the page. |
 | `wait_for` | actions | Wait for text or a CSS selector to appear or disappear (default 10 s, at most 25 s). |
 | `dialog` | actions | Accept or dismiss an alert, confirm or prompt dialog. |
@@ -551,6 +557,18 @@ How the tools run ([`background.js`](../spindle/chrome/background.js)):
 - **One action at a time per tab.** `click`, `type`, `select`, `press`, `scroll` and in-place
   `navigate` on one tab run one after another, so two threads never interleave focus and input
   on the same page. `dialog` is not queued: answering a dialog is what lets a waiting action on.
+- **Clickable parts** (since 0.1.13). Besides links, buttons, fields and parts with a role,
+  an `onclick` or a tab stop, `page_elements` lists as `clickable` an element where a
+  pointer cursor starts (its parent shows none). That finds the controls of pages whose
+  script listens at the document's root, as React and Vue apps do, including a row or card
+  that holds buttons of its own. A field's `<label>` is not listed (the field is), nor an
+  element as large as the window (`pointerStarts` in `inPage`).
+- **Quoted values.** A number a model wrote in quotes (`"tab": "2054624637"`) is read as
+  the number where the tool's schema says number, and since 0.1.13 a quoted `"true"` or
+  `"false"` as the boolean (`typedInput` in
+  [`page-tools.mjs`](../spindle/chrome/page-tools.mjs)). Since 0.1.13 `type` presses Enter
+  only for `submit: true` and `dialog` accepts only for `accept: true`, exactly what
+  Before acting asks about; any other value types without Enter, or dismisses.
 - **Covered targets.** `click` and `type` aim at the target's center; if another element lies
   over that point (other than a `<label>` of the target), nothing is clicked or typed and the
   tool says what covers it.
@@ -579,9 +597,16 @@ How the tools run ([`background.js`](../spindle/chrome/background.js)):
   `Page.captureScreenshot` through the debugger when page actions are on (since 0.1.10 also the
   whole page, a set width, and a workspace page in Spindle's tab, clipped to its frame). The tool returns the
   image as a workspace write in `screenshots/`, named by its capture time and tab (the
-  panel shows it as "Screenshot" and the time it was taken). The model does not see it
-  directly, but a script in the browser Linux can pass it to a vision model with
-  `spindle model --image FILE`.
+  panel shows it as "Screenshot" and the time it was taken). Through 0.1.12 the model
+  did not see it. Since 0.1.13 the tool's answer also carries the picture for the model
+  (`shownPicture` in [`shared.mjs`](../spindle/chrome/shared.mjs): the JPEG itself when it
+  is at most 1568 pixels on its longer side and 1 MiB, else a copy scaled down to that), and
+  a model whose catalog entry takes images sees it with the result. Its newest three
+  pictures stay in view; older results are their text alone (see
+  [API.md](API.md#app-tool-answer)). When the copy is under half the page's size, the
+  result says so, so that the model pictures the part it needs. To a model that takes no
+  images, a script in the browser Linux can still show the file with
+  `spindle model --image FILE`. The picture goes to the thread's provider, as page text does.
 
 ### Before acting
 
@@ -592,10 +617,11 @@ Settings, Pages, **Before acting** decides whether a thread asks the user before
 | Mode | Asks before |
 | --- | --- |
 | Full | Nothing: it acts without asking. Older installs retain this mode on update. |
-| Auto (new-install default) | An action that sends or submits, including selecting workspace files for upload:  `press` of Enter or Return (with or without modifiers), `type` with `submit` (Enter after typing), `dialog` accepting a page's dialog, and a `click` on a submit control or on one whose label or accessible name holds a word such as Send, Submit, Post, Reply, Share, Buy, Pay, Order, Confirm, Delete, Remove or Transfer (`SENDING_WORDS`; a click whose target cannot be told counts as one that sends). |
+| Auto (new-install default) | An action that sends or submits, including selecting workspace files for upload:  `press` of Enter or Return (with or without modifiers), `type` with `submit` (Enter after typing), `dialog` accepting a page's dialog, since 0.1.13 `press` of Space while the focus is on such a control (Space clicks it; with the focus in a field it types a space and is not asked about, and inside a frame, where Spindle cannot see what has the focus, it is asked about), and a `click` on a submit control or on one whose label or accessible name holds a word such as Send, Submit, Post, Reply, Share, Buy, Pay, Order, Confirm, Delete, Remove or Transfer (`SENDING_WORDS`; a click whose target cannot be told counts as one that sends). |
 | **Ask** | Every `click`, `type`, `press`, `select`, `navigate` (going back, forward or reloading too), `dialog` (accepting or dismissing) and `close_tab`. |
 
-Reading tools, `scroll`, `wait_for`, `screenshot` and `network` never ask, and neither does
+Reading tools, `scroll`, `wait_for`, `screenshot` and `network` never ask. Under Auto a
+`click` with `hover` does not ask either (Ask asks "Point at ..."). Neither does
 `navigate` opening a workspace file for the user, nor (since 0.1.10) any action on a workspace page
 in Spindle's own tab (done only while that tab still shows one). If the saved mode cannot be read, Spindle
 asks (it never acts unasked on a choice it could not see).
@@ -655,6 +681,20 @@ of the workspace. The message gets a trailing line `[Attached, in the workspace:
 turn ends"). The engine saves it first, so if Chrome or the engine stops before a turn takes it,
 it comes back held, with Take back. Going back to a message (`rewindTo`) or starting its turn
 over (`restart`) reads those files back from the workspace so they can be sent again.
+
+**Pictures a model sees** (since 0.1.13). Through 0.1.12 an attached picture was a workspace
+file the model was told of, not shown. Now the first four pictures attached to a message
+that the browser can draw (a screenshot, a PNG, JPEG, WebP, GIF and the like; not an SVG)
+also go with the message as a model is shown them: each a JPEG of at most 1568 pixels on
+its longer side and 1 MiB, scaled down and drawn on white when the file is larger or not a
+JPEG (`withPictures` in [`engine-worker.mjs`](../spindle/chrome/engine-worker.mjs)). A
+model whose catalog entry takes images sees them after the message, from the turn's first
+request on, until a later message brings pictures of its own; any other model reads the
+attachment line alone. Only what the user attached counts, not the files a thread started
+with. For a thread on the user's host the scaled copies are uploaded with the message when
+the host lists the `pictures` feature (a host built before 0.1.13 shows none). They go to
+the thread's provider, as the message does. See
+[API.md](API.md#pictures-with-a-prompt).
 
 **A message that comes back** (since 0.1.7): one taken back (Take back, of an unfinished
 turn or of a message waiting for a turn), returned by going back to before it, or whose
@@ -727,13 +767,50 @@ requires Chrome 123 or later; without it, previews are treated as uncontained.
 `page.mjs` removes meta refreshes, resource hints (`preconnect`, `dns-prefetch`,
 `prefetch`, `prerender`, `preload`, `modulepreload`) and DNS-prefetch overrides,
 including inside templates. Unsafe markup that changes on reparsing is shown as
-text. External link targets and pings are removed where a non-contained page could
-cause name lookups. CSP alone is not an offline guarantee for explicitly allowed
+text. Where a non-contained page could cause name lookups, pings are removed and an
+external link holds no address the browser would follow or look up by itself (through
+0.1.12 the address was removed; since 0.1.13 it is kept for the user's click, see
+[Links in a preview](#links-in-a-preview)). CSP alone is not an offline guarantee for explicitly allowed
 scripts. The manifest's sandbox policy is the upper bound. `preview.html` accepts
 only its parent's first page, and refuses a contained-only page without protection;
 extension pages' `frame-src 'self'` prevents frame navigation away. Sources:
 [`page.mjs`](../spindle/chrome/page.mjs), [`preview.js`](../spindle/chrome/preview.js)
 and [`background.js`](../spindle/chrome/background.js).
+
+### Links in a preview
+
+The preview frame can go nowhere itself: extension pages' `frame-src 'self'` and the
+`Connection-Allowlist` refuse the navigation, and through 0.1.12 a clicked link left
+Chrome's "This content is blocked" page where the preview had been. Since 0.1.13 a link
+the user clicks opens from Spindle, the preview staying as it is:
+
+- a web address (`http:` or `https:`) opens in a new tab;
+- another file of the workspace opens in a file tab: from the panel in a tab of its own,
+  from a file tab in that same tab, as a link goes;
+- a middle click, or a click with Ctrl (⌘ on a Mac), opens the tab behind the one in view;
+- a window the page's script opens (`window.open`) while the user's click is being handled
+  is treated as a followed link, one for a click; at any other time it opens nothing, as
+  before;
+- a link within the page (`#part`), and `mailto:` and other non-web addresses, are left to
+  the page.
+
+`preview.js` hears only the browser's own click events (`isTrusted`), respects a page
+script that cancels the click (`preventDefault`), still handles one the page stops on its
+way (`stopPropagation`), and tells its parent with a key made for that frame. The parent
+(`previewFrame` in [`page.mjs`](../spindle/chrome/page.mjs)) sends the key in a message of
+its own before the page is written in, and opens a link only when the key comes back, so a
+page's script cannot open tabs by claiming a click. To keep the key and its own listeners
+from the page (which is written into the same window), `preview.js` is a strict-mode script
+wholly inside a block, and it takes its references to `parent`, `addEventListener` and
+`setTimeout` before any page is in. A tab that a thread's own `click` opens this way from a
+workspace page in Spindle's tab belongs to its turn, like any tab a page opens.
+
+Where no link may be the browser's to follow (an uncontained static page, and every drawn
+document), `page.mjs` rewrites an outside link's `href` to `#spindle-link:ADDRESS`: a part
+of its own page, for which the browser looks nothing up when the link is pointed at or
+pressed, and from which `preview.js` reads the address back on a click. What Chrome still
+refuses, and logs, is a page whose own script sends the frame to a web address without a
+click (`location.href = ...`): a sandboxed frame cannot catch that first.
 
 Downloads go through `chrome.downloads.download` (with a link click as fallback). `downloadName`
 replaces separators and reserved characters, a leading dot (`.env` becomes `_env`) and Windows
@@ -769,21 +846,27 @@ download.
 Since 0.1.7, `documentPage` in [`documents.mjs`](../spindle/chrome/documents.mjs) reads a
 Word, Excel or PowerPoint file from its zip parts in the extension's page (nothing is sent
 anywhere, and a macro-enabled file's macros never run) and writes static HTML, which shows in
-the sandboxed preview frame as a static page: no script, frame, link out or web load
-(`documentFrame` in [`page.mjs`](../spindle/chrome/page.mjs)). Its text, headings, lists,
+the sandboxed preview frame as a static page: no script, frame or web load, and no link
+the frame itself could leave by (`documentFrame` in [`page.mjs`](../spindle/chrome/page.mjs);
+since 0.1.13 a link to the web opens in a tab when clicked, see
+[Links in a preview](#links-in-a-preview)). Its text, headings, lists,
 tables, pictures, sheets and slides come through; fonts and spacing only roughly, and shapes
 as their text on a plain fill.
 
 - **Word:** title and heading styles; bold, italic, underline, strike, color, highlight,
   super- and subscript; lists numbered as Word numbers them; tables with merged cells;
   pictures, cropped as in the document; text boxes; footnotes and endnotes; furigana. Links
-  show their address on hover and are not followed. Hidden and deleted text is left out.
+  show their address on hover; since 0.1.13 one to an `http(s)` address opens in a tab when
+  clicked (through 0.1.12 none was followed), and one within the document or to any other
+  address stays unfollowed. Hidden and deleted text is left out.
 - **Excel:** every sheet but very hidden ones (hidden ones are marked), with a list of the
   sheets first when there are several; shared and inline strings; number formats (sections
   and conditions, padding, literals, scaling, currency, dates, elapsed time); formulas saved
-  without their results (as scripts often save them) shown as formulas.
+  without their results (as scripts often save them) shown as formulas; since 0.1.13, a
+  cell's link to the web (a range's, on its first cell).
 - **PowerPoint:** each slide with its shapes placed by the slide, its layout or its master;
-  theme colors; bullets and numbering; pictures; tables; backgrounds.
+  theme colors; bullets and numbering; pictures; tables; backgrounds; since 0.1.13, text
+  that links to the web.
 
 Charts and SmartArt diagrams are marked where they were; headers, footers, comments and
 speaker notes are left out. A note with the preview says what is missing (charts, diagrams,
@@ -882,7 +965,7 @@ Global settings are stored in IndexedDB and applied by the engine:
 | Your Spindle host | Address; **Connect**, or **Or paste a token** | `kv/host` (URL, and this browser's name there after Connect), `keys/:host` (sealed token) | Connect opens the host's own page to approve this browser (see [Running a thread on your Spindle host](#running-a-thread-on-your-spindle-host)). A pasted token comes from `spindle --dir HOST token new NAME --browser` (threads and commands) or `--runner` (commands only). Kept after the host answers. |
 | Your instructions | standing instructions | `kv/standing` | Up to 8000 characters, added to new threads at once and to other threads before their next turn. |
 | Your instructions | Send a cut-off request again (on unless turned off) | `kv/resend` | A thread's `resend_unknown` setting: read and applied before a message, Retry or Continue. An unreadable or non-boolean saved preference or failed setting update stops the operation before sending; only an absent preference uses the default. Settings stays available and shows the error so the user can replace a bad choice. Consent writes are strict-durable before success is reported. A model request whose reply was cut off (a dropped connection, or an error the provider streamed that says it passes) goes again by itself, up to three times, rather than stopping the turn until Retry; such a request may be billed twice. |
-| Appearance | Paper, neutral Light, Dim or System (Light or Dim as the system is); Textured or Plain | `localStorage` (`spindle-theme`, `spindle-texture`; `theme.js`) | The panel's look; Paper and Textured are the defaults. Dim is the dark theme, a soft charcoal. |
+| Appearance | Paper, neutral Light, Dim, Dark (since 0.1.13) or System (Light or Dim as the system is); Textured or Plain | `localStorage` (`spindle-theme`, `spindle-texture`; `theme.js`) | The panel's look; Paper and Textured are the defaults. Dim is the soft dark theme, a warm charcoal; Dark the deep one, a neutral near-black with Dim's accent. A panel that had chosen the Dark of 0.1.4 and earlier, which showed as Dim from 0.1.5 through 0.1.12, shows this Dark. |
 | Storage | Thread sizes, Free, Free all, Remove first attempts, Linux snapshot, Unreadable (since 0.1.7) | OPFS and `bundles` | See [Storage controls](#storage-controls). |
 | About | The extension's version, the engine, build and Linux images, storage used; Open in a tab, Restart engine | — | **Open in a tab** opens `panel.html` in a tab (useful when Chrome cannot show a permission prompt in the side panel). **Restart engine** closes and restarts the offscreen engine, asking first while browser threads run. |
 
@@ -1018,6 +1101,11 @@ and [API.md](API.md#http-api)), and moves threads there and back with
 is live in one place at a time.
 
 **Connect.** In Settings, Your Spindle host, type the host's address and press **Connect**.
+Since 0.1.13 the address must be `https://` (a tunnel's, for example) or one of this
+computer's own (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`): over plain `http://`
+to another computer the host's token would cross the network unencrypted, so the panel
+says so before Chrome is asked anything, and the engine refuses it too, for Connect and for
+a pasted token alike. A host already connected is not cut off.
 Chrome asks for access to the host's origin, and the host's `/connect` page opens in a tab,
 naming this browser (for example "Chrome on Windows" with a short id kept for this profile, so
 connecting again keeps its threads). If that tab is not paired with the host yet, the page asks
@@ -1129,7 +1217,8 @@ package's wasm needs. The sandboxed `preview.html` has a separate policy (see
 `spindle-browser-VERSION.zip` on the repository's
 [releases](https://github.com/SiliconState/Spindle/releases) when a tag `browser-vVERSION` is
 pushed (`VERSION` is `manifest.json`'s). It builds the extension from that commit with the v86
-Linux (not the wasm Linux), checks that the build names no directory of the machine that made
+Linux and, since 0.1.10, the wasm Linux image that `chrome/wasm-linux/image.json` pins,
+checks that the build names no directory of the machine that made
 it, runs `extension_real.mjs --scripted` and `review_browser.mjs` against the zip
 unpacked, runs `engine_renew.mjs` against that build's web glue, verifies its
 `build.json` names the version and clean sources, attests the zip's
@@ -1137,7 +1226,10 @@ provenance, and attaches it with its SHA-256. A tag that does not name the manif
 is refused; running the workflow by hand on an existing tag builds it again and replaces the
 zip. The zip also holds the `LICENSE` and
 [`THIRD-PARTY.md`](../spindle/chrome/THIRD-PARTY.md), which lists the other software it carries,
-with licenses and sources.
+with licenses and sources; since 0.1.13 the texts of the GNU licenses it names (GPL-2.0,
+GPL-3.0, LGPL-2.1, LGPL-3.0) are in the zip's `licenses/` folder. Since 0.1.13 the release
+also carries the embedded package as an installable tarball, `spindle-embed-VERSION.tgz`
+(see [embedded.md](embedded.md#install-the-package)).
 
 1. Download `spindle-browser-VERSION.zip` (and `spindle-browser-VERSION.zip.sha256` to check
    it) and unzip it into a folder you will keep. To check version 0.1.8 first, run
@@ -1171,10 +1263,13 @@ chrome/build.sh /path/to/wasm-bindgen OUT     # or into another folder
 `chrome/build.sh [WASM_BINDGEN_CLI] [OUT_DIR]` builds `spindle-embed` for `wasm32-unknown-unknown`
 (since 0.1.10 with the workspace's `browser` profile, `cargo build --locked --profile browser`:
 the release profile with fat link-time optimization and one codegen unit; 0.1.8 used
-`--release`), generates its web glue into `OUT/web`, optimizes the wasm with Binaryen's
+`--release`), generates its web glue into `OUT/web` (since 0.1.13 with
+[`embed/glue.sh`](../spindle/embed/glue.sh), the one glue the kit and the tests are made of
+too), optimizes the wasm with Binaryen's
 `wasm-opt -O3` when one is found (since 0.1.10), and copies the extension files, the JS
 clients (into `OUT/clients`), the native UI's `text.js` and `theme.js`, the icons,
-`THIRD-PARTY.md`, the browser Linux (`OUT/linux`) and, with `SPINDLE_WASM_LINUX`, the wasm
+`THIRD-PARTY.md` and (since 0.1.13) the GNU license texts it names (`OUT/licenses`), the
+browser Linux (`OUT/linux`) and, with `SPINDLE_WASM_LINUX`, the wasm
 Linux (`OUT/wasm-linux`; since 0.1.10 its files go into `OUT/linux/flat/` beside the v86
 Linux's, where the files the two share are carried once, and its identity is worked out
 again by `chrome/wasm-linux/identity.sh`). It writes `build.json`: the version, the sources'
@@ -1213,15 +1308,16 @@ whole.
 
 | Test | Needs | Checks |
 | --- | --- | --- |
-| [`extension_real.mjs`](../spindle/chrome/tests/extension_real.mjs) | a build, `SPINDLE_BROWSER`; a key and `--provider`, or `--scripted`; optional `SPINDLE_BIN` | End to end through the panel in a fresh profile: page reading off and on, steering, a turn finishing with no panel open, Stop, Continue and Retry, Chrome killed mid-turn, moving to native Spindle and back (with `SPINDLE_BIN`), copies and deletes, no key in any bundle, bash in the browser Linux with Spindle calls, a granted site, a site's secret header (added to a script's request, redacted from what comes back, refused when the script sets it, never kept as text or in the thread, removed with the site), TypeScript, attachments and downloads, browsing tools, a host sandbox (with `SPINDLE_BIN`), and (scripted) Before acting (Ask asks and Deny does nothing; Auto asks only before Enter; since 0.1.7, Allow does nothing on a page reloaded since the question), a command stopped while it runs (kept as stopped with what it printed) and a reply going on after it, long threads, rewinds, compaction and, in a build with the wasm Linux, a plain `sh` command there. Scripted with `SPINDLE_BIN` (and a host whose sandbox works), it also runs a thread on a Spindle host: Connect through the host's page, Run on my host, turns there (steering, Stop, Retry, a page tool this browser answers), the engine restarted mid-turn, the host out of reach and back, a Stop made offline that survives restarts and cannot stop a later turn, Bring back, and a crash or reload at every step of both moves, leaving one live copy each time. `SPINDLE_ONLY=hosted` runs only that part; `SPINDLE_ONLY=browser` skips it. |
+| [`extension_real.mjs`](../spindle/chrome/tests/extension_real.mjs) | a build, `SPINDLE_BROWSER`; a key and `--provider`, or `--scripted`; optional `SPINDLE_BIN` | End to end through the panel in a fresh profile: page reading off and on, steering, a turn finishing with no panel open, Stop, Continue and Retry, Chrome killed mid-turn, moving to native Spindle and back (with `SPINDLE_BIN`), copies and deletes, no key in any bundle, bash in the browser Linux with Spindle calls, a granted site, a site's secret header (added to a script's request, redacted from what comes back, refused when the script sets it, never kept as text or in the thread, removed with the site), TypeScript, attachments and downloads, browsing tools, a host sandbox (with `SPINDLE_BIN`), and (scripted) Before acting (Ask asks and Deny does nothing; Auto asks only before Enter; since 0.1.7, Allow does nothing on a page reloaded since the question), a command stopped while it runs (kept as stopped with what it printed) and a reply going on after it, long threads, rewinds, compaction and, in a build with the wasm Linux, a plain `sh` command there. Since 0.1.13 (scripted): a screenshot reaching the model as a JPEG within 1568 pixels, a camera PNG attached to a message reaching it as one while the panel's bubble shows the message as written, and a command step's hover naming its Linux. Scripted with `SPINDLE_BIN` (and a host whose sandbox works), it also runs a thread on a Spindle host: Connect through the host's page, Run on my host, turns there (steering, Stop, Retry, a page tool this browser answers), the engine restarted mid-turn, the host out of reach and back, a Stop made offline that survives restarts and cannot stop a later turn, Bring back, a picture attached to a hosted message reaching the model (since 0.1.13), and a crash or reload at every step of both moves, leaving one live copy each time. `SPINDLE_ONLY=hosted` runs only that part; `SPINDLE_ONLY=browser` skips it. |
 | [`signin_vault.mjs`](../spindle/chrome/tests/signin_vault.mjs) | a build, `SPINDLE_BROWSER` | Against scripted OAuth and ChatGPT-style services (no account): Sign in through a tab whose loopback redirect is caught and closed, the PKCE exchange, the row naming the signed-in account, Settings fitting a side panel's width, a refresh before the first turn, the token and its account header on the request; keys, sign-ins and a site's secret header sealed in IndexedDB and absent as text from the profile's files; a legacy text key sealed at engine start; a passphrase that locks, refuses a wrong passphrase and a secret header while locked, unlocks, relocks on engine restart, changes and comes off; a token endpoint that is down while the token is good, a refused refresh ending the sign-in, and **Forgot it** deleting the saved keys and secret headers while threads stay. |
-| [`review_browser.mjs`](../spindle/chrome/tests/review_browser.mjs) | a build, `SPINDLE_BROWSER`; Node `node:sqlite` for the storage case | Permission/send ordering, camera permission, covered targets and unknown actions, reset rollback and backup cleanup, one copy per move, move and index updates sharing one strict IndexedDB transaction, Storage's Free, static and contained previews (templates, reparsing, WebRTC, resource hints and DNS netlog), version-scoped script/web choices, background task cards and stopped reports, and messages with files queued for the next turn; since 0.1.7, Word, Excel and PowerPoint files drawn as pages with nothing hidden shown (a damaged or renamed file refused, saying why), and in a tab and on the workspace page a PDF's tab becoming Chrome's viewer of it from the service worker, documents, an SVG without its namespace, an SVG that is not XML drawn as a page, and audio. |
-| [`review_regressions.mjs`](../spindle/chrome/tests/review_regressions.mjs) | Node only | Engine operation ordering, resend preference reads and aborted transactions failing closed before Retry/Continue, malformed consent staying repairable in Settings, first-message/file recovery after preparation failures or Stop, reset rollback, early Stop, a turn stopped part way taking a reply (text alone) and Retry after a stopped step, page-step cancellation, Before acting (Full, Auto, Ask; allowed, denied, ended), site secret headers (names, values, HTTPS only, named to the package without their values), the Dim theme (an old Dark shows Dim), the host `/v1` client (event stream parsing and resuming, commands sent again under their request ID, bundles in and out), Connect's PKCE and state, hosted turns and Stops surviving a lost answer or an engine restart, moves to the host and back cut at every step (one live copy each time), gateway redirect and buffer bounds, IPv6 address checks, dotted CDP request ids, the debugging-bar veto (for tabs vetoed at once, and for actions without the debugger), Before acting kept when site access is taken back, Return asked about as Enter, one action at a time per tab, cut-off actions answering unknown, a message with files waiting for the turn's end (kept on disk until its turn has taken it, restored at start, held, unless taken), a message stopped before its turn began coming back held, a message to a thread that takes none refused at once, the tab a question is about named and pinned, an unreadable Before acting asking, a script's question withdrawn when its command ends, icon buttons named Send asked about, moves rolled back after a lost first request and a refusal only a new key gets (never after a lost answer), a move back waiting on its own export, and a snapshot holding threads as they are when it answers; since 0.1.7, an allowed action held to the page, part or dialog its question showed, a task's page action going on after its parent's Stop, a message coming back only into its own thread's box, and the service worker's PDF address (only a thread's PDFs, its channel closed after each read). |
-| [`panel_long_run.mjs`](../spindle/chrome/tests/panel_long_run.mjs) | a build, `SPINDLE_BROWSER` | One long scripted turn in each theme: step groups, labels, Stop, Latest, the workspace page, label contrast. |
-| [`panel_steps.mjs`](../spindle/chrome/tests/panel_steps.mjs) | Node only | `steps.mjs` labels, tenses, retried failures, durations, a group's time on the clock (steps run at once counted once), scratch files. |
-| [`panel_tree.mjs`](../spindle/chrome/tests/panel_tree.mjs) | a build, `SPINDLE_BROWSER` | Large workspace trees: closed folders draw no descendants, single-child folder chains, counts and change marks, open state across redraws, filtering and next/previous navigation; draw timing and Light/Dim screenshots. |
-| [`engine_renew.mjs`](../spindle/chrome/tests/engine_renew.mjs) | build's `web/`, Node `--expose-gc` | Fresh wasm instance from one compiled module; old glue drops references, resident memory falls, fresh sessions work. |
-| [`linux_warm.mjs`](../spindle/chrome/tests/linux_warm.mjs) | Node only | Stand-in workers: wasm-only warming leaves v86 unstarted, commands start the Linux they need, and `onRan` identifies it; since 0.1.12, a plain command of a thread with network runs on the wasm Linux, and a compiled module reruns on v86 only in a workspace holding compiled code. |
+| [`review_browser.mjs`](../spindle/chrome/tests/review_browser.mjs) | a build, `SPINDLE_BROWSER`; Node `node:sqlite` for the storage case | Permission/send ordering, camera permission, covered targets and unknown actions, reset rollback and backup cleanup, one copy per move, move and index updates sharing one strict IndexedDB transaction, Storage's Free, static and contained previews (templates, reparsing, WebRTC, resource hints and DNS netlog), version-scoped script/web choices, background task cards and stopped reports, and messages with files queued for the next turn; since 0.1.7, Word, Excel and PowerPoint files drawn as pages with nothing hidden shown (a damaged or renamed file refused, saying why), and in a tab and on the workspace page a PDF's tab becoming Chrome's viewer of it from the service worker, documents, an SVG without its namespace, an SVG that is not XML drawn as a page, and audio; since 0.1.13, links in a preview (a web link opening one tab while the frame stays, a workspace link opening its file, a page without scripts, a click the page stops, one it cancels, middle clicks, `window.open` on a click and at load; made-up clicks, keys and messages, a replaced `addEventListener` and a caller reached through a replaced event method all opening and printing nothing), links in Word, Excel and PowerPoint previews, a page that tries to print as it loads, a tab a thread's click opened from a workspace page closing with its turn, a part clickable only by the page's script listed and clicked, and a menu opened by `hover`. |
+| [`review_regressions.mjs`](../spindle/chrome/tests/review_regressions.mjs) | Node only | Engine operation ordering, resend preference reads and aborted transactions failing closed before Retry/Continue, malformed consent staying repairable in Settings, first-message/file recovery after preparation failures or Stop, reset rollback, early Stop, a turn stopped part way taking a reply (text alone) and Retry after a stopped step, page-step cancellation, Before acting (Full, Auto, Ask; allowed, denied, ended), site secret headers (names, values, HTTPS only, named to the package without their values), the themes (Dim and Dark, System as Light or Dim), the host `/v1` client (event stream parsing and resuming, commands sent again under their request ID, bundles in and out), Connect's PKCE and state, hosted turns and Stops surviving a lost answer or an engine restart, moves to the host and back cut at every step (one live copy each time), gateway redirect and buffer bounds, IPv6 address checks, dotted CDP request ids, the debugging-bar veto (for tabs vetoed at once, and for actions without the debugger), Before acting kept when site access is taken back, Return asked about as Enter, one action at a time per tab, cut-off actions answering unknown, a message with files waiting for the turn's end (kept on disk until its turn has taken it, restored at start, held, unless taken), a message stopped before its turn began coming back held, a message to a thread that takes none refused at once, the tab a question is about named and pinned, an unreadable Before acting asking, a script's question withdrawn when its command ends, icon buttons named Send asked about, moves rolled back after a lost first request and a refusal only a new key gets (never after a lost answer), a move back waiting on its own export, and a snapshot holding threads as they are when it answers; since 0.1.7, an allowed action held to the page, part or dialog its question showed, a task's page action going on after its parent's Stop, a message coming back only into its own thread's box, and the service worker's PDF address (only a thread's PDFs, its channel closed after each read); since 0.1.13, Space asked about as the click it is (not in a field, asked in a frame), `hover` never asked about under Auto, quoted true and false read as booleans and a loose `accept` dismissing, a host address refused over plain `http://` (no host change), this computer's own addresses in all their forms, names with no public address and IPv6 forms refused by the gateway, a screenshot's answer sent again without its picture to a host from before pictures, and a queued message going with its picture. |
+| [`panel_long_run.mjs`](../spindle/chrome/tests/panel_long_run.mjs) | a build, `SPINDLE_BROWSER` | One long scripted turn in each theme (Paper, Light, Dim, since 0.1.13 Dark, and System in a light and a dark system): step groups, labels, Stop, Latest, the workspace page, label contrast. |
+| [`panel_steps.mjs`](../spindle/chrome/tests/panel_steps.mjs) | Node only | `steps.mjs` labels, tenses, retried failures, durations, a group's time on the clock (steps run at once counted once), scratch files; since 0.1.13, tabs marked in `list_tabs` named in later steps, and a `hover` step labelled Pointed at. |
+| [`panel_tree.mjs`](../spindle/chrome/tests/panel_tree.mjs) | a build, `SPINDLE_BROWSER` | Large workspace trees: closed folders draw no descendants, single-child folder chains, counts and change marks, open state across redraws, filtering and next/previous navigation; draw timing and Light, Dim and (since 0.1.13) Dark screenshots. |
+| [`engine_renew.mjs`](../spindle/chrome/tests/engine_renew.mjs) | build's `web/`, Node `--expose-gc` | Fresh wasm instance from one compiled module; old glue drops references, resident memory falls, fresh sessions work. Since 0.1.13 through the package's runtime (`createRuntime`, `drop()`), renewal after renewal, with one session kept through them all. |
+| [`bundle_in.mjs`](../spindle/chrome/tests/bundle_in.mjs) | a build, `SPINDLE_BROWSER`, a `.spindle` bundle | Since 0.1.13: imports a session another host moved out (the one [`embed/tests/pack.sh`](../spindle/embed/tests/pack.sh) makes) through the panel and continues it. |
+| [`linux_warm.mjs`](../spindle/chrome/tests/linux_warm.mjs) | Node only | Stand-in workers: wasm-only warming leaves v86 unstarted, commands start the Linux they need, and `onRun` identifies it; since 0.1.12, a plain command of a thread with network runs on the wasm Linux, and a compiled module reruns on v86 only in a workspace holding compiled code. |
 | [`vault_host.mjs`](../spindle/chrome/tests/vault_host.mjs) | Node only | Host token sealed apart, lock/unlock and reset, strict refresh writes, and a pending refresh racing sign-out, replacement (even with the same refresh token), lock or reset. |
 
 **Scripted or real provider.** `extension_real.mjs --scripted` serves a scripted provider from

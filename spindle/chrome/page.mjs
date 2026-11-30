@@ -105,7 +105,8 @@ export function svgPage(bytes) {
 }
 
 /** A frame showing `html`, a page made here (a document drawn, an SVG), static: no
- * script, no frame, no link out, nothing from the web (`pageOf`'s 'static'). */
+ * script, no frame, nothing from the web, no link its frame could leave by (`pageOf`'s
+ * 'static'; a web link the user clicks opens from here, `previewFrame`). */
 export async function documentFrame(html, title) {
   const page = await pageOf({ path: 'document.html', files: [], read: async () => new Uint8Array(), html, contained: false });
   return previewFrame(page, title);
@@ -127,7 +128,8 @@ export async function documentFrame(html, title) {
  * - 'scripts': where previews cannot be contained, its scripts run as the user let this
  *   version of it (`SHUT`, which keeps it from the web but not from WebRTC and the like).
  * - 'static': nothing runs (`STATIC`): a page without scripts, or one where previews
- *   cannot be contained, until the user lets it (no link leaves it then either).
+ *   cannot be contained, until the user lets it (no link is the browser's to follow
+ *   then either: `KEPT`).
  * No form goes anywhere. The sandbox's own policy (manifest.json) is the most it may ever
  * do; a page's narrows it, first thing in the page, before any of its scripts. */
 const STATIC = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline' data: blob:; img-src data: blob:; "
@@ -181,6 +183,11 @@ const HINTS = /^(preconnect|dns-prefetch|prefetch|prerender|preload|modulepreloa
  * own (an extension page's: `//name` stays an extension's): it drops tabs and line breaks
  * anywhere, and control characters and spaces around it, first. */
 const HERE = 'chrome-extension://spindle/preview.html';
+/** How a link keeps the outside address it left by, where none may leave (`scrub`): as a
+ * part of its own page, which is nowhere, so the browser looks nothing up for it (as it
+ * is pointed at, pressed or followed). preview.js reads the address back from a click of
+ * the user's, for `previewFrame` to open. */
+const KEPT = '#spindle-link:';
 const LOCAL = new Set(['chrome-extension:', 'mailto:', 'tel:', 'sms:', 'data:', 'blob:', 'about:', 'javascript:']);
 function leaves(ref) {
   try {
@@ -207,7 +214,8 @@ function everywhere(root, selector) {
  * frame refuses the navigation, but the browser looks the host up first) and a page's
  * own say over DNS prefetching (one that turns it off may stay); unless it `runs`, its
  * scripts (their noscript fallbacks shown) and frames (one written in place would run on
- * its own); and with `links`, the addresses links leave by (kept as their title), their
+ * its own); and with `links`, the addresses links leave by (kept as `KEPT` keeps them,
+ * and as their title), their
  * pings, and animations that would set one. Whether it took anything out. */
 function scrub(doc, { runs = true, links = false } = {}) {
   let took = false;
@@ -240,7 +248,7 @@ function scrub(doc, { runs = true, links = false } = {}) {
         const ref = link.getAttribute(name);
         if (ref == null || !leaves(ref)) continue;
         if (!link.hasAttribute('title')) link.setAttribute('title', ref.trim());
-        link.removeAttribute(name);
+        link.setAttribute(name, KEPT + new URL(ref, HERE).href);
         took = true;
       }
     }
@@ -351,8 +359,8 @@ export async function pageOf({ path, files, read, html = null, allowed = null, c
     : 'static';
   const lapsed = whole && !holds ? (allowed.web ? 'web' : allowed.scripts && !contained ? 'scripts' : null) : null;
   let runs = scripted && mode !== 'static';
-  // Where nothing holds its frame back, no link leaves it either: the browser looks a
-  // link's host up when it is followed, before the frame refuses to go.
+  // Where nothing holds its frame back, no link is the browser's to follow either: it
+  // looks a link's host up before the frame refuses to go (and may as the link is pressed).
   const links = !contained && mode !== 'web';
   scrub(doc, { runs, links });
   for (const script of doc.querySelectorAll('script[src]')) {
@@ -450,7 +458,7 @@ export async function pageOf({ path, files, read, html = null, allowed = null, c
   }
   page = page.replaceAll(mark, '');
   const held = contained && mode !== 'web';
-  return { html: page, mode, held, sites: [...sites].sort(), scripted, serve: runs ? serve : async () => null, version, lapsed };
+  return { html: page, mode, held, sites: [...sites].sort(), scripted, serve: runs ? serve : async () => null, local, version, lapsed };
 }
 
 /** A page shown as its own text, nothing in it read as markup. */
@@ -460,7 +468,8 @@ function asText(source) {
 }
 
 /** Preview frames (preview.html) and what each one is answered by: `ready`, once it says
- * whether it is contained; then its page's fetches (`serve`) and `shown`. */
+ * whether it is contained; then its page's fetches (`serve`), `shown`, and a link the
+ * user followed in it (`follow`, told with the frame's `key`). */
 const frames = new Set();
 let listening = false;
 
@@ -474,7 +483,9 @@ function sweep() {
 
 /** What frames say to this document: that one is ready, and whether it is contained
  * (told once, before any page is in it), a file its page fetches (answered by that
- * frame's `serve`, by no other's), and that its page was written in (told once). */
+ * frame's `serve`, by no other's), that its page was written in (told once), and a link
+ * the user followed in it (with the key its page was never told: a script's word for a
+ * click opens nothing). */
 function listen() {
   if (listening) return;
   listening = true;
@@ -494,6 +505,8 @@ function listen() {
       } else if (typeof data?.spindleFetch === 'number' && typeof data.name === 'string') {
         Promise.resolve(entry.serve?.(data.name)).catch(() => null)
           .then((text) => source.postMessage({ spindleFile: data.spindleFetch, text: typeof text === 'string' ? text : null }, '*'));
+      } else if (typeof data?.spindleLink === 'string' && entry.key && data.key === entry.key) {
+        entry.follow(data.spindleLink, data.behind === true);
       }
       return;
     }
@@ -501,7 +514,7 @@ function listen() {
 }
 
 /** A frame loading `src` (preview.html) once it is put in the document, answered by
- * `handlers` (`ready(contained)`, `serve`, `shown`). */
+ * `handlers` (`ready(contained)`, `serve`, `shown`, `follow` with its `key`). */
 function frameOf(src, title, handlers) {
   listen();
   sweep();
@@ -509,7 +522,8 @@ function frameOf(src, title, handlers) {
   frame.title = title;
   // Sandboxed as preview.html's own policy sandboxes it (manifest.json), whatever the frame
   // goes to after (that policy goes with its document; this stays with the frame): no
-  // popup, form, download or navigation of the page around it. Modals only so that it
+  // popup, form, download or navigation of the page around it (a link the user follows
+  // is opened from here, `previewFrame`). Modals only so that it
   // may print (Chrome counts printing as one); preview.js keeps the page's alert,
   // confirm, prompt and "Leave site?" as they were without it (nothing shows), and its
   // printing to what the user asks. Its origin is that policy's to take away
@@ -558,9 +572,23 @@ export function containment() {
  * for a contained frame (`held`) only into a frame that is one: else (or when the frame
  * never says, once it is in the document) `refused` is told, and previews here count as
  * not contained for a while (`DOUBT_MS`). Its fetches of workspace files are answered by
- * its `serve`, and `shown` is told once it is written in. */
-export function previewFrame(page, title, { shown = null, refused = null } = {}) {
+ * its `serve`, and `shown` is told once it is written in. A link the user follows in it
+ * opens from here, the frame staying as it is: a web address in a tab, a file of the
+ * workspace by `open(path, behind)` (`behind`: a middle click's, a Ctrl click's, which
+ * a browser opens in a tab behind the one in view). */
+export function previewFrame(page, title, { shown = null, refused = null, open = null } = {}) {
   const needs = page.held;
+  const key = crypto.randomUUID();
+  const follow = (ref, behind) => {
+    const file = page.local(ref);
+    if (file) open?.(file, behind);
+    else if (/^https?:\/\//.test(ref)) {
+      // (Said first: a tab a thread's own click opened this way is its turn's, as one a
+      // page opens is: background.js `claimOpened`.)
+      chrome.runtime.sendMessage({ type: 'link_opened', url: ref }).catch(() => {});
+      chrome.tabs.create({ url: ref, active: !behind }).catch(() => {});
+    }
+  };
   let timer = 0;
   let answered = false;
   const ready = (contained) => {
@@ -573,9 +601,11 @@ export function previewFrame(page, title, { shown = null, refused = null } = {})
       refused?.();
       return;
     }
+    // The key first, by itself: the message a page is written in by, its scripts can read.
+    frame.contentWindow?.postMessage({ spindleLinks: key }, '*');
     frame.contentWindow?.postMessage({ html: page.html, contained: needs }, '*');
   };
-  const frame = frameOf(page.mode === 'web' ? 'preview.html?reach=web' : 'preview.html', title, { serve: page.serve, shown, ready });
+  const frame = frameOf(page.mode === 'web' ? 'preview.html?reach=web' : 'preview.html', title, { serve: page.serve, shown, ready, follow, key });
   // A frame in the document that never says it is ready is not contained (one never
   // put in it is let be).
   if (needs) timer = setTimeout(() => frame.isConnected && ready(false), READY_MS);

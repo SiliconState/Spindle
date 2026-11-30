@@ -10,17 +10,18 @@ import fs from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nodeClient, remoteRunner } from '../../clients/js/embedded-node.mjs';
+import { nodeClient, remoteRunner, nodeRuntime } from '../../clients/js/embedded-node.mjs';
 import { KEY, call, catalog, hold, scriptedFetch, text } from './scripted.mjs';
 
 const glue = process.argv[2];
 if (!glue) throw new Error('usage: node node_session.mjs SPINDLE_EMBED_GLUE.js');
+const runtime = await nodeRuntime(glue);
 const root = fs.mkdtempSync(join(tmpdir(), 'spindle-node-session-'));
 const credentials = async ({ headers }) => {
   assert.ok(!('authorization' in headers), 'Spindle sends no authentication of its own');
   return { authorization: `Bearer ${KEY}` };
 };
-const client = (fetch, options = {}) => nodeClient({ glue, catalog: catalog(), credentials, fetch, ...options });
+const client = (fetch, options = {}) => nodeClient({ runtime, catalog: catalog(), credentials, fetch, ...options });
 
 function filesUnder(dir) {
   return fs.readdirSync(dir, { recursive: true, withFileTypes: true })
@@ -90,6 +91,119 @@ async function reopenAndAppTool(dir) {
   await assert.rejects(second.status(dir), /another spindle process or connection/, 'a second owner is refused while the first holds the store');
   await second.close();
   await c.close();
+}
+
+/** An app tool's answer brings a picture of what it did: a model that takes images gets
+ * it after the result, in every request while it is among the newest three; a model
+ * that takes none gets the result's text. One that is no picture is left out, said. */
+async function anAnswersPicture() {
+  const dir = join(root, 'picture');
+  // The least a JPEG says of itself: its frame's size, 3 by 2.
+  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]), Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'latin1'),
+    Buffer.from([0xff, 0xc0, 0, 11, 8, 0, 2, 0, 3, 1, 1, 0x11, 0, 0xff, 0xd9])]).toString('base64');
+  const fetch = scriptedFetch([call('snap', {}), call('snap', {}), call('snap', { as: 'text' }), text('saw them'), text('and now')]);
+  const c = client(fetch);
+  c.tool({
+    name: 'snap', description: 'Takes a picture.', inputSchema: { type: 'object', properties: { as: { type: 'string' } } },
+    run: async (input) => ({ content: 'Saved it', picture: input.as ? btoa('no picture') : jpeg }),
+  });
+  await c.create(dir, 'fake', { model: 'seeing-model' });
+  await c.settings(dir, { tools: c.tools.definitions() });
+  assert.equal((await c.prompt(dir, 'take pictures')).stopped.complete, true);
+  const pictures = (request) => fetch.seen[request].body.split(`data:image/jpeg;base64,${jpeg}`).length - 1;
+  assert.deepEqual([0, 1, 2, 3].map(pictures), [0, 1, 2, 2], 'each picture comes with its result and stays in view');
+  const sent = JSON.parse(fetch.seen[3].body).messages;
+  const result = sent.findIndex((message) => message.role === 'tool');
+  assert.equal(sent[result].content, 'Saved it');
+  assert.ok(sent[result + 1].content.some((part) => part.type === 'image_url'), 'a picture follows its result');
+  assert.equal(sent.findLast((message) => message.role === 'tool').content, 'Saved it\n[spindle: the picture is not shown to the model: it is not a JPEG]');
+  // The same session on a model that takes no images: the text alone.
+  await c.settings(dir, { model: 'fake-model' });
+  assert.equal((await c.prompt(dir, 'and again')).stopped.complete, true);
+  assert.ok(!fetch.seen[4].body.includes('image_url') && fetch.seen[4].body.includes('Saved it'));
+  await c.close();
+
+  // A model the catalog says takes images, on a server that refuses them: the request
+  // goes again at once without its pictures, the thread goes on, and no later request
+  // of this run shows any.
+  const refused = [];
+  const picky = async (url, init) => {
+    const body = new TextDecoder().decode(init.body);
+    if (!body.includes('image_url')) return fetch(url, init);
+    refused.push(body);
+    return Response.json({ error: { message: 'This model does not support image input.', type: 'invalid_request_error' } }, { status: 400 });
+  };
+  fetch.replies.push(text('went on'), text('and on'));
+  const d = client(picky);
+  const retries = [];
+  d.on('event', (event) => { if (event.type === 'provider_retry') retries.push(event); });
+  await d.settings(dir, { model: 'seeing-model' });
+  assert.equal((await d.prompt(dir, 'look again')).stopped.complete, true);
+  assert.equal(refused.length, 1, 'refused once, then sent without pictures');
+  assert.ok(fetch.seen[5].body.includes('look again') && !fetch.seen[5].body.includes('image_url'));
+  assert.deepEqual(retries.map((event) => [event.status, event.seconds]), [[400, 0]], 'said as a retry, with no wait');
+  assert.equal((await d.prompt(dir, 'and once more')).stopped.complete, true);
+  assert.equal(fetch.seen.length, 7);
+  console.log(`  (refused ${refused.length} time(s) over two turns of one run)`);
+  await d.close();
+}
+
+/** Pictures that come with a message (what its sender attached): a model that takes
+ * images gets them after the message, from its first request on and in later turns,
+ * until a later message brings its own; a file that is such a JPEG as it is comes
+ * without being named. The line the engine ends the message with is the model's alone. */
+async function aMessagesPictures() {
+  const dir = join(root, 'attached');
+  const jpeg = (wide) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16]), Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'latin1'),
+    Buffer.from([0xff, 0xc0, 0, 11, 8, 0, 2, 0, wide, 1, 1, 0x11, 0, 0xff, 0xd9])]).toString('base64');
+  const [one, two, three] = [3, 4, 5].map(jpeg);
+  const fetch = scriptedFetch([call('write_file', { path: 'n.txt', content: 'x' }), text('seen'), text('still'), text('newer'), text('none')]);
+  const c = client(fetch);
+  await c.create(dir, 'fake', { model: 'seeing-model' });
+  const events = [];
+  c.on('event', (event) => events.push(event));
+  assert.equal((await c.prompt(dir, 'what is in these?', { files: [{ path: 'a.png', text: 'no picture as it is' }], pictures: [one, two] })).stopped.complete, true);
+  const at = (request, picture) => fetch.seen[request].body.indexOf(`data:image/jpeg;base64,${picture}`);
+  // From the turn's first request (made before its first step keeps them) on, in order.
+  for (const request of [0, 1]) {
+    assert.ok(fetch.seen[request].body.indexOf('what is in these?') < at(request, one) && at(request, one) < at(request, two), `request ${request} shows both after the message`);
+  }
+  assert.equal((await c.prompt(dir, 'and now?')).stopped.complete, true);
+  assert.ok(at(2, one) > 0 && at(2, two) > 0, 'they stay in view in the next turn');
+  // A later message's own take their place: here a file that is a JPEG as it is.
+  assert.equal((await c.prompt(dir, 'this instead', { files: [{ path: 'photo.jpg', base64: three }] })).stopped.complete, true);
+  assert.deepEqual([one, two, three].map((picture) => at(3, picture) > 0), [false, false, true]);
+  // What a client reads of the messages is what was written.
+  const said = (await c.history(dir)).messages.filter((message) => message.role === 'user').flatMap((message) => message.content).map((block) => block.text ?? '').filter(Boolean);
+  assert.deepEqual(said.filter((line) => /^(what|and|this)/.test(line)), ['what is in these?', 'and now?', 'this instead'], JSON.stringify(said));
+  assert.deepEqual(events.filter((event) => event.type === 'prompt').map((event) => event.text), ['what is in these?', 'and now?', 'this instead']);
+  // A model that takes no images gets none (the line tells it one was attached).
+  await c.settings(dir, { model: 'fake-model' });
+  assert.equal((await c.prompt(dir, 'and you?')).stopped.complete, true);
+  assert.ok(!fetch.seen[4].body.includes('image_url') && fetch.seen[4].body.includes('Shown with this message to a model that takes images'));
+  await assert.rejects(c.prompt(dir, 'bad', { pictures: ['not base64!'] }), /pictures/);
+  await c.close();
+
+  // A session's first request, refused, is retried in a fresh store: the pictures that
+  // came with its message go there with it.
+  const again = join(root, 'attached-first');
+  let refusing = true;
+  const flaky = async (url, init) => {
+    if (!refusing) return fetch(url, init);
+    refusing = false;
+    return Response.json({ error: { message: 'the gateway is unwell' } }, { status: 400 });
+  };
+  const d = client(flaky);
+  await d.create(again, 'fake', { model: 'seeing-model' });
+  fetch.replies.push(text('retried'));
+  const refused = await d.prompt(again, 'look at it', { pictures: [two] }).then((result) => result.stopped, (error) => error);
+  assert.notEqual(refused?.complete, true, 'the first request was refused');
+  assert.equal((await d.retry(again)).stopped.complete, true);
+  assert.ok(fetch.seen.at(-1).body.includes('look at it') && fetch.seen.at(-1).body.includes(`data:image/jpeg;base64,${two}`), 'the retried first request shows the picture');
+  fetch.replies.push(text('and after'));
+  assert.equal((await d.prompt(again, 'still there?')).stopped.complete, true);
+  assert.ok(fetch.seen.at(-1).body.includes(`data:image/jpeg;base64,${two}`), 'and the fresh store keeps it');
+  await d.close();
 }
 
 async function anAppRunner() {
@@ -822,7 +936,7 @@ async function responsesReasoningSnapshots() {
       controller.enqueue(bytes.subarray(at, at += Math.min(4093, bytes.length - at)));
     } }), { headers: { 'content-type': 'text/event-stream' } });
   };
-  const c = nodeClient({ glue, catalog: profiles, credentials, fetch });
+  const c = nodeClient({ runtime, catalog: profiles, credentials, fetch });
   const dir = join(root, 'responses-reasoning');
   try {
     // Its megabytes of reasoning stay in the history: compacted by the window alone.
@@ -845,7 +959,7 @@ async function responsesReasoningSnapshots() {
     let calls = 0;
     const item = reasoning('rs_duplicate', 'valid');
     const placeholder = { type: 'reasoning', id: 'rs_duplicate', summary: [] };
-    const d = nodeClient({ glue, catalog: profiles, credentials, fetch: async () => {
+    const d = nodeClient({ runtime, catalog: profiles, credentials, fetch: async () => {
       calls += 1;
       return new Response(`data: ${JSON.stringify(terminal(placeholderFirst ? [placeholder, item] : [item, placeholder]))}\n\n`, { headers: { 'content-type': 'text/event-stream' } });
     } });
@@ -864,6 +978,8 @@ try {
   await responsesReasoningSnapshots();
   const dir = await aTurnWithFileTools();
   await reopenAndAppTool(dir);
+  await anAnswersPicture();
+  await aMessagesPictures();
   await anAppRunner();
   await aStoppedCommand();
   await twoRunners();
@@ -886,7 +1002,7 @@ try {
 console.log(
   'node-session passed: wasm package via EmbeddedClient against a scripted model (file tools, ' +
     'Responses reasoning snapshots budgeted as a batch, final copies replayed only within their turn, duplicate placeholders rejected without resend, ' +
-    'credentials kept out of the store, app tool with files/state, app runner, a command the user stops (recorded with its output, a reply going on after a reopen, never run again), app and remote runners at once (a declared sandbox isolates), Spindle calls from a script journaled and replayed (http() only where a grant allows; a secret header a grant adds, never kept or shown), reopen, second ' +
+    'credentials kept out of the store, app tool with files/state, an answer\'s picture and a message\'s pictures shown to a model that takes images, app runner, a command the user stops (recorded with its output, a reply going on after a reopen, never run again), app and remote runners at once (a declared sandbox isolates), Spindle calls from a script journaled and replayed (http() only where a grant allows; a secret header a grant adds, never kept or shown), reopen, second ' +
     'owner refused, killed owner: its lock taken over (only for a process of this machine that is gone), unknown kept and sent once by retry, killed between a stop and its record: not completed, never run again, read-it-now cut, stop, ' +
     'compaction by a model-written summary, a budget (refused unsent, raised, sent once, costed, usage), a background task (queued, driven after its answer, reported next turn with the files it made, none when it discards them; its app call going on when its parent\'s turn is stopped, while the turn\'s own call is told it ended), ' +
     'remote runner on spindle serve with a runner token, and Stop stopping its command, when SPINDLE_BIN is set)',

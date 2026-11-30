@@ -179,8 +179,10 @@ test('Paper is default even on a dark system; selection persists', () => {
   current.api.set('paper');
   assert.equal(current.storage.get('spindle-theme'), 'paper');
   assert.equal(theme('dim').root.dataset.theme, 'dim');
-  // A screen that saved the old Dark theme shows Dim, which replaced it.
-  assert.equal(theme('dark').root.dataset.theme, 'dim');
+  // Dark, the deep dark theme (a screen that saved the old Dark gets this one).
+  const dark = theme('dark', false);
+  assert.equal(dark.root.dataset.theme, 'dark');
+  assert.equal(dark.meta.content, '#1b1b1b');
   assert.equal(theme('invalid').root.dataset.theme, 'paper');
 });
 

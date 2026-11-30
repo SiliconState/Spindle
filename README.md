@@ -12,8 +12,8 @@ a browser.
 
 Website: [siliconstate.github.io/Spindle](https://siliconstate.github.io/Spindle/).
 
-> **Status:** experimental, single-operator software. Read [SECURITY.md](SECURITY.md)
-> before giving it real work.
+> **Status:** experimental software: its formats and APIs can still change between
+> releases. Read [SECURITY.md](SECURITY.md) before giving it real work.
 
 ## The core
 
@@ -146,10 +146,18 @@ Interrupted? `spindle --dir ../demo continue`. The web UI:
 [docs/host.md](docs/host.md#remote-access-through-a-reverse-proxy)). Full walkthrough:
 [docs/getting-started.md](docs/getting-started.md).
 
-**Spindle for Browser 0.1.12.** Threads with network on run their commands in the wasm Linux
+**Spindle for Browser 0.1.13.** A model that takes images now sees the screenshots a
+thread takes and the pictures you attach to a message (through 0.1.12 they were files it
+was only told of). A link clicked in a page or document a thread made opens in a tab
+(before, Chrome's "This content is blocked" took the preview's place). There is a Dark
+theme beside Dim; a command's step says on hover which Linux runs it; and a thread can
+point at a part of a page without clicking, and finds controls that only a page's script
+makes clickable. The release also carries the embedded package as
+`spindle-embed-0.1.13.tgz`, which npm installs by its address
+([docs/embedded.md](docs/embedded.md#install-the-package)). Since 0.1.12, threads with
+network on run their commands in the wasm Linux
 too, whenever it can run them: only a command that may use the network, or a package or
-cache directory the v86 Linux keeps, stays in the emulated Linux (through 0.1.11 every
-command of such a thread did). Since 0.1.11 GLM works again (Z.ai refused the old default
+cache directory the v86 Linux keeps, stays in the emulated Linux. Since 0.1.11 GLM works again (Z.ai refused the old default
 model and every `[1m]` name), with GLM-5.4 and effort levels that think without a 64K
 budget, and Kimi Code keys work in the browser. Both zips carry the two browser Linuxes:
 the wasm Linux runs plain `sh`, Python 3.14 and ripgrep at the machine's own speed, and the v86
@@ -159,8 +167,8 @@ pictures the pages it makes, and reads what their console said. The standard/Git
 includes OpenAI's Sign in with ChatGPT and keeps **ChatGPT (Codex)**; the store-edition
 zip omits the legacy Codex client.
 
-Download `spindle-browser-0.1.12.zip` from the
-[0.1.12 release](https://github.com/SiliconState/Spindle/releases/tag/browser-v0.1.12), unzip it, and load
+Download `spindle-browser-0.1.13.zip` from the
+[0.1.13 release](https://github.com/SiliconState/Spindle/releases/tag/browser-v0.1.13), unzip it, and load
 the folder with **Load unpacked** in `chrome://extensions`, `edge://extensions` or `brave://extensions`
 ([docs/chrome.md](docs/chrome.md#install-a-release)). Its single-box composer,
 grouped threads, compact steps and task cards share the web UI's design. Workspace

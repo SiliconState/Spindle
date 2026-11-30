@@ -479,7 +479,7 @@ impl Ledger {
             self.turns.push(Started {
                 turn,
                 revision,
-                prompt: one_line(&prompt, PROMPT_CHARS),
+                prompt: one_line(crate::driver::unpictured(&prompt), PROMPT_CHARS),
             });
         }
         self.turns.sort_by_key(|started| started.revision);

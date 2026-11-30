@@ -328,7 +328,8 @@ impl<'a> AppCall<'a> {
 pub enum AppAnswer {
     /// What the call did: text for the model, whether it failed, files it wrote
     /// (workspace path, bytes, executable) or removed, and its change to the app state
-    /// (a JSON merge patch), all kept with the result.
+    /// (a JSON merge patch), all kept with the result; and a picture of what the result
+    /// is about, which a model that takes images sees with it.
     Result {
         content: String,
         failed: bool,
@@ -339,6 +340,10 @@ pub enum AppAnswer {
         state: Option<Value>,
         /// Retained for the app/UI, never passed into model history.
         details: Option<Value>,
+        /// A JPEG the model sees with the result while it is among the newest few
+        /// (`broker::PICTURE_STATUS`): at most `PICTURE_SIDE` pixels on its longer side
+        /// and `PICTURE_BYTES`; one that is not is left out, and the result says so.
+        picture: Option<Vec<u8>>,
     },
     /// The app cannot tell whether a call ran (asked `again`, or cut off after it began),
     /// with what it does know.
@@ -352,13 +357,13 @@ pub enum AppAnswer {
 
 impl AppAnswer {
     /// An answer from its JSON form: `{content, failed?, files?: {write: {path:
-    /// text}, write_base64: {path: base64}, delete: [path]}, state?: {merge patch}}`,
-    /// `{error}` or `{unknown: true, content?}`.
+    /// text}, write_base64: {path: base64}, delete: [path]}, state?: {merge patch},
+    /// picture?: base64 JPEG}`, `{error}` or `{unknown: true, content?}`.
     pub fn from_json(value: &Value) -> Result<Self, String> {
         let object = value.as_object().ok_or("an answer must be an object")?;
         if let Some(key) = object.keys().find(|key| {
             ![
-                "content", "error", "failed", "unknown", "files", "state", "details",
+                "content", "error", "failed", "unknown", "files", "state", "details", "picture",
             ]
             .contains(&key.as_str())
         }) {
@@ -407,6 +412,13 @@ impl AppAnswer {
         {
             return Err("`details` exceeds 1 MiB".into());
         }
+        let picture = match object.get("picture") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => {
+                Some(crate::driver::base64_decode(text).ok_or("`picture` is not base64")?)
+            }
+            Some(_) => return Err("`picture` is a JPEG as base64".into()),
+        };
         Ok(Self::Result {
             content,
             failed,
@@ -416,6 +428,7 @@ impl AppAnswer {
             directories: vec![],
             state,
             details,
+            picture,
         })
     }
 }
@@ -577,8 +590,17 @@ mod tests {
                 directories: vec![],
                 state: None,
                 details: None,
+                picture: None,
             }
         );
+        // A picture for the model, as base64; anything else there is refused.
+        assert!(matches!(
+            AppAnswer::from_json(&json!({"content": "Saved it", "picture": "/9j/"})).unwrap(),
+            AppAnswer::Result { picture: Some(bytes), .. } if bytes == [0xff, 0xd8, 0xff]
+        ));
+        for picture in [json!("not base64!"), json!(["/9j/"]), json!(7)] {
+            assert!(AppAnswer::from_json(&json!({"content": "x", "picture": picture})).is_err());
+        }
         assert!(matches!(
             AppAnswer::from_json(&json!({"error": "no such note"})).unwrap(),
             AppAnswer::Result { failed: true, .. }

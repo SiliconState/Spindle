@@ -14,6 +14,12 @@ export const answersFor = (page) => `${CHANNEL}:answers:${page}`;
  * machine's devices are in its name: a state saved with others is not resumed. */
 export const linuxStateName = (identity) => `state-${identity}-net1`;
 
+/** Whether a secret (a key, a token, a sign-in code) may go to `url` (a URL): over
+ * HTTPS, or to this computer's own addresses (127.0.0.0/8 and ::1, as URL writes them;
+ * localhost), so no one on the network can read it. */
+export const keepsSecrets = (url) => url.protocol === 'https:' || url.hostname === '[::1]'
+  || /^127(\.\d+){3}$/.test(url.hostname) || url.hostname === 'localhost' || url.hostname.endsWith('.localhost');
+
 const STORES = ['kv', 'keys', 'threads', 'bundles'];
 let opening = null;
 
@@ -208,5 +214,43 @@ export async function startEngine() {
   } catch (error) {
     // Another panel created it first.
     if (!/single offscreen|already/i.test(error.message)) throw error;
+  }
+}
+
+/** The longer side, in pixels, of a picture as a model is shown it, and its most bytes
+ * (what the engine keeps with a result or a message: its PICTURE_SIDE and
+ * PICTURE_BYTES). */
+const SHOWN_SIDE = 1568;
+const SHOWN_BYTES = 1024 * 1024;
+
+/** A picture (a screenshot's bytes, a file the user attached) as a model that takes
+ * images is shown it: itself where it is a JPEG small enough, else drawn smaller on
+ * white as one, {picture (base64), width}; null where no JPEG of it is small enough.
+ * Throws for bytes Chrome cannot draw (no picture, or a kind it does not read). In a
+ * worker or a page. */
+export async function shownPicture(bytes) {
+  const base64 = (bytes) => {
+    let text = '';
+    for (let at = 0; at < bytes.length; at += 0x8000) text += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
+    return btoa(text);
+  };
+  const bitmap = await createImageBitmap(new Blob([bytes]));
+  try {
+    const scale = Math.min(1, SHOWN_SIDE / Math.max(bitmap.width, bitmap.height));
+    const jpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
+    if (jpeg && scale === 1 && bytes.length <= SHOWN_BYTES) return { picture: base64(bytes), width: bitmap.width };
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(bitmap.width * scale)), Math.max(1, Math.round(bitmap.height * scale)));
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.8, 0.5]) {
+      const drawn = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg', quality })).arrayBuffer());
+      if (drawn.length <= SHOWN_BYTES) return { picture: base64(drawn), width: canvas.width };
+    }
+    return null;
+  } finally {
+    bitmap.close();
   }
 }

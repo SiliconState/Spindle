@@ -1074,13 +1074,21 @@ fn parse_openai_frame(
                         "tool call index",
                     )?;
                     let entry = state.tool_calls.entry(idx).or_default();
-                    if let Some(id) = tool_call.get("id") {
-                        entry.id = string(contract, "chunk", id, "tool call id")?.to_string();
+                    // A later chunk of the call may repeat its id and name as null or
+                    // empty (some servers do): the ones it had stay.
+                    if let Some(id) = tool_call.get("id").filter(|id| !id.is_null()) {
+                        let id = string(contract, "chunk", id, "tool call id")?;
+                        if !id.is_empty() {
+                            entry.id = id.to_string();
+                        }
                     }
                     if let Some(function) = tool_call.get("function") {
                         let function = object(contract, "chunk", function, "tool call function")?;
-                        if let Some(name) = function.get("name") {
-                            entry.name = string(contract, "chunk", name, "tool name")?.to_string();
+                        if let Some(name) = function.get("name").filter(|name| !name.is_null()) {
+                            let name = string(contract, "chunk", name, "tool name")?;
+                            if !name.is_empty() {
+                                entry.name = name.to_string();
+                            }
                         }
                         if let Some(arguments) = function.get("arguments") {
                             let arguments = string(contract, "chunk", arguments, "tool arguments")?;
@@ -2887,10 +2895,27 @@ mod tests {
 
     #[test]
     fn openai_null_usage_preserves_tool_call_assembly() {
+        // A continuation names the call by its index alone, or repeats its id and name
+        // as null or empty.
+        for named in ["", r#""id":null,"#, r#""id":"","#] {
+            let name = if named.is_empty() {
+                ""
+            } else if named.contains("null") {
+                r#""name":null,"#
+            } else {
+                r#""name":"","#
+            };
+            openai_tool_call_assembles(&format!(
+                r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":0,{named}"function":{{{name}"arguments":"\"README.md\"}}"}}}}]}},"finish_reason":null}}],"usage":null}}"#
+            ));
+        }
+    }
+
+    fn openai_tool_call_assembles(continuation: &str) {
         let mut parser = ProviderStreamParser::new(RequestContract::OpenAiChatCompletions, false);
         for data in [
             r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\"path\":"}}]},"finish_reason":null}],"usage":null}"#,
-            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"README.md\"}"}}]},"finish_reason":null}],"usage":null}"#,
+            continuation,
             r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":12,"completion_tokens":4}}"#,
             "[DONE]",
         ] {

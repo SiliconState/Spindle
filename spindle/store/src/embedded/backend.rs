@@ -45,6 +45,9 @@ pub const FEATURES: &[&str] = &[
     "key_claims",
     // `task_drop`, `export_task`, and `tasks` saying where each task's store stands.
     "task_storage",
+    // `pictures` on `prompt` and `picture` on an app tool's answer (what a model that
+    // takes images is shown).
+    "pictures",
 ];
 
 /// The `work` frame for work `id` of session `label` (a task's app call named as its
@@ -787,9 +790,14 @@ impl Embedded {
             // starts, not on a read: their work goes out with this call's.
             session.host.resume_background();
             match op {
-                TurnOp::Prompt { text, files, state } => {
-                    session.host.prompt(&text, attached.unwrap_or(files), state)
-                }
+                TurnOp::Prompt {
+                    text,
+                    files,
+                    state,
+                    pictures,
+                } => session
+                    .host
+                    .prompt(&text, attached.unwrap_or(files), state, pictures),
                 TurnOp::Continue { until_unknown } => session.host.resume(until_unknown),
                 TurnOp::Retry => session.host.retry(),
                 TurnOp::Rewind { revision } => session.host.rewind(revision),
@@ -1500,7 +1508,7 @@ impl Embedded {
                 "app_tool_result" => {
                     params.allow(&[
                         "dir", "call", "content", "error", "failed", "unknown", "files", "state",
-                        "details",
+                        "details", "picture",
                     ])?;
                     let call = params
                         .str("call")?

@@ -48,6 +48,9 @@ pub const FEATURES: &[&str] = &[
     "tasks",
     "session_transfer",
     "capabilities",
+    // `pictures` on `prompt` and `picture` on an app tool's answer (what a model that
+    // takes images is shown).
+    "pictures",
 ];
 
 /// How long end of input waits for interrupted turns to wind down before exiting.
@@ -296,11 +299,17 @@ impl Actor {
             Ok(()) => {
                 let outcome = catch_unwind(AssertUnwindSafe(|| -> agent::Result<()> {
                     match op {
-                        Op::Prompt { text, files, state } => {
+                        Op::Prompt {
+                            text,
+                            files,
+                            state,
+                            pictures,
+                        } => {
                             let session = self.session()?;
                             if let Some(patch) = state {
                                 session.state_with_next_prompt(patch)?;
                             }
+                            session.pictures_with_next_prompt(pictures);
                             session.prompt_with_files(&text, files)
                         }
                         Op::Continue { until_unknown } => {
@@ -848,7 +857,7 @@ impl Server {
                 "app_tool_result" => {
                     params.allow(&[
                         "dir", "call", "content", "error", "failed", "unknown", "files", "state",
-                        "details",
+                        "details", "picture",
                     ])?;
                     let call = params
                         .str("call")?

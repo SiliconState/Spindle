@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The embedded package's runtime tests. Builds spindle-embed for
 # wasm32-unknown-unknown, generates its JS glue with the wasm-bindgen CLI pinned in
-# embed/Cargo.toml (Node and web targets), runs the Node tests (embed/tests/node_*.mjs,
+# embed/Cargo.toml (embed/glue.sh: one glue for Node and browsers), runs the Node tests (embed/tests/node_*.mjs,
 # helpers named *_child.mjs aside) under Node 20+, then the browser test in headless
 # Chrome when SPINDLE_BROWSER names one. SPINDLE_BIN, when set to a native spindle,
 # adds the cross-host cases: the remote runner (against `spindle serve`) and
@@ -29,10 +29,9 @@ cargo build --locked -p spindle-embed --target wasm32-unknown-unknown
 wasm=${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/spindle_embed.wasm
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-"$bindgen" --target nodejs --out-dir "$out/node" "$wasm"
-"$bindgen" --target web --out-dir "$out/web" "$wasm"
+embed/glue.sh "$bindgen" "$wasm" "$out/web"
 for test in embed/tests/node_*.mjs; do
     case "$test" in *_child.mjs) continue ;; esac
-    node "$test" "$out/node/spindle_embed.js"
+    node "$test" "$out/web/spindle_embed.js"
 done
 node embed/tests/browser_opfs.mjs "$out/web"

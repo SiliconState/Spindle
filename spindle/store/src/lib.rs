@@ -32,6 +32,11 @@ fn current_schema(schema: i64) -> bool {
     schema == SCHEMA || schema == PREVIOUS_SCHEMA
 }
 
+/// Whether an imported store image can be read as is or migrated when opened.
+fn readable_image_schema(schema: i64) -> bool {
+    current_schema(schema) || schema == MIGRATED_SCHEMA
+}
+
 /// Moves the store to `SCHEMA`, in the caller's transaction, if it is not there yet:
 /// called where a step of more than `transition::NARROW_EFFECTS` intents is committed
 /// (or found on open), which builds of `PREVIOUS_SCHEMA` refuse to read.
@@ -1144,7 +1149,12 @@ fn image_checks(db: &Connection, whole: bool) -> Result<ImageFacts> {
     let schema: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     // An image this build took of its own store (`image_facts`) is always of a schema
     // it reads as it is; one from elsewhere may be older, which the open migrates.
-    if app != APP_ID || !(current_schema(schema) || (whole && schema == MIGRATED_SCHEMA)) {
+    let supported = if whole {
+        readable_image_schema(schema)
+    } else {
+        current_schema(schema)
+    };
+    if app != APP_ID || !supported {
         return Err(Error::Incompatible);
     }
     validate_schema(db, schema)?;

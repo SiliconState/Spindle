@@ -269,6 +269,8 @@ pub(crate) fn app_result(prepared: &Value, answer: &AppAnswer) -> Value {
             directories,
             state,
             details,
+            // (A picture is for the model's own call: a script gets the text.)
+            picture: _,
         } => {
             let mut reply = json!({"ok": !failed, "data": content,
                 "_spindle_app": {"max_output": max_output, "details": details}});

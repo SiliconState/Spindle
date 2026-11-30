@@ -993,9 +993,11 @@ fn files_an_app_tool_writes_are_undone_by_rewinding_its_step() {
     );
     let first = api.send("prompt", json!({"dir": dir, "text": "find my notes"}));
     let call = api.app_call();
+    // (With a picture of what it found, a JPEG of 3 by 2: an answer may bring one.)
     api.ok(
         "app_tool_result",
-        json!({"dir": dir, "call": call["call"], "content": "Nothing yet."}),
+        json!({"dir": dir, "call": call["call"], "content": "Nothing yet.",
+            "picture": "/9j/4AAQSkZJRgABAQAAAQABAAD/wAALCAACAAMBAREA/9k="}),
     );
     assert!(api.wait(first).get("error").is_none());
     let settled = api.ok("status", json!({"dir": dir}))["head"]

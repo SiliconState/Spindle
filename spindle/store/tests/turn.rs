@@ -2484,6 +2484,7 @@ fn app_reservation_answer_and_adoption_survive_each_reopen_boundary() {
             directories: vec![],
             state: Some(br#"{"found":true}"#.to_vec()),
             details: None,
+            picture: None,
             max_output: 64 * 1024,
         };
         let reserved = store
@@ -2584,6 +2585,153 @@ fn app_reservation_answer_and_adoption_survive_each_reopen_boundary() {
     }
 }
 
+/// The least a JPEG says of itself: its frame's size (no pixels).
+#[cfg(feature = "dext-strict-workspace")]
+fn jpeg(width: u16, height: u16) -> Vec<u8> {
+    let mut bytes = vec![0xff, 0xd8, 0xff, 0xe0, 0, 16];
+    bytes.extend_from_slice(b"JFIF\0\x01\x01\0\0\x01\0\x01\0\0");
+    bytes.extend_from_slice(&[0xff, 0xc0, 0, 11, 8]);
+    bytes.extend_from_slice(&height.to_be_bytes());
+    bytes.extend_from_slice(&width.to_be_bytes());
+    bytes.extend_from_slice(&[1, 1, 0x11, 0, 0xff, 0xd9]);
+    bytes
+}
+
+#[cfg(feature = "dext-strict-workspace")]
+#[test]
+fn an_app_answers_picture_is_kept_with_its_result_and_one_that_is_none_is_said() {
+    use spindle_store::broker::{AppResult, DispatchOutcome, PICTURE_BYTES, PICTURE_STATUS};
+    use std::sync::atomic::AtomicBool;
+    let mut large = jpeg(800, 600);
+    large.resize(PICTURE_BYTES + 1, 0);
+    // (Fill bytes may lead up to a marker: the frame header's here.)
+    let mut filled = jpeg(100, 50);
+    filled.insert(20, 0xff);
+    for (picture, success, refusal) in [
+        (jpeg(1568, 882), true, None),
+        (filled, true, None),
+        // A failed call shows nothing, whatever it brought.
+        (jpeg(1568, 882), false, Some("")),
+        (
+            jpeg(1569, 882),
+            true,
+            Some("it is 1569x882 pixels, over 1568 on its longer side"),
+        ),
+        (b"GIF89a".to_vec(), true, Some("it is not a JPEG")),
+        (large, true, Some("it is 1024 KiB, over 1024 KiB")),
+    ] {
+        let realm = Realm::new();
+        let mut store = Store::open(&realm.0).unwrap();
+        let (tools, _) = prepared_workspace_call(&mut store, "lookup", serde_json::json!({}));
+        let mut request = dispatch_request(&store, &tools);
+        let helper = [17; 32];
+        request.attempt.implementation = spindle_store::broker::app_label(&"11".repeat(32));
+        store
+            .reserve_app_call(&request, &AtomicBool::new(false), &helper)
+            .unwrap();
+        let answer = AppResult {
+            content: "Saved shot.jpg".into(),
+            success,
+            writes: vec![],
+            deletes: vec![],
+            links: vec![],
+            directories: vec![],
+            state: None,
+            details: None,
+            picture: Some(picture.clone()),
+            max_output: 64 * 1024,
+        };
+        let DispatchOutcome::Recorded(bytes) =
+            store.record_app_answer(&request, &helper, answer).unwrap()
+        else {
+            panic!("fresh answer")
+        };
+        let Block::ToolResult {
+            content, metadata, ..
+        } = serde_json::from_slice(&bytes).unwrap()
+        else {
+            panic!("a tool result")
+        };
+        match refusal {
+            None => {
+                assert_eq!(content, "Saved shot.jpg");
+                assert_eq!(metadata.status.as_deref(), Some(PICTURE_STATUS));
+                let digest = metadata.artifact.unwrap();
+                let kept = |store: &Store| {
+                    spindle_store::driver::base64_decode(&store.picture(&digest).unwrap())
+                };
+                assert_eq!(kept(&store), Some(picture.clone()));
+                // Kept as the result is: there after the store is opened again.
+                drop(store);
+                assert_eq!(kept(&Store::open(&realm.0).unwrap()), Some(picture));
+            }
+            Some(why) => {
+                assert_eq!(
+                    metadata.status.as_deref(),
+                    Some(if success { "ok" } else { "error" })
+                );
+                assert_eq!(metadata.artifact, None);
+                assert_eq!(
+                    content,
+                    match why {
+                        "" => "Saved shot.jpg".to_string(),
+                        why => format!(
+                            "Saved shot.jpg\n[spindle: the picture is not shown to the model: {why}]"
+                        ),
+                    }
+                );
+            }
+        }
+    }
+    // More text than the result holds: what is kept beside it is the whole text, as
+    // without a picture, and the picture is left out, said. Nothing that is no picture
+    // is read as one: that text, or no object at all.
+    let realm = Realm::new();
+    let mut store = Store::open(&realm.0).unwrap();
+    let (tools, _) = prepared_workspace_call(&mut store, "lookup", serde_json::json!({}));
+    let mut request = dispatch_request(&store, &tools);
+    let helper = [17; 32];
+    request.attempt.implementation = spindle_store::broker::app_label(&"11".repeat(32));
+    store
+        .reserve_app_call(&request, &AtomicBool::new(false), &helper)
+        .unwrap();
+    let answer = AppResult {
+        content: "long line\n".repeat(1000),
+        success: true,
+        writes: vec![],
+        deletes: vec![],
+        links: vec![],
+        directories: vec![],
+        state: None,
+        details: None,
+        picture: Some(jpeg(1568, 882)),
+        max_output: 4096,
+    };
+    let DispatchOutcome::Recorded(bytes) =
+        store.record_app_answer(&request, &helper, answer).unwrap()
+    else {
+        panic!("fresh answer")
+    };
+    let Block::ToolResult {
+        content, metadata, ..
+    } = serde_json::from_slice(&bytes).unwrap()
+    else {
+        panic!("a tool result")
+    };
+    assert_eq!(metadata.status.as_deref(), Some("ok"));
+    let digest = metadata.artifact.unwrap();
+    assert!(
+        content.contains(&format!("read_output artifact={digest}"))
+            && content.contains(
+                "[spindle: the picture is not shown to the model: the result's text is too \
+                 long to keep a picture with it]"
+            ),
+        "{content}"
+    );
+    assert_eq!(store.picture(&digest), None);
+    assert_eq!(store.picture(&"0".repeat(64)), None);
+}
+
 #[cfg(feature = "dext-strict-workspace")]
 #[test]
 fn split_and_wrapped_app_dispatch_record_identical_receipts() {
@@ -2606,6 +2754,7 @@ fn split_and_wrapped_app_dispatch_record_identical_receipts() {
             directories: vec![],
             state: Some(br#"{"found":true}"#.to_vec()),
             details: None,
+            picture: None,
             max_output: 64 * 1024,
         };
         let interrupt = AtomicBool::new(false);
@@ -2690,6 +2839,7 @@ fn app_split_kill_worker() {
         directories: vec![],
         state: Some(br#"{"found":true}"#.to_vec()),
         details: None,
+        picture: None,
         max_output: 64 * 1024,
     };
     if boundary == "answer" {
@@ -2766,6 +2916,7 @@ fn app_split_sigkill_matrix_never_loses_or_repeats_an_answer() {
                             directories: vec![],
                             state: Some(br#"{"found":true}"#.to_vec()),
                             details: None,
+                            picture: None,
                             max_output: 64 * 1024,
                         },
                     )

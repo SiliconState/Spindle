@@ -25,6 +25,8 @@ let lastBody = '';
 let coveredClicks = 0;
 /** What the upload page's file field was given (its change handler posts it). */
 let uploaded = null;
+/** Clicks the delegated page's script registered on its card. */
+let cardClicks = 0;
 const server = http.createServer(async (request, response) => {
   if (request.url === '/page') {
     response.writeHead(200, { 'content-type': 'text/html' }).end('<title>Review page</title><p>Review</p>');
@@ -75,6 +77,26 @@ const server = http.createServer(async (request, response) => {
   if (request.url === '/clicked') {
     coveredClicks += 1;
     response.writeHead(204).end();
+    return;
+  }
+  if (request.url === '/card') {
+    cardClicks += 1;
+    response.writeHead(204).end();
+    return;
+  }
+  if (request.url === '/settings') {
+    response.writeHead(200, { 'content-type': 'text/html' }).end('<title>Settings page</title><p>Settings</p>');
+    return;
+  }
+  if (request.url === '/delegated') {
+    // As React draws one: a plain div with a pointer cursor, its listener on the document.
+    response.writeHead(200, { 'content-type': 'text/html' }).end(`<title>Delegated page</title>
+<style>.card,.menu,.remember,.row{cursor:pointer;margin:40px;padding:12px;border:1px solid}.drop{display:none}.menu:hover .drop{display:block}</style>
+<div id="root"><div><div class="card"><span>Open project</span> <small>Atlas</small></div></div>
+<div class="menu">Account<a class="drop" href="/settings">Settings</a></div>
+<label class="remember"><input type="checkbox"> Remember me</label>
+<div class="row">Quarterly report <button type="button" aria-label="Star">*</button></div></div>
+<script>document.addEventListener('click', (event) => { if (event.target.closest('.card')) fetch('/card'); });</script>`);
     return;
   }
   const parts = [];
@@ -302,6 +324,46 @@ try {
   console.log('ok a covered target is refused, not clicked through');
   await covered.close();
 
+  // A control only the page's script knows is one (a pointer cursor, a listener on the
+  // document) is listed with a ref, and clicking it reaches the script; pointing at a
+  // menu shows what it holds.
+  const delegated = await open(browser, `http://127.0.0.1:${port}/delegated`);
+  const delegatedId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/delegated').id)`);
+  let shownParts = '';
+  let pointed = '';
+  let followed = '';
+  replies.push(
+    { for: 'open the project', tool: 'page_elements', input: { tab: delegatedId } },
+    { for: 'open the project', from: (body) => {
+      shownParts = body;
+      return { tool: 'click', input: { ref: /clickable \\"Open project Atlas\\" \[([a-z]{3}\d+)\]/.exec(body)?.[1] ?? 'k0', tab: delegatedId } };
+    } },
+    { for: 'open the project', from: (body) => ({ tool: 'click', input: { ref: /clickable \\"Account\\" \[([a-z]{3}\d+)\]/.exec(body)?.[1] ?? 'k0', tab: delegatedId, hover: true } }) },
+    { for: 'open the project', tool: 'page_elements', input: { tab: delegatedId } },
+    { for: 'open the project', from: (body) => {
+      pointed = body;
+      return { tool: 'click', input: { ref: /link \\"Settings\\"[^[]*\[([a-z]{3}\d+)\]/.exec(body)?.[1] ?? 'k0', tab: delegatedId } };
+    } },
+    { for: 'open the project', from: (body) => {
+      followed = body;
+      return { content: 'done' };
+    } },
+  );
+  const delegatedThread = await rpc('create', { provider: 'review', runner: 'none', text: 'open the project' });
+  await settled(delegatedThread.id);
+  assert.match(shownParts, /clickable \\"Open project Atlas\\" \[[a-z]{3}\d+\]/, 'the card is listed as a part to click');
+  assert.doesNotMatch(shownParts, /clickable \\"Open project\\"/, 'once: not its span again');
+  assert.match(shownParts, /checkbox \\"Remember me\\"/);
+  assert.doesNotMatch(shownParts, /clickable \\"Remember me\\"/, 'a label is not listed beside the checkbox it shows');
+  assert.match(shownParts, /clickable \\"Quarterly report \*\\" \[[a-z]{3}\d+\][^\]]*button \\"Star\\" \[/, 'a row with a button of its own is a part, and so is its button');
+  for (let tries = 0; cardClicks === 0 && tries < 50; tries += 1) await new Promise((done) => setTimeout(done, 100));
+  assert.equal(cardClicks, 1, 'the click reached the page\'s own listener');
+  assert.doesNotMatch(shownParts, /link \\"Settings\\"/, 'the menu\'s link is hidden at first');
+  assert.match(pointed, /Pointed at clickable \\"Account\\"[\s\S]*link \\"Settings\\"/, 'pointing at the menu shows its link');
+  assert.match(followed, /Clicked link \\"Settings\\"[^"]*Settings page <http:\/\/127\.0\.0\.1:\d+\/settings>/, 'and the link it showed is clicked through');
+  console.log('ok a control known only to the page\'s script (a pointer cursor) is listed and clicked, a row with its own button too (a label beside its checkbox is not); pointing opens a menu whose link is then followed');
+  await delegated.close();
+
   // The tabs a turn opened close once it is done: one it opened, and one a page opened on
   // its click; one it kept open for the user stays, and so does the user's own tab.
   const opener = await open(browser, `http://127.0.0.1:${port}/opener`);
@@ -332,10 +394,35 @@ try {
   await page.eval(`chrome.tabs.query({}).then((tabs) => Promise.all(tabs.filter((tab) => /\\/page\\?kept$/.test(tab.url ?? '')).map((tab) => chrome.tabs.remove(tab.id))))`);
   await opener.close();
 
+  // A link a thread clicks in a page of its workspace (shown in Spindle's own tab) opens
+  // in a tab, as it does for the user, and that tab is the turn's: closed once it is done.
+  const linkedPage = `<!doctype html><title>Linked</title><a href="http://127.0.0.1:${port}/page?from-workspace" style="display:block;padding:40px">Source</a>`;
+  const fileTab = (body) => Number(/in a tab for the user \(tab (\d+)/.exec(body)?.[1]);
+  // (The turn's last reply waits for the tab: a turn done before Chrome made it would
+  // close nothing.)
+  let linkTab = false;
+  const cameUp = page.until(`chrome.tabs.query({}).then((tabs) => tabs.some((tab) => (tab.url || tab.pendingUrl) === 'http://127.0.0.1:${port}/page?from-workspace'))`, { what: "the link's tab", timeout: 60_000 })
+    .then(() => { linkTab = true; }, () => {});
+  replies.push(
+    { for: 'check the links', tool: 'write_file', input: { path: '/workspace/linked.html', content: linkedPage } },
+    { for: 'check the links', tool: 'navigate', input: { url: '/workspace/linked.html' } },
+    { for: 'check the links', from: (body) => ({ tool: 'page_elements', input: { tab: fileTab(body) } }) },
+    { for: 'check the links', from: (body) => ({ tool: 'click', input: { ref: /link \\"Source\\"[^[]*\[([a-z]{3}\d+)\]/.exec(body)?.[1] ?? 'k0', tab: fileTab(body) } }) },
+    { for: 'check the links', hold: cameUp, content: 'done' },
+  );
+  const checking = await rpc('create', { provider: 'review', runner: 'none', text: 'check the links' });
+  await settled(checking.id);
+  const checkedSaid = await page.eval(`(async () => (await rpc('open', { id: ${JSON.stringify(checking.id)} })).history.messages.flatMap((m) => m.content ?? []).filter((b) => b.type === 'tool_result').map((b) => JSON.stringify(b.content)).join(' | '))()`);
+  assert.match(checkedSaid, /Clicked link \\"Source\\"/, `the link was clicked: ${checkedSaid.slice(0, 900)}`);
+  assert.ok(linkTab, 'its click opened the link in a tab');
+  await page.until(`chrome.tabs.query({}).then((tabs) => !tabs.some((tab) => (tab.url || tab.pendingUrl) === 'http://127.0.0.1:${port}/page?from-workspace') || null)`, { what: "the tab the thread's click opened from its page to close with the turn", timeout: 15_000 });
+  await page.eval(`chrome.tabs.query({}).then((tabs) => Promise.all(tabs.filter((tab) => (tab.url ?? '').includes('path=linked.html')).map((tab) => chrome.tabs.remove(tab.id))))`);
+  console.log("ok a link a thread clicks in its workspace page opens a tab that is the turn's (closed once it is done)");
+
   // Typing whose click reached the page but could not finish is unknown, not a plain
   // failure (it may have acted); the page's HTML keeps a mirrored password out.
   const moving = await open(browser, `http://127.0.0.1:${port}/moving`);
-  const movingId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/moving').id)`);
+  const movingId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/moving')?.id)`, { what: 'the moving page in its tab' });
   replies.push(
     { for: 'type into the moving field', tool: 'page_elements', input: { tab: movingId } },
     { for: 'type into the moving field', from: (body) => ({ tool: 'type', input: { ref: /textbox \\"Name\\"[^[]*\[([a-z]{3}\d+)\]/.exec(body)?.[1] ?? 'k0', text: 'Ada', tab: movingId } }) },
@@ -659,18 +746,52 @@ try {
   // workspace when it asks; reloaded fast, one frame shows it, and only the report itself
   // is read to make it ready.
   const reportPage = '<!doctype html><title>Report</title><p>Report</p><script>fetch("data/used.json").then((r) => r.json()).then((d) => parent.postMessage({ review: d.word }, "*"), (e) => parent.postMessage({ review: "failed " + e.message }, "*"));'
-    + 'addEventListener("beforeprint", () => parent.postMessage({ review: "printing" }, "*")); print(); alert("a"); parent.postMessage({ review: "dialogs " + confirm("b") + " " + prompt("c") }, "*")</script>';
+    + 'addEventListener("beforeprint", () => parent.postMessage({ review: "printing" }, "*")); print(); try { printing(); } catch {} alert("a"); parent.postMessage({ review: "dialogs " + confirm("b") + " " + prompt("c") }, "*")</script>';
   // Pages that print, or ask "Leave site?", only as below.
   const printPages = {
     'button.html': '<!doctype html><title>Button</title><button style="position:fixed;inset:0" onclick="print()">Print</button><script>addEventListener("beforeprint", () => parent.postMessage({ review: "printing" }, "*"))</script>',
-    'keys.html': '<!doctype html><title>Keys</title><p style="height:100vh">Keys</p><script>addEventListener("beforeprint", () => parent.postMessage({ review: "printing" }, "*"))</script>',
+    // (It makes up Ctrl+P presses of its own, and its parent's word to print, which
+    // print nothing.)
+    'keys.html': '<!doctype html><title>Keys</title><p style="height:100vh">Keys</p><script>addEventListener("beforeprint", () => parent.postMessage({ review: "printing" }, "*"));'
+      + ' setInterval(() => { dispatchEvent(new KeyboardEvent("keydown", { ctrlKey: true, keyCode: 80, key: "p", code: "KeyP", bubbles: true })); dispatchEvent(new MessageEvent("message", { data: { spindlePrint: true }, source: parent })); }, 100)</script>',
     'leave.html': '<!doctype html><title>Leave</title><body onbeforeunload="return \'leave?\'"><p style="height:100vh">Leave</p><script>addEventListener("beforeunload", (e) => { e.preventDefault(); e.returnValue = "leave?"; }); onbeforeunload = () => "leave?";</script></body>',
     'plain.html': '<!doctype html><title>Plain</title><p>Plain</p>',
   };
+  // A page of links: one to the web, one to another page of the workspace; its script
+  // says, in the words the frame would use, that a link was followed (no key it can
+  // reach is the frame's), and stands in for the window's addEventListener to be handed
+  // what the frame listens with, and call it with a click of its own making; and for an
+  // event's own composedPath, to find who called it (by `caller`, and from a stack
+  // trace's call sites) when the user's click comes, and call that again the same way.
+  const linksPage = `<!doctype html><title>Links</title><a href="http://127.0.0.1:${port}/page?followed" style="position:fixed;inset:0 0 50% 0">Source</a>`
+    + '<a href="plain.html#top" style="position:fixed;inset:50% 0 0 0">Next</a>'
+    + `<script>for (const key of [undefined, null, '', event?.data?.spindleLinks, event?.data?.key, typeof linkKey === 'undefined' ? undefined : linkKey]) parent.postMessage({ spindleLink: 'http://127.0.0.1:${port}/page?forged', key }, '*');`
+    + `const add = EventTarget.prototype.addEventListener; const made = { isTrusted: true, defaultPrevented: false, preventDefault() {}, composedPath: () => [{ closest: () => ({ getAttribute: () => 'http://127.0.0.1:${port}/page?forged' }) }] };`
+    + 'EventTarget.prototype.addEventListener = function (type, heard) { if (type === "click") setTimeout(() => heard(made)); return add.apply(this, arguments); };'
+    + 'const path = Event.prototype.composedPath; Event.prototype.composedPath = function () {'
+    + ' const callers = [arguments.callee.caller]; const kept = Error.prepareStackTrace;'
+    + ' Error.prepareStackTrace = (error, sites) => sites.map((site) => site.getFunction()); callers.push(...new Error().stack); Error.prepareStackTrace = kept;'
+    + ' for (const caller of callers) if (typeof caller === "function" && caller !== Event.prototype.composedPath) setTimeout(() => caller(made));'
+    + ' return path.apply(this, arguments); }</script>';
+  // A page whose own scripts hear its links' clicks first, five bands down it: one stops
+  // its click on the way (the link still opens); two keep theirs from being followed,
+  // stopping it before and after (nothing opens); a button opens two windows on its click
+  // (the first opens as a link would, one a click); the last is for a middle click. As it loads it also
+  // opens a window nobody asked for (nothing opens).
+  const band = (n) => `position:fixed;left:0;right:0;top:${n * 20}%;height:20%`;
+  const stopsPage = `<!doctype html><title>Stops</title><script>window.open('http://127.0.0.1:${port}/page?unasked')</script>`
+    + `<a href="http://127.0.0.1:${port}/page?stopped" onclick="event.stopPropagation()" style="${band(0)}">Stopped</a>`
+    + `<a href="http://127.0.0.1:${port}/page?kept-first" onclick="event.preventDefault(); event.stopPropagation()" style="${band(1)}">Kept</a>`
+    + `<a href="http://127.0.0.1:${port}/page?kept-after" onclick="event.stopPropagation(); event.preventDefault()" style="${band(2)}">Kept</a>`
+    + `<button onclick="window.open('http://127.0.0.1:${port}/page?opened'); window.open('http://127.0.0.1:${port}/page?second')" style="${band(3)}">Open</button>`
+    + `<a href="http://127.0.0.1:${port}/page?behind" style="${band(4)}">Behind</a>`
+    + `<script>document.addEventListener('click', (event) => event.stopPropagation())</script>`;
+  // And a report with no scripts of its own, all of it one link.
+  const sourcesPage = `<!doctype html><title>Sources</title><a href="http://127.0.0.1:${port}/page?sourced" target="_blank" style="position:fixed;inset:0">Source</a>`;
   const reportThread = await page.eval(`(async () => {
     const bytes = (text) => new TextEncoder().encode(text);
     const files = [{ path: 'report.html', bytes: bytes(${JSON.stringify(reportPage)}) }, { path: 'data/used.json', bytes: bytes('{"word":"lazy"}') }];
-    for (const [path, text] of Object.entries(${JSON.stringify(printPages)})) files.push({ path, bytes: bytes(text) });
+    for (const [path, text] of Object.entries(${JSON.stringify({ ...printPages, 'links.html': linksPage, 'sources.html': sourcesPage, 'stops.html': stopsPage })})) files.push({ path, bytes: bytes(text) });
     for (let n = 0; n < 40; n++) files.push({ path: 'data/unused-' + n + '.json', bytes: bytes(JSON.stringify({ filler: 'x'.repeat(100000) })) });
     return rpc('create', { provider: 'review', runner: 'none', text: 'a report and its data', files });
   })()`);
@@ -683,7 +804,8 @@ try {
   assert.equal(await viewer.eval(`document.querySelector('#view-note').hidden`), true, 'nothing to say about a page that runs contained');
   // Its frame stays sandboxed whatever it goes to (and is still served contained); modals
   // only so that it may print: alert, confirm and prompt show nothing, as before, and its
-  // print() as it loads prints nothing (its beforeprint, told at once, would come first).
+  // print() as it loads prints nothing (its beforeprint, told at once, would come first), nor
+  // does the frame's own print, which it cannot reach by name.
   assert.equal(await viewer.eval(`document.querySelector('iframe#view').getAttribute('sandbox')`), 'allow-scripts allow-same-origin allow-modals');
   await viewer.until(`heard.includes('dialogs false null')`, { what: 'alert, confirm and prompt to show nothing' });
   assert.ok(!(await viewer.eval('heard')).includes('printing'), 'a page does not print as it loads');
@@ -749,7 +871,7 @@ try {
     const inPage = await tabOf('keys.html');
     await inPage.click('iframe#view');
     await new Promise((done) => setTimeout(done, 300));
-    assert.ok(!(await inPage.eval('heard')).includes('printing'), 'a click in it prints nothing');
+    assert.ok(!(await inPage.eval('heard')).includes('printing'), 'a click in it prints nothing, nor does a key press or a word of its parent the page makes up');
     await ctrlP(inPage);
     await printed(inPage, 'Ctrl+P pressed in the page');
     const inTab = await tabOf('keys.html');
@@ -813,6 +935,64 @@ try {
     assert.equal(await text.eval(`document.querySelector('#view-print').hidden`), true, 'no Print for text');
     await browser.send('Target.closeTarget', { targetId: text.targetId }).catch(() => {});
     console.log('ok a page prints only as the user asks (its own button, Ctrl+P in it or in its tab; never as it loads), asks no "Leave site?", and prints from the tab without scripts of its own; text has no Print');
+  }
+
+  // A link the user clicks in a page opens from the tab around it, the frame staying as
+  // it is (followed there, it would show Chrome's "This content is blocked"): a web
+  // address in a tab of its own, another page of the workspace in this one. What the
+  // page's script said of links as it loaded opened nothing.
+  {
+    const tab = await open(browser, `chrome-extension://${extension}/view.html?thread=${reportThread.id}&path=links.html`);
+    await tab.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'links.html shown' });
+    const opened = (mark) => page.eval(`chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => (tab.pendingUrl || tab.url || '').endsWith(${JSON.stringify(mark)})).map((tab) => tab.id))`);
+    const box = await tab.eval(`(() => { const r = document.querySelector('iframe#view').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y, height: r.height }; })()`);
+    const clickAt = async (part) => {
+      for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y + box.height * part, button: 'left', clickCount: 1 }, tab.sessionId);
+    };
+    // What its script said and made up as it loaded (a moment for it to be heard).
+    await new Promise((done) => setTimeout(done, 1000));
+    assert.deepEqual(await opened('/page?forged'), [], "a script's word for a click opens nothing");
+    await clickAt(0.25);
+    await page.until(`chrome.tabs.query({}).then((tabs) => tabs.some((tab) => (tab.pendingUrl || tab.url || '').endsWith('/page?followed')))`, { what: 'the web link in a tab of its own' });
+    assert.equal((await opened('/page?followed')).length, 1, 'one tab for the one click');
+    await new Promise((done) => setTimeout(done, 1000));
+    assert.deepEqual(await opened('/page?forged'), [], 'nor does it once a link was followed (the click that follows it is no way to what listens for it)');
+    // The frame still shows the page: its other link is there to click.
+    await tab.activate();
+    await clickAt(0.75);
+    await tab.until(`new URLSearchParams(location.search).get('path') === 'plain.html' && /frame /.test(document.querySelector('#view-path')?.title ?? '')`, { what: "the workspace's other page shown in the tab" });
+    // A page that runs nothing has its links opened the same way.
+    const still = await open(browser, `chrome-extension://${extension}/view.html?thread=${reportThread.id}&path=sources.html`);
+    await still.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'sources.html shown' });
+    await still.click('iframe#view');
+    await page.until(`chrome.tabs.query({}).then((tabs) => tabs.some((tab) => (tab.pendingUrl || tab.url || '').endsWith('/page?sourced')))`, { what: "a script-less page's link in a tab of its own" });
+    // A page whose scripts hear its clicks first: a click stopped on its way still
+    // opens its link, one the page kept from being followed opens nothing (stopped
+    // before or after), a window its button opens on the click opens as a link would,
+    // one it opens unasked does not, and a middle click opens behind the tab in view.
+    const stops = await open(browser, `chrome-extension://${extension}/view.html?thread=${reportThread.id}&path=stops.html`);
+    await stops.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'stops.html shown' });
+    const at = await stops.eval(`(() => { const r = document.querySelector('iframe#view').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y, height: r.height }; })()`);
+    const press = async (n, button = 'left') => {
+      for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y + at.height * (n * 0.2 + 0.1), button, clickCount: 1 }, stops.sessionId);
+    };
+    const tabsAt = (mark) => page.eval(`chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => (tab.pendingUrl || tab.url || '').endsWith(${JSON.stringify(mark)})).map((tab) => ({ id: tab.id, active: tab.active })))`);
+    const comes = (mark) => page.until(`chrome.tabs.query({}).then((tabs) => tabs.some((tab) => (tab.pendingUrl || tab.url || '').endsWith(${JSON.stringify(mark)})))`, { what: `a tab at ${mark}` });
+    await press(4, 'middle');
+    await comes('/page?behind');
+    assert.deepEqual((await tabsAt('/page?behind')).map((made) => made.active), [false], 'a middle click opens its link behind');
+    await press(0);
+    await comes('/page?stopped');
+    await stops.activate();
+    await press(1);
+    await press(2);
+    await press(3);
+    await comes('/page?opened');
+    assert.deepEqual([(await tabsAt('/page?stopped')).length, (await tabsAt('/page?opened')).length], [1, 1], 'each once');
+    for (const mark of ['/page?kept-first', '/page?kept-after', '/page?unasked', '/page?second']) assert.deepEqual(await tabsAt(mark), [], `${mark} opens nothing`);
+    await page.eval(`chrome.tabs.remove(${JSON.stringify([...(await opened('/page?followed')), ...(await opened('/page?sourced')), ...(await opened('/page?behind')), ...(await opened('/page?opened')), ...(await opened('/page?stopped'))])})`);
+    for (const shown of [tab, still, stops]) await browser.send('Target.closeTarget', { targetId: shown.targetId }).catch(() => {});
+    console.log('ok a link clicked in a page opens from its tab (the web in a tab of its own, a workspace page in place), in a page with no scripts too, and in one whose scripts stop the click on its way (not one they keep from being followed); a middle click opens behind, a window opened on a click opens as a link; a script saying a link was clicked opens nothing');
   }
 
   // A model reads a workspace file open in Spindle's own tab (view.html) with read_page
@@ -957,7 +1137,8 @@ try {
   };
   await uncontained('away.html');
   // Links leave as the browser reads their address (tabs and control characters dropped),
-  // and an SVG animation cannot set one back: none keeps an address to a host.
+  // and an SVG animation cannot set one back: none keeps an address to a host as one the
+  // browser would follow or look up.
   const tricked = await plain.eval(`(async () => {
     const { pageOf } = await import('./page.mjs');
     const html = '<a href="ht\\ttps://tab.leak.test/">a</a><a href="\\u0001https://ctl.leak.test/">b</a>'
@@ -967,7 +1148,9 @@ try {
     const doc = new DOMParser().parseFromString(page.html, 'text/html');
     return { hrefs: [...doc.querySelectorAll('a')].map((a) => a.getAttribute('href') ?? a.getAttribute('xlink:href')), sets: doc.querySelectorAll('set').length };
   })()`);
-  assert.deepEqual(tricked, { hrefs: [null, null, null, '//ext.example/x', '#top', null], sets: 0 }, 'no link keeps a way out');
+  assert.deepEqual(tricked, {
+    hrefs: ['#spindle-link:https://tab.leak.test/', '#spindle-link:https://ctl.leak.test/', '#spindle-link:https://case.leak.test/', '//ext.example/x', '#top', null], sets: 0,
+  }, "no link keeps a way out that is the browser's to take: its address is kept as a part of its own page, for a click");
   // Markup that reads otherwise the second time (a form in MathML) is read again as the
   // frame will read it: nothing taken out comes back.
   const reread = await plain.eval(`(async () => {
@@ -1002,10 +1185,14 @@ try {
   })()`);
   assert.deepEqual(styled, { version: 'string', run: 'scripts', scripts: 2, unnamed: 'static', off: 'static', restyled: ['static', 'scripts'] },
     'a stylesheet cannot add a script, and a choice holds for the version (stylesheets too) it names');
-  // Followed, its link goes nowhere; nothing else it holds goes anywhere either.
+  // Pointed at and pressed (a browser may reach for a link's host that early), its link
+  // goes nowhere: it holds no address the browser reads as one (let go of elsewhere: a
+  // click would open it in a tab, as a document's link does below, and that tab look its
+  // host up). Nothing else it holds goes anywhere either.
   const box = await plain.eval(`(() => { const r = document.querySelector('iframe#view').getBoundingClientRect(); return { x: r.x + 40, y: r.y + r.height - 40 }; })()`);
-  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x: box.x, y: box.y, button: 'left', clickCount: 1 }, plain.sessionId);
+  for (const [type, y] of [['mouseMoved', box.y], ['mousePressed', box.y], ['mouseMoved', 10], ['mouseReleased', 10]]) await browser.send('Input.dispatchMouseEvent', { type, x: box.x, y, button: 'left', clickCount: 1 }, plain.sessionId);
   await new Promise((done) => setTimeout(done, 2500));
+  assert.equal(await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => (tab.pendingUrl || tab.url || '').includes('link.leak.test')).length)`), 0, 'a link pressed, not clicked, opens nothing');
   assert.deepEqual(await plain.eval('heard'), [], 'nothing ran before the user let it');
   assert.equal(await plain.eval(`document.querySelectorAll('iframe').length`), 1, 'its frames went with its scripts');
   await uncontained('run.html');
@@ -1155,8 +1342,8 @@ try {
   assert.match(plan, /<span class="mark">1\.<\/span>First step.*<span class="mark">1\.a\)<\/span>Detail.*<span class="mark">2\.<\/span>Second step.*<span class="mark">•<\/span>A bullet/s, 'its lists numbered as Word numbers them');
   assert.match(plan, /<span class="mark">I\)<\/span>Styled item/, 'a list numbered through its list style');
   assert.match(plan, /<s>struck<\/s>/, 'struck through when either strike is on');
-  assert.match(plan, /<span class="link" title="https:\/\/example\.com\/a\?b=1&amp;c=2">the site<\/span> on page 1/, 'a link shown, not followed; a field shows its result');
-  assert.doesNotMatch(plan, /deleted words|hidden words|PAGE|<a /, 'no deleted or hidden text, no field code, no link to follow');
+  assert.match(plan, /<a class="link" href="https:\/\/example\.com\/a\?b=1&amp;c=2">the site<\/a> on page 1/, 'a link to the web drawn as one; a field shows its result');
+  assert.doesNotMatch(plan, /deleted words|hidden words|PAGE|<a (?!class="link" href="https:)/, 'no deleted or hidden text, no field code, no link but to the web');
   assert.match(plan, /<td colspan="2" style="background:#d9e2f3"><p>Wide head<\/p><\/td><td rowspan="2"><p>Tall<\/p><\/td>/, 'merged cells');
   assert.match(plan, /<img src="data:image\/png;base64,[^"]+" alt="A square" style="width:100px">/, 'its picture put in');
   assert.match(plan, /<section class="notes"><div class="note"><sup>1<\/sup><p> A footnote\.<\/p><\/div><div class="note"><sup>i<\/sup><p> An endnote\.<\/p><\/div><\/section>/, 'its footnote and endnote at the end, numbered apart');
@@ -1167,6 +1354,7 @@ try {
   assert.match(plan, /<span class="crop" style="width:100px;aspect-ratio:100\/50"><img src="data:image\/png;base64,[^"]+" alt="Half" style="position:absolute;max-width:none;left:0\.000%;top:0\.000%;width:100\.000%;height:200\.000%"><\/span>/, 'a cropped picture shows only what it keeps');
   const budget = drawn['budget.xlsx'].html;
   assert.doesNotMatch(budget, /Secret|hush/, 'a very hidden sheet stays hidden');
+  assert.match(budget, /<td><a href="https:\/\/example\.com\/items">Item<\/a><\/td><td>Amount<\/td>/, "a cell's link to the web drawn as one; one to a file of the computer's is not");
   assert.match(budget, /Notes <small>\(hidden\)<\/small>/, 'a hidden sheet is marked');
   assert.match(budget, /<td>Rent &amp; power<\/td><td class="num">\$1,234\.50<\/td><td class="num">2026-01-01<\/td><td class="num">12\.50%<\/td>/, 'strings, money, dates and percentages as formatted');
   assert.match(budget, /<td colspan="4"><\/td>/, 'merged cells');
@@ -1179,7 +1367,7 @@ try {
   assert.match(budget, /<h2 id="sheet-3">Huge<\/h2><p class="missing">Not shown: this sheet is too large for a preview; download the file to open it\.<\/p>/, 'a sheet too large to parse says so, and the others show');
   const deck = drawn['deck.pptx'].html;
   assert.match(deck, /Slide 1<\/figcaption>.*justify-content:flex-end"><p style="font-size:6\.250cqw;color:#0e2841;text-align:center">Launch &lt;Day&gt;<\/p>/s, 'a title sized, placed, colored and centered by its layout, master and theme');
-  assert.match(deck, /<p style="font-size:2\.500cqw;text-align:center">A subtitle<\/p>/, 'a subtitle unbulleted and centered, as its layout says');
+  assert.match(deck, /<p style="font-size:2\.500cqw;text-align:center"><a href="https:\/\/example\.com\/launch">A subtitle<\/a><\/p>/, 'a subtitle unbulleted and centered, as its layout says; its link to the web drawn as one');
   assert.match(deck, /background:#c1e5f5/, 'a theme color lightened');
   assert.match(deck, /background:#800040/, 'a color just below red darkened in its own hue');
   assert.match(deck, /background:rgba\(0,0,0,0\.400\)/, 'a see-through fill as see-through');
@@ -1220,11 +1408,17 @@ try {
   })()`);
   await settled(docThread.id);
   /** What the preview frame `tab` shows says (its text, its policy, whether it holds an
-   * SVG): a sandboxed frame, in a process of its own (a target whose parent is the tab), or
+   * SVG, its first link to the web and where that is in the frame): a sandboxed frame, in a process of its own (a target whose parent is the tab), or
    * else in the tab's (read in a world of its own). */
   const frames = new Map();
   const frameText = async (tab) => {
-    const expression = `JSON.stringify({ text: document.body?.innerText ?? '', policy: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? null, svg: Boolean(document.querySelector('svg')) })`;
+    const expression = `JSON.stringify({ text: document.body?.innerText ?? '', policy: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? null, svg: Boolean(document.querySelector('svg')), link: (() => {
+      const link = document.querySelector('a[href^="#spindle-link:"]');
+      if (!link) return null;
+      link.scrollIntoView({ block: 'center' });
+      const box = link.getBoundingClientRect();
+      return { href: link.getAttribute('href'), x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })() })`;
     const { targetInfos } = await browser.send('Target.getTargets');
     const target = targetInfos.find((info) => info.type === 'iframe' && info.parentId === tab.targetId && info.url.includes('preview.html'));
     if (target) {
@@ -1253,7 +1447,7 @@ try {
   const pdfTab = await viewOf('report.pdf');
   await pdfTab.until(`(location.pathname === '/file/${docThread.id}/report.pdf' && document.contentType === 'application/pdf') || null`, { what: "the tab to become the PDF in Chrome's viewer", timeout: 30_000 });
   await docShot(pdfTab, 'doc-report-pdf.png');
-  for (const [path, words] of [['plan.docx', /Quarterly Plan[\s\S]*Second step[\s\S]*A footnote\./], ['budget.xlsx', /Rent & power\s+\$1,234\.50/], ['deck.pptx', /Launch <Day>[\s\S]*Agenda/]]) {
+  for (const [path, words, linked] of [['plan.docx', /Quarterly Plan[\s\S]*Second step[\s\S]*A footnote\./, 'https://example.com/a?b=1&c=2'], ['budget.xlsx', /Rent & power\s+\$1,234\.50/, 'https://example.com/items'], ['deck.pptx', /Launch <Day>[\s\S]*Agenda/, 'https://example.com/launch']]) {
     const tab = await viewOf(path);
     const shown = await tab.until(`document.querySelector('iframe#view')?.src.includes('preview.html') || null`, { what: `${path} drawn` })
       .then(async () => { for (const until = Date.now() + 15_000; Date.now() < until; await new Promise((done) => setTimeout(done, 200))) { const seen = await frameText(tab); if (seen?.text) return seen; } return null; });
@@ -1261,6 +1455,14 @@ try {
     assert.match(shown.text, words, `${path} reads as it should: ${shown.text.slice(0, 200)}`);
     assert.match(shown.policy ?? '', /script-src 'none'/, `${path} shows with nothing running`);
     await docShot(tab, `doc-${path.replace('.', '-')}.png`);
+    // Its link to the web is no address the browser would follow or look up; clicked, it
+    // opens in a tab of its own, from the tab around the frame.
+    const { link } = await frameText(tab);
+    assert.equal(link?.href, `#spindle-link:${linked}`, `${path}'s link keeps its address for a click`);
+    const frameAt = await tab.eval(`(() => { const r = document.querySelector('iframe#view').getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
+    for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x: frameAt.x + link.x, y: frameAt.y + link.y, button: 'left', clickCount: 1 }, tab.sessionId);
+    const followed = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => (tab.pendingUrl || tab.url) === ${JSON.stringify(linked)}).map((tab) => tab.id)).then((ids) => ids.length ? ids : null)`, { what: `${path}'s link in a tab of its own` });
+    await page.eval(`chrome.tabs.remove(${JSON.stringify(followed)})`);
     await browser.send('Target.closeTarget', { targetId: tab.targetId });
   }
   const svgTab = await viewOf('drawing.svg');
@@ -1277,7 +1479,7 @@ try {
   await docShot(looseTab, 'doc-loose-svg.png');
   await docShot(soundTab, 'doc-tone-wav.png');
   for (const tab of [pdfTab, svgTab, looseTab, soundTab]) await browser.send('Target.closeTarget', { targetId: tab.targetId });
-  console.log("ok in a tab: a PDF as Chrome's own viewer (from Spindle's worker), documents drawn with nothing running, an SVG without its namespace, a loose SVG as a page, a WAV to play");
+  console.log("ok in a tab: a PDF as Chrome's own viewer (from Spindle's worker), documents drawn with nothing running (a link to the web in each opens in a tab when clicked), an SVG without its namespace, a loose SVG as a page, a WAV to play");
 
   // And on the workspace page of the panel.
   await page.activate();
@@ -1301,6 +1503,30 @@ try {
   assert.ok(await shownOn('tone.wav', 'audio.file-media'), 'audio opens in a tab too');
   await page.eval(`document.querySelector('#ws-done').click()`);
   console.log('ok on the workspace page: the same previews (a PDF offered in a tab), each offered in a tab');
+
+  // A link clicked in a page the panel shows opens from the panel: the workspace's other
+  // page in a tab of its own (clicked until the page is in its frame).
+  await page.eval(`document.querySelector('#home').click()`);
+  await page.click(`#threads .thread-row[data-id="${reportThread.id}"]`);
+  await page.until(`spindlePanel.current === '${reportThread.id}' && spindlePanel.status`);
+  await page.click('#title-button');
+  await page.click('#menu-files');
+  await page.until(`document.querySelector('#file-list .file-row[data-path="links.html"]') && true`, { what: "the report thread's workspace page" });
+  await page.eval(`document.querySelector('#file-list .file-row[data-path="links.html"] .file-open').click()`);
+  const plainTabs = () => page.eval(`chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => (tab.pendingUrl || tab.url || '').includes('view.html?thread=${reportThread.id}&path=plain.html')).length)`);
+  const plainBefore = await plainTabs();
+  for (const until = Date.now() + 15_000; (await plainTabs()) === plainBefore; await new Promise((done) => setTimeout(done, 300))) {
+    assert.ok(Date.now() < until, "a link clicked in the panel's preview opens the workspace page in a tab");
+    const at = await page.eval(`(() => {
+      const frame = document.querySelector('#ws-preview iframe.file-frame[src*="preview.html"]');
+      if (!frame) return null;
+      frame.scrollIntoView({ block: 'end' });
+      const r = frame.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.bottom - 10 };
+    })()`);
+    if (at) for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 }, page.sessionId);
+  }
+  console.log("ok a link clicked in the panel's preview of a page opens the workspace's other page in a tab");
 
   // Which names Chrome looked up, now its log is whole: none a preview tried, and (so the
   // log is known to hold them) the one a page let run uncontained did.

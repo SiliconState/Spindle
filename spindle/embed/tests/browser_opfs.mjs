@@ -6,18 +6,18 @@
 // (--remote-debugging-pipe). Chrome runs twice on one profile: two workers contend
 // for one session (the second is refused until the first closes, then reads its
 // work), and after a restart a new worker reopens the session and continues it, and
-// compacts a session whose store has free pages (a bundle made with the Node glue beside
-// GLUE_DIR, when it and node:sqlite are there).
+// compacts a session whose store has free pages (a bundle made here in Node with the
+// same glue, when node:sqlite is there).
 //
 // usage: node browser_opfs.mjs GLUE_DIR   (SPINDLE_BROWSER names Chrome or Chromium)
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { StdioClient } from '../../clients/js/spindle.mjs';
-import { nodeClient } from '../../clients/js/embedded-node.mjs';
+import { nodeClient, nodeRuntime } from '../../clients/js/embedded-node.mjs';
 import { KEY, call, catalog, scriptedFetch, text } from './scripted.mjs';
 
 const glue = process.argv[2];
@@ -37,16 +37,15 @@ cpSync(join(here, '../../clients/js'), join(site, 'clients'), { recursive: true 
 cpSync(join(here, 'browser'), join(site, 'test'), { recursive: true });
 cpSync(join(here, 'scripted.mjs'), join(site, 'scripted.mjs'));
 
-/** A session bundle whose store has free pages (8 MiB of them), made with the Node glue
- * beside GLUE_DIR and node:sqlite, for the browser to compact; null where either is
- * missing. */
+/** A session bundle whose store has free pages (8 MiB of them), made here in Node (the
+ * same glue) with node:sqlite, for the browser to compact; null where Node has none. */
 async function fragmentedBundle() {
-  const nodeGlue = join(glue, '..', 'node', 'spindle_embed.js');
   const sqlite = await import('node:sqlite').catch(() => null);
-  if (!sqlite || !existsSync(nodeGlue)) return null;
+  if (!sqlite) return null;
+  const runtime = await nodeRuntime(join(glue, 'spindle_embed.js'));
   const dir = join(work, 'fragmented');
   const fetch = scriptedFetch([call('write_file', { path: 'notes.md', content: 'kept\n' }), text('done')]);
-  let client = nodeClient({ glue: nodeGlue, catalog: catalog(), credentials: async () => ({ authorization: `Bearer ${KEY}` }), fetch });
+  let client = nodeClient({ runtime, catalog: catalog(), credentials: async () => ({ authorization: `Bearer ${KEY}` }), fetch });
   await client.create(dir, 'fake');
   await client.prompt(dir, 'write notes');
   await client.close();
@@ -59,7 +58,7 @@ async function fragmentedBundle() {
   db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
   db.close();
   for (const end of ['-wal', '-shm']) rmSync(database + end, { force: true });
-  client = nodeClient({ glue: nodeGlue, catalog: catalog(), credentials: async () => ({}), fetch });
+  client = nodeClient({ runtime, catalog: catalog(), credentials: async () => ({}), fetch });
   const bytes = await client.exportSession(dir, { keep: true });
   await client.close();
   return bytes;

@@ -1,5 +1,5 @@
 // The workspace as a tree, in real Chrome against a scripted provider: a thread makes a
-// Python environment of a few thousand files (`.venv/lib/python3.14/site-packages/...`)
+// Python environment of a few thousand files (`env/lib/python3.14/site-packages/...`)
 // in the browser Linux, then a second turn adds a report and edits two files. It checks:
 //
 //   - every folder starts shut, in the chat's workspace card and on the workspace page,
@@ -12,7 +12,7 @@
 //     their folders; next and previous walk files in shut folders too;
 //   - how long the list takes to draw (scratch files shown: every file listed).
 //
-// Screenshots (Light and Dim, the card and the page) go to SHOTS_DIR.
+// Screenshots (Light, Dim and Dark, the card and the page) go to SHOTS_DIR.
 //
 //   SPINDLE_BROWSER=/path/to/chrome node chrome/tests/panel_tree.mjs DIST [SHOTS_DIR]
 //
@@ -74,16 +74,17 @@ fs.writeFileSync(catalogFile, JSON.stringify({
   }],
 }));
 
-// A virtual environment as pip leaves one: 100 packages of 40 modules, their data and
-// their dist-info, beside the project's own files.
+// A virtual environment as pip leaves one, in a workspace folder (a `.venv` is the Linux's
+// own, never a workspace file): 100 packages of 40 modules, their data and their
+// dist-info, beside the project's own files.
 const MAKE_VENV = `python3 - <<'EOF'
 import os
-site = '.venv/lib/python3.14/site-packages'
+site = 'env/lib/python3.14/site-packages'
 def put(path, text):
     os.makedirs(os.path.dirname(path) or '.', exist_ok=True)
     open(path, 'w').write(text)
-put('.venv/pyvenv.cfg', 'home = /usr/bin\\nversion = 3.14.0\\n')
-put('.venv/bin/activate', '# activate\\n')
+put('env/pyvenv.cfg', 'home = /usr/bin\\nversion = 3.14.0\\n')
+put('env/bin/activate', '# activate\\n')
 for p in range(100):
     name = f'pkg{p:02}'
     for m in range(30):
@@ -173,7 +174,7 @@ say('turn 2: a report and two edits');
 await turn('Write the report.', [
   call('write_file', { path: 'report.html', content: '<!doctype html><title>Report</title><h1>Report</h1>' }),
   call('write_file', { path: 'data/table.csv', content: 'ticker,close\nNVDA,131.20\nTSM,188.05\n' }),
-  call('bash', { command: 'echo "Summary: pip" >> .venv/lib/python3.14/site-packages/pip-26.2.2.dist-info/METADATA' }),
+  call('bash', { command: 'echo "Summary: pip" >> env/lib/python3.14/site-packages/pip-26.2.2.dist-info/METADATA' }),
   { content: 'The report is in report.html.' },
 ]);
 
@@ -207,15 +208,15 @@ await panel.eval(`(() => { const toggle = document.querySelector('#ws-scratch');
 const heads = (scope) => `[...document.querySelectorAll('${scope} .ws-folder-head')].filter((h) => h.offsetParent).map((h) => ({ path: h.dataset.folder, name: h.querySelector('.ws-folder-name').textContent, open: h.getAttribute('aria-expanded'), badges: [...h.querySelectorAll('.badge')].map((b) => b.textContent), count: h.querySelector('small').textContent }))`;
 const rowsIn = (scope) => `[...document.querySelectorAll('${scope} .file-row')].filter((r) => r.offsetParent).map((r) => r.dataset.path + (r.querySelector('.badge') ? ':' + r.querySelector('.badge').textContent : ''))`;
 const page1 = await panel.eval(`({ heads: ${heads('#file-list')}, rows: ${rowsIn('#file-list')}, drawn: document.querySelectorAll('#file-list .file-row').length })`);
-await panel.click('#file-list .ws-folder-head[data-folder=".venv"]');
+await panel.click('#file-list .ws-folder-head[data-folder="env"]');
 const venv = await panel.eval(`({ heads: ${heads('#file-list')}, rows: ${rowsIn('#file-list')} })`);
-await panel.click('#file-list .ws-folder-head[data-folder=".venv/lib/python3.14/site-packages"]');
+await panel.click('#file-list .ws-folder-head[data-folder="env/lib/python3.14/site-packages"]');
 const site = await panel.eval(`({ heads: ${heads('#file-list')}.length, more: document.querySelector('#file-list .ws-more')?.textContent ?? null })`);
 // "Show more" draws the next rows and puts the focus on the first of them.
 const shown = site.more
   ? await panel.eval(`(() => { const more = document.querySelector('#file-list .ws-more'); more.focus(); more.click(); const at = document.activeElement; return { heads: ${heads('#file-list')}.length, focus: at?.classList.contains('ws-folder-head') || at?.classList.contains('file-open') || false, left: document.querySelector('#file-list .ws-more')?.textContent ?? null }; })()`)
   : null;
-await panel.click('#file-list .ws-folder-head[data-folder=".venv/lib/python3.14/site-packages/pip-26.2.2.dist-info"]');
+await panel.click('#file-list .ws-folder-head[data-folder="env/lib/python3.14/site-packages/pip-26.2.2.dist-info"]');
 const pip = await panel.eval(`${rowsIn('#file-list')}.filter((r) => r.includes('pip-26'))`);
 // The scratch switch, a filter and its clearing leave the open folders open.
 await panel.click('#ws-scratch');
@@ -225,8 +226,8 @@ const filtered = await panel.eval(`({ rows: ${rowsIn('#file-list')}.length, head
 await panel.eval(`(() => { const f = document.querySelector('#ws-filter'); f.value = ''; f.dispatchEvent(new Event('input')); })()`);
 const kept = await panel.eval(`${heads('#file-list')}.filter((h) => h.open === 'true').map((h) => h.path)`);
 // Next and previous walk every file, folders shut or not: from report.html, the one after
-// is the environment's own first file (its folder shut again first).
-await panel.click('#file-list .ws-folder-head[data-folder=".venv"]');
+// is the first folder's own (data, never opened; the environment is shut again first).
+await panel.click('#file-list .ws-folder-head[data-folder="env"]');
 await panel.click('#file-list .file-row[data-path="report.html"] .file-open');
 await panel.until(`!document.querySelector('#ws-file').hidden || null`, { what: 'report.html open' });
 await panel.eval(`document.querySelector('#ws-next').click()`);
@@ -242,38 +243,38 @@ await panel.until(`document.body.dataset.view !== 'workspace' || null`, { what: 
 const card = await panel.eval(`({ heads: ${heads('#history .workspace-card')}, rows: ${rowsIn('#history .workspace-card')}, drawn: document.querySelectorAll('#history .workspace-card .file-row').length })`);
 
 check('every folder starts shut; nothing inside a shut folder is drawn; root files first', () => {
-  assert.deepEqual(page1.heads.map((h) => [h.name, h.open]), [['.venv', 'false'], ['data', 'false']], JSON.stringify(page1.heads));
+  assert.deepEqual(page1.heads.map((h) => [h.name, h.open]), [['data', 'false'], ['env', 'false']], JSON.stringify(page1.heads));
   assert.deepEqual(page1.rows, ['report.html:new'], JSON.stringify(page1));
   assert.equal(page1.drawn, 1, JSON.stringify(page1));
-  assert.deepEqual(card.heads.map((h) => [h.name, h.open]), [['.venv', 'false'], ['data', 'false']], JSON.stringify(card));
+  assert.deepEqual(card.heads.map((h) => [h.name, h.open]), [['data', 'false'], ['env', 'false']], JSON.stringify(card));
   assert.equal(card.drawn, 1, JSON.stringify(card));
 });
 check('folders count their files and carry what the last turn changed, however deep', () => {
-  const [dotVenv, data] = page1.heads;
+  const [data, env] = ['data', 'env'].map((name) => page1.heads.find((h) => h.name === name));
   assert.deepEqual(data.badges, ['1 edited'], JSON.stringify(data));
   assert.equal(data.count, '1 file');
-  assert.deepEqual(dotVenv.badges, ['1 edited'], JSON.stringify(dotVenv));
-  assert.match(dotVenv.count, /^\d+ files$/);
+  assert.deepEqual(env.badges, ['1 edited'], JSON.stringify(env));
+  assert.match(env.count, /^\d+ files$/);
 });
 check('a folder holding only a folder shares its row; a click opens one level', () => {
-  const chain = venv.heads.find((h) => h.path === '.venv/lib/python3.14/site-packages');
+  const chain = venv.heads.find((h) => h.path === 'env/lib/python3.14/site-packages');
   assert.ok(chain && chain.name === 'lib/python3.14/site-packages' && chain.open === 'false', JSON.stringify(venv.heads));
-  assert.ok(venv.heads.find((h) => h.name === '.venv').open === 'true', JSON.stringify(venv.heads));
+  assert.ok(venv.heads.find((h) => h.name === 'env').open === 'true', JSON.stringify(venv.heads));
   assert.ok(venv.heads.some((h) => h.name === 'bin'), JSON.stringify(venv.heads));
-  assert.ok(venv.rows.includes('.venv/pyvenv.cfg'), JSON.stringify(venv.rows));
+  assert.ok(venv.rows.includes('env/pyvenv.cfg'), JSON.stringify(venv.rows));
   assert.ok((shown?.heads ?? site.heads) >= 200, `site-packages shows its folders: ${JSON.stringify([site, shown])}`);
-  assert.deepEqual(pip, ['.venv/lib/python3.14/site-packages/pip-26.2.2.dist-info/METADATA:edited'], JSON.stringify(pip));
+  assert.deepEqual(pip, ['env/lib/python3.14/site-packages/pip-26.2.2.dist-info/METADATA:edited'], JSON.stringify(pip));
 });
 check('a filter lists matches with their folders; cleared, the open folders are as they were', () => {
   assert.equal(filtered.heads, 0, JSON.stringify(filtered));
   assert.equal(filtered.rows, 101, JSON.stringify(filtered));
-  assert.match(filtered.where ?? '', /^\.venv\/lib\/python3\.14\/site-packages\//, JSON.stringify(filtered));
-  assert.deepEqual(kept.sort(), ['.venv', '.venv/lib/python3.14/site-packages', '.venv/lib/python3.14/site-packages/pip-26.2.2.dist-info'], JSON.stringify(kept));
+  assert.match(filtered.where ?? '', /^env\/lib\/python3\.14\/site-packages\//, JSON.stringify(filtered));
+  assert.deepEqual(kept.sort(), ['env', 'env/lib/python3.14/site-packages', 'env/lib/python3.14/site-packages/pip-26.2.2.dist-info'], JSON.stringify(kept));
 });
 check('next walks into shut folders; folder rows are buttons; back on the list, the focus is on its folder', () => {
-  assert.match(after, /\.venv.*pyvenv\.cfg/, after);
+  assert.match(after, /data\/table\.csv/, after);
   assert.ok(keyboard);
-  assert.equal(back, '.venv', 'the shut folder holding the file just shown has the focus');
+  assert.equal(back, 'data', 'the shut folder holding the file just shown has the focus');
 });
 check('a long folder draws a few hundred rows at a time; "Show more" moves the focus to the next', () => {
   assert.match(site.more ?? '', /^Show \d+ more of \d+$/, JSON.stringify(site));
@@ -282,8 +283,8 @@ check('a long folder draws a few hundred rows at a time; "Show more" moves the f
 check('nothing on the panel console', () => assert.deepEqual(panelSaid, []));
 
 // ---- Screenshots: the card with a folder open, the page with the environment open.
-for (const mode of ['light', 'dim']) {
-  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: mode === 'dim' ? 'dark' : mode }] });
+for (const mode of ['light', 'dim', 'dark']) {
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: mode === 'light' ? 'light' : 'dark' }] });
   await panel.eval(`spindleTheme.set(${JSON.stringify(mode)}); spindleTheme.setTexture('plain')`);
   await panel.eval(`(() => { const card = document.querySelector('#history .workspace-card'); card.open = true; card.scrollIntoView({ block: 'start' }); })()`);
   await new Promise((done) => setTimeout(done, 300));
@@ -293,7 +294,7 @@ for (const mode of ['light', 'dim']) {
   await new Promise((done) => setTimeout(done, 300));
   await panel.screenshot(join(shots, `${mode}-workspace.png`));
   // Opened by hand, a level at a time, then shut again.
-  const OPENED = ['.venv', '.venv/lib/python3.14/site-packages', '.venv/lib/python3.14/site-packages/pip-26.2.2.dist-info'];
+  const OPENED = ['env', 'env/lib/python3.14/site-packages', 'env/lib/python3.14/site-packages/pip-26.2.2.dist-info'];
   const setOpen = (on) => panel.eval(`for (const path of ${JSON.stringify(on ? OPENED : [...OPENED].reverse())}) { const head = document.querySelector('#file-list .ws-folder-head[data-folder="' + path + '"]'); if (head && head.getAttribute('aria-expanded') !== '${on}') head.click(); }`);
   await setOpen(true);
   await new Promise((done) => setTimeout(done, 300));

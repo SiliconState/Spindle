@@ -2246,7 +2246,7 @@ pub fn classify_http_failure(status: u16, body: &str) -> RetryPlan {
 
     if matches!(
         status,
-        408 | 425 | 429 | 500 | 502 | 503 | 504 | 520..=525 | 527
+        408 | 425 | 429 | 500 | 502 | 503 | 504 | 520..=525 | 527 | 529
     ) {
         return RetryPlan {
             kind: FailureKind::Transient,
@@ -3314,6 +3314,7 @@ mod tests {
             FailureKind::Transient
         );
         assert!(classify_http_failure(520, "error code: 520").retry);
+        assert!(classify_http_failure(529, "overloaded_error").retry);
 
         assert_eq!(
             classify_http_failure(526, "invalid SSL certificate").kind,

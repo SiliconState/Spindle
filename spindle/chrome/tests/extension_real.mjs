@@ -201,9 +201,10 @@ if (options.scripted) {
       base_url: `http://127.0.0.1:${port}/v1`, default_model: 'scripted-model', models: ['scripted-model', 'scripted-small'],
       requires_api_key: true,
       // Priced, so a native host can keep a budget on it; a small window, so a thread
-      // compacts its history soon.
+      // compacts its history soon. The first takes images (a screenshot's picture comes
+      // with its result); the small one does not.
       model_specs: {
-        'scripted-model': { context_window: 200000, max_output_tokens: 4096, pricing: { input_usd_per_mtok: 1, output_usd_per_mtok: 2, cache_read_usd_per_mtok: 0.1, cache_create_usd_per_mtok: 0 } },
+        'scripted-model': { context_window: 200000, max_output_tokens: 4096, capabilities: { image_input: true }, pricing: { input_usd_per_mtok: 1, output_usd_per_mtok: 2, cache_read_usd_per_mtok: 0.1, cache_create_usd_per_mtok: 0 } },
         'scripted-small': { context_window: 20000, max_output_tokens: 1024, pricing: { input_usd_per_mtok: 1, output_usd_per_mtok: 2, cache_read_usd_per_mtok: 0.1, cache_create_usd_per_mtok: 0 } },
       },
     }],
@@ -581,6 +582,29 @@ async function hostedLeg(panel) {
     assert.ok(scripted.seen.slice(seenBefore).some((seen) => seen.body.includes(steer)), 'the steering message reached the model');
     assert.ok(pageCard, 'the page tool ran');
     assert.doesNotMatch(pageCard.text, /no_answer|did not answer|no answer/i, `answered: ${pageCard.text}`);
+  });
+
+  // A picture attached to a message of a hosted thread goes to the host as a model is
+  // shown it (a PNG here, drawn as a JPEG), and its model sees it after the message.
+  step = 'hosted: picture';
+  const dot = join(work, 'dot.png');
+  fs.writeFileSync(dot, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+  await panel.files('#attach-file', [dot]);
+  await panel.until(`document.querySelector('#attached').textContent || null`, { what: 'the picture attached' });
+  scripted.replies.push(text('A dot.'));
+  await sendPrompt(panel, 'What is this picture of?');
+  await panel.until(`spindlePanel.threads.get(${JSON.stringify(id)})?.state === 'running' || null`, { timeout: 20_000 }).catch(() => {});
+  const pictured = await settled(panel, id, 120_000);
+  const picturedSaid = scripted.seen.at(-1)?.body ?? '';
+  const picturedBubbles = await panel.eval(`[...document.querySelectorAll('#history .message.user')].map((node) => node.innerText).join('\\n')`);
+  check('a picture attached to a hosted thread\'s message reaches its model', () => {
+    assert.equal(pictured, 'idle');
+    const sent = JSON.parse(picturedSaid).messages;
+    const asked = sent.findLastIndex((message) => message.role === 'user' && typeof message.content === 'string' && message.content.includes('What is this picture of?'));
+    assert.match(sent[asked]?.content ?? '', /Attached, in the workspace: dot\.png/, 'the thread is told where the file is');
+    const seen = sent[asked + 1]?.content?.find?.((part) => part.type === 'image_url')?.image_url.url ?? '';
+    assert.match(seen.slice(0, 40), /^data:image\/jpeg;base64,\/9j\//, `the picture comes to the host's model with the message: ${JSON.stringify(sent[asked + 1]).slice(0, 200)}`);
+    assert.doesNotMatch(picturedBubbles, /Shown with this message/, 'the panel shows the message as it was written');
   });
 
   step = 'hosted: stop';
@@ -963,6 +987,8 @@ try {
   await panel.until(`spindlePanel.threads.get(${JSON.stringify(linuxThread)})?.state === 'running' || null`, { timeout: 20_000 }).catch(() => {});
   await settled(panel, linuxThread, 300_000);
   const offlineCard = await panel.eval(`(() => { const cards = [...document.querySelectorAll('#history .tool')].filter((c) => c.querySelector('.tool-name').textContent === 'bash'); return cards.at(-1)?.querySelector('pre.result')?.textContent ?? ''; })()`);
+  // Hovered, its step says which Linux ran it (curl: v86).
+  const offlineTitle = await panel.eval(`[...document.querySelectorAll('#history .tool')].filter((c) => c.querySelector('.tool-name').textContent === 'bash').at(-1)?.querySelector('summary')?.title ?? ''`);
   await panel.click('#model-chip');
   await panel.click('#model-network');
   await panel.click('#model-apply');
@@ -1004,6 +1030,7 @@ try {
     await panel.until(`${bashCards}.length > ${cardsBefore} && spindlePanel.threads.get(${JSON.stringify(linuxThread)})?.state === 'running' || null`, { timeout: 60_000, what: 'the command to start' });
     // The Linux is warm: the command prints at once, then sleeps.
     await sleep(8000);
+    const runningTitle = await panel.eval(`${bashCards}.at(-1)?.querySelector('summary')?.title ?? ''`);
     await panel.until(`document.querySelector('#send').classList.contains('stop') || null`, { what: 'Send to become Stop' });
     await panel.click('#send');
     const stoppedCommand = await settled(panel, linuxThread, 60_000);
@@ -1035,6 +1062,11 @@ try {
       const stoppedAt = body.indexOf('the user stopped this command');
       assert.ok(stoppedAt >= 0 && stoppedAt < body.indexOf('Skip that one'), 'the model read the stopped result, then the reply');
       assert.equal(ran, 1, 'one run of the command');
+    });
+    const plainIn = fs.existsSync(join(dist, 'wasm-linux/identity')) ? 'wasm' : 'v86';
+    check(`hovered, a command's step says which Linux runs it: the ${plainIn} Linux while a plain sh command runs, v86 for curl`, () => {
+      assert.match(runningTitle, new RegExp(`\\nIn the ${plainIn} Linux$`), `the running step: ${JSON.stringify(runningTitle)}`);
+      assert.match(offlineTitle, /\nIn the v86 Linux$/, `the curl step: ${JSON.stringify(offlineTitle)}`);
     });
   }
 
@@ -1514,6 +1546,17 @@ PY`;
     assert.match(told, /Workspace file: report\.html \(as it shows, its scripts run\)[^"]*Pressed[^"]*Drawn by its script/, 'read_page reads that page as it shows: its script ran, the click took');
     assert.match(told, /Console since it loaded \(errors and warnings\):\\n  warning: spindle-test warning\\n  uncaught: TypeError: window\.missingFunction is not a function \(line 1\)/, 'and what its console said since it loaded');
     assert.match(told, /Saved screenshots\/\S+\.jpg: tab \d+, report\.html from the workspace, the whole page, 390 pixels wide/, 'the page pictured whole at a set width');
+    // The model sees the picture too: a JPEG after the result that saved it, in the
+    // request that follows and the ones after, once in each.
+    const pictured = JSON.parse(told).messages;
+    const resultAt = pictured.findIndex((message) => message.role === 'tool' && /^Saved screenshots\//.test(message.content));
+    const seen = pictured[resultAt + 1]?.content?.find?.((part) => part.type === 'image_url')?.image_url.url ?? '';
+    assert.match(seen.slice(0, 40), /^data:image\/jpeg;base64,\/9j\//, `the screenshot comes to the model with its result: ${JSON.stringify(pictured[resultAt + 1]).slice(0, 200)}`);
+    assert.equal(told.split('data:image/jpeg;base64,').length, 2, 'one picture, once');
+    const header = Buffer.from(seen.slice(seen.indexOf(',') + 1, seen.indexOf(',') + 1 + 1024), 'base64');
+    let frame = 2;
+    while (![0xc0, 0xc1, 0xc2].includes(header[frame + 1])) frame += 2 + header.readUInt16BE(frame + 2);
+    assert.ok(Math.max(header.readUInt16BE(frame + 5), header.readUInt16BE(frame + 7)) <= 1568, 'at a size a model takes');
     const [, wide, tall] = /picture (\d+) by (\d+)/.exec(told) ?? [];
     assert.equal(Number(wide), 390, `the picture is 390 pixels wide: ${told.match(/picture \d+ by \d+/)}`);
     assert.ok(Number(tall) >= 1700, `and as tall as the page: ${tall}`);
@@ -1684,12 +1727,21 @@ PY`;
     const shotTurn = await settled(panel, refusedThread);
     const shotShown = await panel.until(`(() => { const img = [...document.querySelectorAll('#history .file-card.kind-picture img.file-picture')].find((i) => /^Screenshot /.test(i.alt)); return img?.complete && img.naturalWidth > 0 ? img.naturalWidth : null; })()`, { what: 'the picture shown with the message' }).catch((error) => error.message);
     const shotSaid = scripted.seen.at(-1)?.body ?? '';
-    check('the camera button attaches a picture of the tab; it shows with the message, and the thread is told it is in the workspace', () => {
+    const shotBubbles = await panel.eval(`[...document.querySelectorAll('#history .message.user')].map((node) => node.innerText).join('\\n')`);
+    check('the camera button attaches a picture of the tab; it shows with the message, the thread is told it is in the workspace, and its model sees it', () => {
       // Named on screen for when it was taken; the file keeps its stamped name.
       assert.match(String(shotChip), /^Screenshot \d{1,2}:\d{2}:\d{2}/, `attached: ${shotChip}`);
       assert.equal(shotTurn, 'idle');
       assert.ok(Number(shotShown) > 0, `the picture shows: ${shotShown}`);
       assert.match(shotSaid, /Attached, in the workspace: screenshot-\d{8}-\d{6}\.png/, 'the thread is told where the picture is');
+      // The model is shown it (a PNG, drawn as a JPEG a request carries) after the
+      // message; the line the engine ends the message with is the model's alone.
+      const sent = JSON.parse(shotSaid).messages;
+      const asked = sent.findLastIndex((message) => message.role === 'user' && typeof message.content === 'string' && message.content.includes('What is in the picture?'));
+      const seen = sent[asked + 1]?.content?.find?.((part) => part.type === 'image_url')?.image_url.url ?? '';
+      assert.match(seen.slice(0, 40), /^data:image\/jpeg;base64,\/9j\//, `the attached picture comes to the model with the message: ${JSON.stringify(sent[asked + 1]).slice(0, 200)}`);
+      assert.match(sent[asked].content, /Shown with this message to a model that takes images: [0-9a-f]{64}\]$/);
+      assert.doesNotMatch(shotBubbles, /Shown with this message/, 'the panel shows the message as it was written');
     });
   }
 

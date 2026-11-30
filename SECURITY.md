@@ -1,7 +1,7 @@
 # Security
 
-Spindle is experimental, single-operator software. It is not a multi-tenant service, an
-exactly-once remote execution system or a certified backup system. Run it only with
+Spindle is experimental software, made to run for the person who sets it up. It is not a
+multi-tenant service, an exactly-once remote execution system or a certified backup system. Run it only with
 accounts, code and tools you are authorized to use. This page describes what the code
 protects, how, and where its protection ends.
 
@@ -71,6 +71,10 @@ them.
   never written into a session store, `session.json`, a bundle or a receipt.
 - `spindle login` reads a key from a prompt or from stdin when no key is given on the
   command line; prefer that over arguments, which shell history may keep.
+- The login store's files are read only when owned by the user and not links. One that
+  the group or others could write is refused (since 0.1.13 the credentials file too,
+  which was repaired and trusted before); one they could only read is made owner-only.
+  A web sign-in hands only an `http:` or `https:` address to the system's opener.
 - The provider catalog contains public endpoints and public OAuth client identifiers.
   Those identifiers are not secrets.
 - The embedded package asks the app for credentials when it needs them and never stores
@@ -203,7 +207,8 @@ flowchart LR
   API access; forms submit nowhere. Features `preview_scripts` and
   `preview_contained` advertise the controls. See
   [`preview.rs`](spindle/store/src/serve/preview.rs) and [host.md](docs/host.md#previews).
-- The host is a trusted single-operator API, not tenant-scoped authorization. Exposing the
+- The host's API is for the person who runs it and the screens and clients they pair; it
+  does not separate tenants. Exposing the
   loopback port, a proxy misconfiguration, or a compromised process of the same user
   defeats these checks.
 
@@ -226,7 +231,9 @@ See [docs/host.md](docs/host.md).
   Spindle host only if the user configures one.
 - API keys, browser sign-ins and the connected host's runner token are sealed at
   rest with AES-GCM, bound to their separate record ids (the host uses `:host`,
-  not a provider id). The host URL is readable, never its token. By default the
+  not a provider id). The host URL is readable, never its token. Since 0.1.13 a new
+  connection to a host (Connect, or a pasted token) is made only over `https://` or to
+  this computer's own addresses, so the token does not cross a network unencrypted. By default the
   sealing key is a non-extractable key in the same profile: this
   keeps credentials out of the profile's files as text, but a copy of the whole profile
   carries that key too. A passphrase (Settings, Providers) wraps the sealing key with a key
@@ -259,10 +266,15 @@ See [docs/host.md](docs/host.md).
 - A thread's network is off by default. When on and no relay is set, requests go through
   a gateway in the extension that refuses loopback, private and link-local addresses and
   local names, and refuses redirects whose target Chrome hides. Public names are checked
-  first over Cloudflare DNS-over-HTTPS; a local answer is refused, but failed or slow
+  first over Cloudflare DNS-over-HTTPS; a local answer is refused, and since 0.1.13 so
+  is a name with no public address at all (one only a local network or VPN resolves),
+  but failed or slow
   lookups pass and Chrome resolves names again, so rebinding remains possible. With a
   relay set, commands reach whatever addresses the relay allows.
-- Page tools act in the user's real browser tabs with the user's sign-ins. A browser action
+- Page tools act in the user's real browser tabs with the user's sign-ins. What a thread
+  reads of a page goes to its provider, and since 0.1.13 so does a picture it takes of
+  one, and a picture the user attaches to a message, when its model takes images (a JPEG
+  scaled to at most 1568 pixels; before, pictures stayed workspace files). A browser action
   already dispatched cannot be undone by Stop. Chrome's debugging bar shows while Spindle
   clicks, types, presses keys or answers a dialog on a tab; closing it stops every further
   action on that tab, including choosing, scrolling, moving and closing it, until page actions
@@ -274,13 +286,21 @@ See [docs/host.md](docs/host.md).
   question quotes. Full words, destination and the focused target must still match;
   numbers and punctuation are not ignored. Auto is the default on new installs, while
   older installs retain Full. Auto is a heuristic, not a guarantee that every sending
-  action asks. The service worker checks these just before acting and refuses,
+  action asks. Since 0.1.13 it also asks before Space pressed on a control that sends,
+  and `type` presses Enter and `dialog` accepts only for a real `true`, as the question
+  reads them (a quoted or loose value no longer acts unasked). The service worker checks these just before acting and refuses,
   doing nothing, once the page has reloaded or moved on, the part has changed, or
   another dialog is open ([`background.js`](spindle/chrome/background.js)).
 - A saved key or sign-in is bound to the provider address it was saved for: importing a
   provider list that points that provider (or its token endpoint) elsewhere does not send the
   credential there.
-- Previews of workspace pages cannot navigate their frame away. The service worker
+- Previews of workspace pages cannot navigate their frame away. Since 0.1.13 a link
+  the user clicks in one is opened by the panel or the file's tab (a web address in a
+  new tab, a workspace file in a file tab), on the frame's word. The frame tells it only
+  for the browser's own click events, with a key made for that frame and sent before
+  the page is written in, which the page's scripts cannot read (the frame's script is
+  strict, keeps its names in a block and takes its references before any page): a
+  script's made-up click, key press or message opens and prints nothing. The service worker
   sets an empty `Connection-Allowlist` for offline previews; scripts run without a
   choice only when that protection is detected. Otherwise static previews remove
   scripts and frames until the user allows that version. Choices bind the page,
@@ -292,8 +312,9 @@ See [docs/host.md](docs/host.md).
   Word, Excel and PowerPoint files (since 0.1.7; macro-enabled kinds too, whose macros
   never run) are read from their parts in the extension's page, within size bounds;
   they, and an SVG whose markup is not XML, are drawn as static pages in the same frame
-  under the policy of a page without scripts: no script, frame, form submission, link
-  out or load from the web.
+  under the policy of a page without scripts: no script, frame, form submission or load
+  from the web, and no link the browser would follow or look up by itself (since 0.1.13 a
+  link to the web keeps its address for the user's click, which opens it in a tab).
   Sources: [`page.mjs`](spindle/chrome/page.mjs),
   [`documents.mjs`](spindle/chrome/documents.mjs),
   [`preview.js`](spindle/chrome/preview.js), [`background.js`](spindle/chrome/background.js).

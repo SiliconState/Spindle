@@ -2,8 +2,8 @@
 // Worker of the extension's offscreen document, as a session of the embedded package
 // over OPFS. Panels ask over the channel and see every event; turns go on while no
 // panel is open. The thread index (titles, times, states) is the engine's to keep.
-import init, * as firstGlue from './web/spindle_embed.js';
 import { EmbeddedClient, bundleFacts, remoteRunner } from './clients/embedded.mjs';
+import { createRuntime } from './clients/runtime.mjs';
 import { refusedAnswer } from './clients/common.mjs';
 import { RemoteClient, requestId, worthRepeating } from './clients/remote.mjs';
 import { BUNDLE_MOST, MOVE, STEP_TEXT, Waiting, hostMoves, said as sentence } from './host-moves.mjs';
@@ -11,9 +11,9 @@ import { linuxRunner } from './linux-runner.mjs';
 import { storeRefusal } from './linux-net.mjs';
 import { openOpfsPool } from './clients/opfs.mjs';
 import { titleFrom } from './text.js';
-import { ASKING_NAMES, BROWSER, PAGE_TOOLS, UPLOAD, actionText, confirmMode, numbersIn, sends, uncertain } from './page-tools.mjs';
-import { typeOf } from './page.mjs';
-import { CHANNEL, keysOf, read, remove, removeDurably, merge, update, valuesOf, write, writeDurably, writeTogether, REQUESTS, answersFor, has, keysWith } from './shared.mjs';
+import { ASKING_NAMES, BROWSER, PAGE_TOOLS, UPLOAD, actionText, confirmMode, sends, typedInput, uncertain } from './page-tools.mjs';
+import { kindOf, typeOf } from './page.mjs';
+import { CHANNEL, keepsSecrets, keysOf, read, remove, removeDurably, merge, shownPicture, update, valuesOf, write, writeDurably, writeTogether, REQUESTS, answersFor, has, keysWith } from './shared.mjs';
 import { endedText, exchange, flowOf, planSignIn, refreshed, revoke } from './signin.mjs';
 import * as vault from './vault.mjs';
 
@@ -48,13 +48,13 @@ let pool = null;
 /** The pool being opened: one opening, however many ask at once. */
 let poolOpening = null;
 let client = null;
-/** The package's glue in use (its module holds the wasm instance), the module compiled
- * once, and the instance's memory: wasm memory only grows, so `renewEngine` swaps a grown
+/** The package's runtime in use (clients/runtime.mjs: its glue, the wasm compiled once
+ * and the instance's memory): wasm memory only grows, so `renewEngine` swaps a grown
  * instance for a fresh one while every thread rests. */
-let wasm = firstGlue;
-let compiled = null;
-let memory = null;
-let generation = 0;
+let runtime = null;
+/** A runtime of the package: over `module`, its wasm compiled already (a renewal), or
+ * fetched and compiled now (the start). */
+const packageRuntime = (module) => createRuntime({ glue: new URL('./web/spindle_embed.js', self.location.href), module });
 /** Memory the instance may keep through a rest before it is renewed, and how long the
  * engine must have rested first. */
 const RENEW_ABOVE = 64 * 1024 * 1024;
@@ -82,8 +82,12 @@ const linux = linuxRunner({
   // A script in a command asks for Spindle calls: the package journals each; the
   // client runs them (models with the key, tools with their handlers).
   onCode: (session, request, signal) => client.code(session, request, { signal }),
-  onRan: (session, kind) => {
-    if (kind === 'v86') usedV86(idOf(session.split('#')[0]));
+  onRun: (session, kind, command) => {
+    const [dir, task] = session.split('#');
+    const id = idOf(dir);
+    if (kind === 'v86') usedV86(id);
+    // The panel names it in that command's step (on hover); a task's steps are its own.
+    if (id && !task) send({ type: 'linux_run', thread: id, kind, command });
   },
 });
 /** How lately a thread must have run a command on v86 for v86 to start when it opens. */
@@ -499,6 +503,24 @@ function attachments(files) {
   };
 }
 
+/** What goes with a prompt beside its text: its files (`sent`, as `attachments` gives
+ * them), and the pictures among those the user `attached` to the message, as a model
+ * that takes images is shown them (the first four the browser can draw, each scaled to
+ * what a request carries: the engine keeps them with the message; a file that is no
+ * such picture as it is would otherwise be told of, not shown). */
+async function withPictures(sent, attached = sent) {
+  const pictures = [];
+  for (const file of attached ?? []) {
+    if (pictures.length === 4) break;
+    if (kindOf(file.path) !== 'picture' || /\.svgz?$/i.test(file.path)) continue;
+    const shown = await shownPicture(file.bytes).catch(() => null);
+    if (shown) pictures.push(shown.picture);
+  }
+  // (Always said, if none: unsaid, the engine would show the files that are JPEGs small
+  // enough as they are, those a thread started with among them.)
+  return { ...(sent?.length && { files: sent }), pictures };
+}
+
 /** Whether a thread's first message started it with another thread's files. */
 const STARTED_WITH = /\n\n\[Started with the files of “.*”: \d+ in the workspace\]$/s;
 
@@ -569,7 +591,7 @@ function newId() {
 
 function makeClient(saved) {
   const made = new EmbeddedClient({
-    wasm, storage: 'opfs', pool: openPool, catalog: saved, credentials, grantHeaders, fetch: reach, runner: { app: linux },
+    wasm: runtime.wasm, storage: 'opfs', pool: openPool, catalog: saved, credentials, grantHeaders, fetch: reach, runner: { app: linux },
   });
   for (const tool of PAGE_TOOLS) {
     // An action the user is asked about first may wait for them (APPROVAL_WAIT), after
@@ -583,7 +605,7 @@ function makeClient(saved) {
         // The turn's page tool generation before the files are read (a host thread's may
         // take a while): a Stop meanwhile is seen.
         const epoch = pageEpoch(call?.session, ownedByTask(call));
-        const given = await prepared(tool.name, numbersIn(tool, input), call);
+        const given = await prepared(tool.name, typedInput(tool, input), call);
         if (given.error != null) return { error: given.error };
         return spilled(tool.name, await actOnPage(tool.name, given.input, call?.session, call?.signal, ownedByTask(call), epoch), call);
       },
@@ -983,10 +1005,8 @@ async function changeSites(add, name) {
     };
     next = same ? now.map((grant) => (grant === same ? entry : grant)) : [...now, entry];
     if (header) {
-      // Over plain HTTP anyone on the network could read it: this computer's own
-      // addresses aside, a secret goes only over HTTPS.
-      const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.hostname.endsWith('.localhost');
-      if (url.protocol !== 'https:' && !loopback) {
+      // Over plain HTTP anyone on the network could read it.
+      if (!keepsSecrets(url)) {
         throw failure('invalid', `A secret header goes only to an https:// address (or this computer's own), so no one on the network can read it: use https://${url.host}${url.pathname}`);
       }
       // Kept sealed, so not while the keys are locked.
@@ -1181,6 +1201,20 @@ async function turnTabsDone(id, tasksOf = () => client.tasks(dirOf(id))) {
     if (!tasks) tasksOpening.add(id);
   }
   tabsDone(id, { tasks });
+}
+
+/** A host's address as it is kept (no trailing slash), refused where its token or
+ * sign-in code would cross the network in the clear. */
+function hostBase(url) {
+  const base = String(url).replace(/\/+$/, '');
+  let parsed;
+  try {
+    parsed = new URL(base);
+  } catch {
+    throw failure('invalid', `${base} is not a URL`);
+  }
+  if (!keepsSecrets(parsed)) throw failure('invalid', `your host's token would cross the network unencrypted to ${parsed.host}: use its https:// address (a tunnel's, say), or this computer's own`);
+  return base;
 }
 
 /** How long a page action the user is asked about waits for their answer. */
@@ -1423,13 +1457,13 @@ function renewEngineSoon() {
  * the same catalog, sites and runners. Sessions are on OPFS, so nothing is lost; the
  * old instance (and every byte it grew to) goes with the old glue. */
 async function renewEngine() {
-  if (renewing || !compiled || !memory || memory.buffer.byteLength <= RENEW_ABOVE) return;
+  if (renewing || !runtime || runtime.memory.buffer.byteLength <= RENEW_ABOVE) return;
   if (running.size || using.size || answering) return;
   renewing = (async () => {
     // A host change under way finishes on the client it began with.
     await hostChanges;
     if ((await client.call('list')).sessions.length || running.size || using.size || answering) return;
-    const was = memory.buffer.byteLength;
+    const was = runtime.memory.buffer.byteLength;
     await client.close();
     pool?.close();
     pool = null;
@@ -1437,12 +1471,9 @@ async function renewEngine() {
     // The old instance is let go only once a fresh one runs; otherwise the next
     // client is made on it again, and the engine goes on as it was.
     try {
-      const glue = await import(`./web/spindle_embed.js?instance=${++generation}`);
-      const fresh = (await glue.default({ module_or_path: compiled })).memory;
-      const old = wasm;
-      wasm = glue;
-      memory = fresh;
-      old.__spindleDrop?.();
+      const fresh = await packageRuntime(runtime.module);
+      runtime.drop();
+      runtime = fresh;
     } catch (error) {
       console.warn('Spindle: no fresh engine instance; the one there was goes on:', error);
     }
@@ -1463,7 +1494,7 @@ async function renewEngine() {
         send({ type: 'host', host: hostState });
       }
     }
-    console.info(`Spindle: the engine gave back ${Math.round((was - memory.buffer.byteLength) / 1048576)} MiB`);
+    console.info(`Spindle: the engine gave back ${Math.round((was - runtime.memory.buffer.byteLength) / 1048576)} MiB`);
   })();
   try {
     await renewing;
@@ -1693,7 +1724,9 @@ async function sendQueued(id) {
     turn(id, async (check) => {
       await freshen(dirOf(id));
       check();
-      return client.prompt(dirOf(id), waiting.text + (waiting.attachmentNote ?? note), files ? { files } : {});
+      // (Its pictures: of what was attached to it, not of files it started with.)
+      const mine = waiting.attachmentNote == null ? null : unattached(waiting.attachmentNote).paths;
+      return client.prompt(dirOf(id), waiting.text + (waiting.attachmentNote ?? note), await withPictures(files, mine ? files?.filter((file) => mine.includes(file.path)) : files));
     });
     // Out of the queue once its turn has started (until then a failure holds it); its
     // record stays until that turn has ended (`afterTurn`).
@@ -2187,7 +2220,7 @@ const ops = {
     turn(id, async (check) => {
       await freshen(dir);
       check();
-      return client.prompt(dir, waiting.text + note, sent.length ? { files: sent } : {});
+      return client.prompt(dir, waiting.text + note, await withPictures(sent, files));
     });
     carrying.set(id, waiting);
     warmFor(thread);
@@ -2220,7 +2253,7 @@ const ops = {
     turn(id, async (check) => {
       await freshen(dirOf(id));
       check();
-      return client.prompt(dirOf(id), text + note, files ? { files } : {});
+      return client.prompt(dirOf(id), text + note, await withPictures(files));
     });
     // Should the turn end without it (stopped before it began), the message comes back.
     carrying.set(id, waitingMessage(id, text, given));
@@ -2497,7 +2530,7 @@ const ops = {
     turn(id, async (check) => {
       await freshen(dir);
       check();
-      return client.prompt(dir, text + note, all.length ? { files: all } : {});
+      return client.prompt(dir, text + note, await withPictures(all, sent));
     });
     // Taken out of the history already: should the turn end without it (stopped before it
     // began, or its start failing), the message comes back, with its files.
@@ -2879,8 +2912,9 @@ const ops = {
   /** Connects the user's Spindle host (`{url, token}`; null disconnects) for threads whose
    * commands run there. */
   async host({ host }) {
+    // An address refused is no change (a reconnect of the kept host goes on).
+    const next = host ? { url: hostBase(host.url), token: String(host.token) } : null;
     hostGeneration += 1;
-    const next = host ? { url: String(host.url).replace(/\/+$/, ''), token: String(host.token) } : null;
     // Its token is kept sealed, so not while the keys are locked.
     if (next && !(await vault.usableNow())) throw failure('locked', "Spindle's keys are locked: unlock them, then connect the host");
     try {
@@ -3105,7 +3139,7 @@ const ops = {
     if (running.size) throw failure('busy', 'wait for running threads to finish before changing providers');
     if (next) {
       // Checked by the package before anything changes.
-      new wasm.Embedded('memory', '{}', JSON.stringify(next)).free();
+      new runtime.wasm.Embedded('memory', '{}', JSON.stringify(next)).free();
     }
     await client.close();
     // The client closes the pool only if a session opened it; a delete may have.
@@ -3457,9 +3491,12 @@ async function answerHostedCall(id, home, entry, event, key) {
     } catch (error) {
       if (error?.status === 409) return;
       if (error?.status !== 400) throw error;
-      const refused = refusedAnswer(error);
-      await writeDurably('kv', key, { started: true, answer: refused });
-      await remote.appToolResult(home.session, event.call, refused);
+      // A host from before results had pictures takes this one without its; any other
+      // refusal fails the call, with the reason.
+      const { picture, ...plain } = answer;
+      const next = picture != null && /`picture`/.test(String(error?.message)) ? plain : refusedAnswer(error);
+      await writeDurably('kv', key, { started: true, answer: next });
+      await remote.appToolResult(home.session, event.call, next);
     }
   } catch (error) {
     entry.answered.delete(event.call);
@@ -3705,10 +3742,23 @@ const onHost = {
         throw hostFailure(error);
       }
     }
+    // Their pictures as a model is shown them go up too (`withPictures`), to a host that
+    // shows them (`pictures` among its features; an older one shows what it can itself).
+    let shown = null;
+    if (given?.length && (await remote.info().catch(() => null))?.features?.includes('pictures')) {
+      shown = [];
+      for (const picture of (await withPictures(null, given)).pictures) {
+        try {
+          shown.push((await remote.upload(session, Uint8Array.from(atob(picture), (char) => char.charCodeAt(0)))).digest);
+        } catch (error) {
+          throw hostFailure(error);
+        }
+      }
+    }
     if (epoch !== pageEpoch(dirOf(id))) throw failure('stopped', 'the turn was stopped before it started');
     // The files stay here too until the host takes the message (saved with its command,
     // under its request ID): refused later, it waits again with them, not as text alone.
-    return startHosted(id, 'say', { text: text + note, ...(sent.length && { attachments: sent }) }, given?.length ? { text, files: given } : null);
+    return startHosted(id, 'say', { text: text + note, ...(sent.length && { attachments: sent }), ...(shown && { pictures: shown }) }, given?.length ? { text, files: given } : null);
   },
 
   async stop({ id }) {
@@ -4169,8 +4219,8 @@ Object.assign(ops, {
    * `verifier`) for a browser token named `client`, keeps it sealed where the host's
    * token lives, and connects the host with it. */
   async hostConnect({ url, code, verifier, client: name }) {
+    const base = hostBase(url);
     hostGeneration += 1;
-    const base = String(url).replace(/\/+$/, '');
     // A code is good for one trade: none while its token could not be kept.
     if (!(await vault.usableNow())) throw failure('locked', "Spindle's keys are locked: unlock them, then connect your host");
     let token;
@@ -4288,9 +4338,8 @@ async function relist(id) {
 
 const starting = (async () => {
   try {
-    // Compiled once: a renewal instantiates it again.
-    compiled = await WebAssembly.compile(await (await fetch(new URL('./web/spindle_embed_bg.wasm', import.meta.url))).arrayBuffer());
-    memory = (await init({ module_or_path: compiled })).memory;
+    // Compiled once (while the glue loads): a renewal instantiates it again.
+    runtime = await packageRuntime();
     await start();
     // Keys saved by a build that kept them as text are sealed now.
     await vault.sealPlain().catch((error) => console.error('Spindle: keys could not be sealed:', error));

@@ -1,11 +1,12 @@
 // One worker's embedded client over OPFS, driven by the page: each message is an
 // action, answered with its result (or the error's kind and message).
-import init, * as wasm from '../glue/spindle_embed.js';
 import { EmbeddedClient } from '../clients/embedded.mjs';
+import { createRuntime } from '../clients/runtime.mjs';
 import { openOpfsPool } from '../clients/opfs.mjs';
 import { KEY, call, catalog, scriptedFetch, text } from '../scripted.mjs';
 
-await init({ module_or_path: new URL('../glue/spindle_embed_bg.wasm', import.meta.url) });
+// The package, running: its glue, and its wasm beside it.
+const { wasm } = await createRuntime({ glue: new URL('../glue/spindle_embed.js', import.meta.url) });
 let client = null;
 const fetch = scriptedFetch([]);
 const open = () => {

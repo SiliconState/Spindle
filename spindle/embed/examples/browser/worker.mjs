@@ -1,10 +1,11 @@
 // The session runs here, in a Dedicated Worker: Spindle's embedded package over OPFS,
 // its model requests sent through the relay that served this page (which adds the key).
-import init, * as wasm from '../../web/spindle_embed.js';
 import { EmbeddedClient } from '../../clients/embedded.mjs';
+import { createRuntime } from '../../clients/runtime.mjs';
 import { openOpfsPool } from '../../clients/opfs.mjs';
 
-await init({ module_or_path: new URL('../../web/spindle_embed_bg.wasm', import.meta.url) });
+// The package, running: its glue, and its wasm beside it.
+const { wasm } = await createRuntime({ glue: new URL('../../web/spindle_embed.js', import.meta.url) });
 // The relay's catalog (the same providers it forwards to) and its marker: the page holds
 // no key, only the marker the relay replaces with it.
 const [{ marker }, catalog] = await Promise.all(['/relay/config', '/relay/catalog'].map(async (path) => {

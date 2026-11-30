@@ -5,7 +5,7 @@
 // keys and typing reach the page as the user's would, and a tab's network can be
 // watched).
 import { ACTING_NAMES, BROWSER, PAGE_ACCESS, PICTURE_ACCESS, pageSwitches, pagesRecord, uncertain } from './page-tools.mjs';
-import { REQUESTS, answersFor, linuxStateName, read, startEngine, write } from './shared.mjs';
+import { REQUESTS, answersFor, linuxStateName, read, shownPicture, startEngine, write } from './shared.mjs';
 
 // (A browser without the side panel API still runs the rest.)
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
@@ -206,6 +206,16 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.type === 'typing' && sender.url?.startsWith(chrome.runtime.getURL(''))) {
     const until = Math.min(Number(message.until) || 0, Date.now() + TYPING_MAX_MS);
     chrome.storage.session.set({ [TYPING]: until }).catch(() => {});
+    return false;
+  }
+  // A file's tab says a link of its page opens a tab (page.mjs `previewFrame`): as a
+  // page's own word that it opens a window, so one a thread's click there opened is the
+  // turn's (`claimOpened`). Heeded only while an action could have opened it.
+  if (message?.type === 'link_opened' && sender.tab && sender.url?.startsWith(chrome.runtime.getURL('view.html'))) {
+    if (opening || actions.length) {
+      opens.push({ source: sender.tab.id, url: String(message.url ?? ''), at: Date.now() });
+      claimOpened();
+    }
     return false;
   }
   // Only the engine's document asks for tools (no page's content, no other extension).
@@ -649,10 +659,16 @@ async function screenshot({ tab: id, full_page: full, width }, control) {
   const path = `screenshots/${stamp}-tab${tab.id}.jpg`;
   const what = view ? `${view.path} from the workspace` : `${tab.title || '(untitled)'} <${tab.url}>`;
   const shape = `${full === true ? ', the whole page' : ''}${wide ? `, ${wide} pixels wide` : ''}${cut ? ` (cut at ${TALLEST} pixels tall)` : ''}`;
+  // What a model that takes images sees of it, with the result: said when the page is
+  // much smaller there than on a screen (a long page whole, mostly), so it asks for a part.
+  const shown = await shownPicture(Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))).catch(() => null);
+  const size = shown && shown.width / (wide || tab.width || shown.width);
+  const small = shown && size < 0.5 ? ` A model sees it at ${Math.round(size * 100)}% of its size: for detail, picture a part of the page.` : '';
   return {
-    content: `Saved ${path}: tab ${tab.id}, ${what}${shape}. The user sees it in the panel. To have a model look at it, with bash in this browser's Linux: spindle model --image ${path} "QUESTION"`,
+    content: `Saved ${path}: tab ${tab.id}, ${what}${shape}. The user sees it in the panel.${small}`,
     files: { write_base64: { [path]: base64 } },
     details: { tab: tab.id, screenshot: path },
+    ...(shown && { picture: shown.picture }),
   };
 }
 
@@ -791,7 +807,8 @@ async function navigate({ url, action = 'go', tab: id, new_tab: fresh, keep_open
   return { content: `${await whereNow(tab.id)}${quiet ? `\n(Opened as tab ${tab.id}${QUIET_SAID}: tools without a tab act on it.)` : ''}`, details: { tab: tab.id } };
 }
 
-/** A press and release of `button` at `at` (count: a double click is two). */
+/** A press and release of `button` at `at` (count: a double click is two; 0: the
+ * pointer only moves there). */
 async function mouse(tabId, at, button = 'left', count = 1, control) {
   const buttons = { left: 1, right: 2, middle: 4 }[button] ?? 1;
   await cdp(tabId, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: at.x, y: at.y }, control);
@@ -941,7 +958,7 @@ const coveredError = (at, ref) => ({
   error: `${at.what} [${ref}] is covered by ${at.covered}, so nothing was done (a click would land on that); close or move what covers it, or act on that instead`,
 });
 
-async function click({ ref, tab: id, double, button = 'left' }, control) {
+async function click({ ref, tab: id, double, button = 'left', hover }, control) {
   const tab = await pageTab(id, control);
   return onTab(tab.id, async () => {
     refuseWhileDialog(tab.id);
@@ -950,9 +967,12 @@ async function click({ ref, tab: id, double, button = 'left' }, control) {
     // Its dialog is the user's computer's, which Spindle cannot fill (and which holds the
     // window until someone does).
     if (at.file) return { error: `${at.what} [${ref}] opens a file dialog, which Spindle cannot fill: put workspace files in it with select (ref ${ref}, files)` };
-    const caught = await catching(tab.id, () => mouse(tab.id, at, button, double ? 2 : 1, control), control);
-    await settle(tab.id, 10_000, control, 0);
-    return { content: `Clicked ${at.what} [${ref}]${caught}. ${await whereNow(tab.id)}`, details: { tab: tab.id } };
+    const pointing = hover === true;
+    const caught = await catching(tab.id, () => mouse(tab.id, at, button, pointing ? 0 : double ? 2 : 1, control), control);
+    // A click may start a load; pointing does not (a menu it opens has had catching's
+    // moment to show).
+    if (!pointing) await settle(tab.id, 10_000, control, 0);
+    return { content: `${pointing ? 'Pointed at' : 'Clicked'} ${at.what} [${ref}]${caught}. ${await whereNow(tab.id)}`, details: { tab: tab.id } };
   });
 }
 
@@ -962,6 +982,8 @@ async function type(input, control) {
 }
 
 async function typeInto(tab, { ref, text, clear, submit }, control) {
+  // Enter only for a real true, as Before acting reads it (page-tools.mjs sends).
+  const enter = submit === true;
   refuseWhileDialog(tab.id);
   const at = await aim(tab.id, ref, control);
   if (!at.field) return { error: `${at.what} [${ref}] is not a field one types into${at.file ? ': put workspace files in it with select (files)' : ''}` };
@@ -971,11 +993,11 @@ async function typeInto(tab, { ref, text, clear, submit }, control) {
   await page(tab.id, 'caret', { ref, all: Boolean(clear) }, control);
   if (text) await cdp(tab.id, 'Input.insertText', { text: String(text) }, control);
   else if (clear) await key(tab.id, 'Backspace', control);
-  if (submit) await key(tab.id, 'Enter', control);
-  await settle(tab.id, submit ? 10_000 : 0, control);
+  if (enter) await key(tab.id, 'Enter', control);
+  await settle(tab.id, enter ? 10_000 : 0, control);
   const value = await page(tab.id, 'value', { ref }, control).catch(() => null);
   const holds = value == null ? '' : ` It holds ${JSON.stringify(value)}.`;
-  return { content: `Typed into ${at.what} [${ref}]${submit ? ' and pressed Enter' : ''}.${holds} ${await whereNow(tab.id)}`, details: { tab: tab.id } };
+  return { content: `Typed into ${at.what} [${ref}]${enter ? ' and pressed Enter' : ''}.${holds} ${await whereNow(tab.id)}`, details: { tab: tab.id } };
 }
 
 async function select({ ref, values, upload, tab: id }, control) {
@@ -1079,15 +1101,17 @@ async function waitFor({ text, selector, gone, seconds, tab: id }, control) {
 }
 
 async function dialog({ accept, text, tab: id }, control) {
+  // Accepted only for a real true, as Before acting reads it (page-tools.mjs sends).
+  const accepting = accept === true;
   const tab = id != null ? await chrome.tabs.get(id).catch(() => null) : await lookedAt(control);
   if (!tab) return { error: id != null ? `there is no tab ${id}` : 'no tab is open' };
   const open = dialogs.get(tab.id);
   if (!open) return { error: `no dialog is open on tab ${tab.id}` };
   await asAllowed(tab.id, control);
-  await cdp(tab.id, 'Page.handleJavaScriptDialog', { accept: Boolean(accept), ...(text != null && { promptText: String(text) }) }, control);
+  await cdp(tab.id, 'Page.handleJavaScriptDialog', { accept: accepting, ...(text != null && { promptText: String(text) }) }, control);
   dialogs.delete(tab.id);
   await settle(tab.id, 5_000, control);
-  return { content: `${accept ? 'Accepted' : 'Dismissed'} the ${open.type} ${JSON.stringify(open.message)}. ${await whereNow(tab.id)}`, details: { tab: tab.id } };
+  return { content: `${accepting ? 'Accepted' : 'Dismissed'} the ${open.type} ${JSON.stringify(open.message)}. ${await whereNow(tab.id)}`, details: { tab: tab.id } };
 }
 
 async function closeTab({ tab: id }, control) {
@@ -1791,6 +1815,26 @@ function inPage(op, args) {
     ASIDE: 'complementary', FORM: 'form', DIALOG: 'dialog', UL: 'list', OL: 'list', LI: 'listitem', TABLE: 'table',
     TR: 'row', TH: 'columnheader', TD: 'cell', SUMMARY: 'button', DETAILS: 'group', OPTION: 'option', FIELDSET: 'group',
   };
+  // Where a pointer cursor starts (its parent shows none): a control the page's script
+  // listens for, though nothing in its markup says so (React and Vue listen at the root),
+  // a row or card with buttons of its own in it included. Not a label of a field (the
+  // field is the part, listed itself), nor a box the size of the window (a page drawn
+  // all with a pointer).
+  const pointers = new WeakMap();
+  const pointerStarts = (element) => {
+    if (!pointers.has(element)) {
+      const cursor = (node) => (node instanceof Element ? getComputedStyle(node).cursor : '');
+      const whole = () => {
+        // The window less its scroll bars, in a page with a doctype or without one.
+        const view = document.scrollingElement ?? document.documentElement;
+        const box = element.getBoundingClientRect();
+        return box.width >= view.clientWidth && box.height >= view.clientHeight;
+      };
+      pointers.set(element, cursor(element) === 'pointer' && cursor(element.parentElement ?? element.getRootNode().host) !== 'pointer'
+        && !(element.tagName === 'LABEL' && element.control) && !whole());
+    }
+    return pointers.get(element);
+  };
   const roleOf = (element) => {
     const given = element.getAttribute('role');
     if (given) return given.trim().split(/\s+/)[0];
@@ -1799,7 +1843,7 @@ function inPage(op, args) {
     if (element.tagName.toLowerCase() === 'svg') return element.getAttribute('aria-label') ? 'img' : 'skip';
     if (TAGS[element.tagName]) return TAGS[element.tagName];
     if (element.isContentEditable && !element.parentElement?.isContentEditable) return 'textbox';
-    if (element.hasAttribute('onclick') || (element.hasAttribute('tabindex') && element.tabIndex >= 0)) return 'clickable';
+    if (element.hasAttribute('onclick') || (element.hasAttribute('tabindex') && element.tabIndex >= 0) || pointerStarts(element)) return 'clickable';
     return null;
   };
   const ACTIONABLE = new Set(['link', 'button', 'file', 'textbox', 'searchbox', 'checkbox', 'radio', 'combobox', 'slider', 'option', 'tab', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'switch', 'listbox', 'spinbutton', 'treeitem', 'clickable']);
@@ -1874,7 +1918,7 @@ function inPage(op, args) {
   // Holds nothing to act on and no structure (shadow roots included): one line of text.
   const plain = (element) => {
     if (element.shadowRoot || element.querySelector(STRUCTURE)) return false;
-    for (const inner of element.querySelectorAll('*')) if (inner.shadowRoot) return false;
+    for (const inner of element.querySelectorAll('*')) if (inner.shadowRoot || pointerStarts(inner)) return false;
     return true;
   };
   const editable = (element) =>
@@ -2063,21 +2107,27 @@ function inPage(op, args) {
       }
       return { value: true };
     }
-    if (op === 'target') {
-      const element = elementOf(args.ref);
+    // What a click on a part lands on, as the question about it says.
+    const clickOn = (element) => {
       const kind = (element.getAttribute('type') ?? '').toLowerCase();
       const submits = (element.localName === 'button' && (kind === 'submit' || (!kind && Boolean(element.form))))
         || (element.localName === 'input' && (kind === 'submit' || kind === 'image'));
       // A field's words are its label, never what it holds when that is a password.
       const value = element.type === 'password' ? '' : element.value;
       const label = clean(element.innerText || value || element.getAttribute('aria-label') || element.title || '', 120);
-      return { value: { what: describe(element), submits, label, words: wordsOf(element), dest: destOf(element) } };
-    }
+      return { what: describe(element), submits, label, words: wordsOf(element), dest: destOf(element) };
+    };
+    if (op === 'target') return { value: clickOn(elementOf(args.ref)) };
     if (op === 'focused') {
       let element = document.activeElement;
       while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
       if (!element || element === document.body || element === document.documentElement) return { value: null };
-      return { value: { ref: refOf(element), what: describe(element) } };
+      // Space clicks the part with the focus (`click`: what it lands on), unless it is
+      // typed in (`field`); in a frame or a plugin's view (a PDF), what has the focus is
+      // not told here (neither).
+      const framed = ['IFRAME', 'FRAME', 'OBJECT', 'EMBED'].includes(element.tagName);
+      const space = editable(element) ? { field: true } : framed ? {} : { click: clickOn(element) };
+      return { value: { ref: refOf(element), what: describe(element), ...space } };
     }
     // A file's bytes come in parts (`first`: a new upload, so what an earlier one left goes).
     if (op === 'file_part') {

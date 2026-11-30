@@ -2,7 +2,8 @@
 
 Spindle for Browser is MIT licensed, like the rest of Spindle. A built extension also
 carries software by others, each part under its own license. Paths are relative to the
-built folder.
+built folder; the GNU licenses named below (GPL-2.0, GPL-3.0, LGPL-2.1, LGPL-3.0) are
+in `licenses/`.
 
 | Part | In the build | License | Source |
 | --- | --- | --- | --- |
@@ -11,7 +12,7 @@ built folder.
 | v86, the emulator that runs the browser Linux | `linux/libv86.mjs`, `linux/v86.wasm` | BSD-2-Clause (`linux/LICENSE-v86`) | <https://github.com/copy/v86>, at the commit on the first line of `linux/manifest.txt` |
 | SeaBIOS and its VGA BIOS | `linux/seabios.bin`, `linux/vgabios.bin` | LGPL-3.0 | The `bios/` folder of v86 at that commit; <https://www.seabios.org> |
 | The Linux kernel the browser Linux boots | `linux/bzImage` | GPL-2.0 | The kernel.org release pinned in `chrome/linux/build.sh` (<https://cdn.kernel.org/pub/linux/kernel/>), configured with Alpine's virt configuration at the aports commit pinned there (`main/linux-lts/virt.x86.config`) and Spindle's changes in `chrome/linux/kernel.config`; `linux/manifest.txt` names both |
-| Alpine Linux packages: bash, coreutils, Python, Node.js, git and the rest | `linux/fs.json`, `linux/flat/` (each file zstd-compressed) | Each package's own; many tools are GPL-2.0 or GPL-3.0 | `linux/manifest.txt` names the Alpine release and every package version. Each package's build recipe is in Alpine's aports (<https://gitlab.alpinelinux.org/alpine/aports>, the release's stable branch), and the sources it builds from are on Alpine's distfiles mirror (<https://distfiles.alpinelinux.org>) and upstream. |
+| Alpine Linux packages: bash, coreutils, Python, Node.js, git and the rest | `linux/fs.json`, `linux/flat/` (each file zstd-compressed) | Each package's own; many tools are GPL-2.0 or GPL-3.0, some libraries LGPL-2.1 | `linux/manifest.txt` names the Alpine release and every package version. Each package's build recipe is in Alpine's aports (<https://gitlab.alpinelinux.org/alpine/aports>, the release's stable branch), and the sources it builds from are on Alpine's distfiles mirror (<https://distfiles.alpinelinux.org>) and upstream. |
 
 A build made with `SPINDLE_WASM_LINUX` (every release) also carries the wasm Linux: its
 kernel and index in `wasm-linux/`, its files in `linux/flat/` with the browser Linux's:

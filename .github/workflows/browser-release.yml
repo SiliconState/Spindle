@@ -7,8 +7,9 @@ name: browser release
 # wasm optimized by a pinned Binaryen), checks the unpacked zip in Chrome
 # against a scripted provider, attests where it was built, and attaches it to the
 # tag's release, beside the Chrome Web Store's build of the same commit (ChatGPT signs in
-# there only with OpenAI's Sign in with ChatGPT). Running it by hand on an existing tag
-# builds and replaces the zips.
+# there only with OpenAI's Sign in with ChatGPT) and the embedded package as a tarball npm
+# installs (spindle-embed-VERSION.tgz: the kit, packed, installed and run before it is
+# attached). Running it by hand on an existing tag builds and replaces them.
 on:
   push:
     tags: ["browser-v*"]
@@ -54,6 +55,7 @@ jobs:
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "ASSET=spindle-browser-$version.zip" >> "$GITHUB_ENV"
           echo "STORE_ASSET=spindle-browser-store-$version.zip" >> "$GITHUB_ENV"
+          echo "PACKAGE=spindle-embed-$version.tgz" >> "$GITHUB_ENV"
           echo "MINIMUM=$(node -p "require('./spindle/chrome/manifest.json').minimum_chrome_version")" >> "$GITHUB_ENV"
       - name: Tools
         run: |
@@ -130,11 +132,30 @@ jobs:
             if (build.version !== process.env.VERSION || build.edition !== "store") throw new Error(`build.json says ${build.version} ${build.edition}`);
             if (!/^[0-9a-f]{64}$/.test(build.wasm_linux ?? "") || !build.wasm_opt) throw new Error(`build.json: wasm_linux ${build.wasm_linux}, wasm_opt ${build.wasm_opt}`);
           ' "$RUNNER_TEMP/spindle-browser-store/build.json"
+      - name: The embedded package, packed, installed and run
+        working-directory: spindle
+        run: |
+          # The kit as a tarball (embed/kit.sh, `npm pack`), installed into an empty
+          # project and run there with no Rust toolchain on PATH; the session it moves
+          # out is continued in the extension unpacked above. The tarball that passed is
+          # the one attached. It names no directory of this machine either.
+          SPINDLE_BROWSER="$(command -v google-chrome)" SPINDLE_DIST="$RUNNER_TEMP/spindle-browser" \
+            SPINDLE_PACKED="$RUNNER_TEMP" embed/tests/pack.sh "$RUNNER_TEMP/wasm-bindgen/bin/wasm-bindgen"
+          mkdir "$RUNNER_TEMP/packed"
+          tar xzf "$RUNNER_TEMP/$PACKAGE" -C "$RUNNER_TEMP/packed"
+          node chrome/tests/find_paths.mjs "$RUNNER_TEMP/packed" "$HOME" "$GITHUB_WORKSPACE"
+          node -e '
+            const made = require(process.argv[1]);
+            if (made.name !== "spindle-embed" || made.version !== process.env.VERSION || made.private !== true) throw new Error(`package.json says ${made.name} ${made.version} private ${made.private}`);
+          ' "$RUNNER_TEMP/packed/package/package.json"
+          test -f "$RUNNER_TEMP/packed/package/LICENSE"
+          (cd "$RUNNER_TEMP" && sha256sum "$PACKAGE" > "$PACKAGE.sha256")
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             ${{ runner.temp }}/${{ env.ASSET }}
             ${{ runner.temp }}/${{ env.STORE_ASSET }}
+            ${{ runner.temp }}/${{ env.PACKAGE }}
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -142,9 +163,16 @@ jobs:
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           Spindle for Browser $VERSION, for Chrome, Edge and Brave, built from this tag by the browser release workflow.
 
-          **New in 0.1.12:** threads with network on use the wasm Linux too. Through 0.1.11 every command of a thread with network ran in the emulated v86 Linux, so such a thread never ran Python at the machine's own speed. Now a command goes to the wasm Linux whenever it can run it, unless it may use the network (in the command, or in the workspace's scripts and modules it runs) or names a package or cache directory the v86 Linux keeps (\`.venv\`, \`node_modules\`, \`.cache\`); one whose connection fails there, or that needs a compiled module pip put in the workspace, runs again on v86. The Linux guide now tells the model which commands run at full speed and which in the emulated Linux; each thread's next request carries the new guide (one request without the prompt cache).
+          **New in 0.1.13**
 
-          **Compatibility:** as since 0.1.8, stores stay schema 20 until a step needs more than eight intents, when they widen to schema 21 (up to 256), which 0.1.7 and older refuse. The browser Linux boots once more, in the background, after an update only if its image changed. Keep a verified backup before updating if rollback matters.
+          - **A model sees pictures.** A screenshot a thread takes, and a picture you attach to a message (the camera's capture, an image file; the first four), now go to a model that takes images, scaled to at most 1568 pixels on the longer side. Through 0.1.12 they were workspace files the model was only told of. A thread's newest three screenshots stay in view, and a message's pictures until a later message brings its own. Like page text, they go to your provider. On your Spindle host this needs a host built from this release.
+          - **Links open.** A link you click in a page a thread made opens: a web address in a new tab, another file of the workspace in a file tab (a middle or Ctrl click opens it behind). Before, Chrome's "This content is blocked" took the preview's place. Links to the web in Word, Excel and PowerPoint previews open the same way. The preview frame still goes nowhere itself, and a page's script cannot open a tab by claiming a click.
+          - **Pages.** \`click\` can only point (\`hover\`), for menus and controls a page shows under the pointer; \`page_elements\` finds controls that only a page's script makes clickable. Under Before acting's Auto, Space pressed on a control that sends asks as its click would, and Enter after typing or accepting a dialog happens only for a real \`true\`.
+          - **Dark** joins Paper, Light, Dim and System. A command's step says on hover which Linux runs it.
+          - **Safer defaults.** A new connection to your Spindle host is made only over \`https://\` or to this computer's own addresses. A command's network refuses a name that has no public address (a local network's or a VPN's own). A provider's Cloudflare errors (520 to 525 and 527) are tried again, as other passing failures are.
+          - **For developers.** The embedded package is attached as \`$PACKAGE\`: \`npm install https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$PACKAGE\` puts Spindle inside a Node, Electron or browser-worker app with no Rust toolchain ([guide](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/embedded.md#install-the-package)). It is on no registry, and its API may change between versions. Node and the extension now start it through one runtime (\`nodeRuntime()\`, \`createRuntime()\`); \`nodeClient\` takes \`runtime\` where it took \`glue\`.
+
+          **Compatibility:** as since 0.1.8, stores stay schema 20 until a step needs more than eight intents, when they widen to schema 21 (up to 256), which 0.1.7 and older refuse. Screenshots and attached pictures change no store format: 0.1.12 reads a thread that has them, as text. The browser Linux boots once more, in the background, after an update only if its image changed. Keep a verified backup before updating if rollback matters.
 
           **Verify** it before you unzip it: \`sha256sum -c $ASSET.sha256\` (on macOS, \`shasum -a 256 -c $ASSET.sha256\`; on Windows, compare \`Get-FileHash $ASSET\` with the \`.sha256\` file), or \`gh attestation verify $ASSET -R $GITHUB_REPOSITORY\`.
 
@@ -160,12 +188,12 @@ jobs:
 
           \`$STORE_ASSET\` is the Chrome Web Store's build of this tag: the same extension, with ChatGPT signing in only through OpenAI's Sign in with ChatGPT (the other zip and builds from source also offer ChatGPT through the Codex CLI's sign-in).
 
-          The zip's THIRD-PARTY.md lists the other software it carries, with licenses and sources.
+          The zip's THIRD-PARTY.md lists the other software it carries, with licenses and sources; the GNU licenses it names are in the zip's \`licenses/\` folder.
           EOF
           cd "$RUNNER_TEMP"
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" "$STORE_ASSET" "$STORE_ASSET.sha256" -R "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" "$STORE_ASSET" "$STORE_ASSET.sha256" "$PACKAGE" "$PACKAGE.sha256" -R "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "$ASSET" "$ASSET.sha256" "$STORE_ASSET" "$STORE_ASSET.sha256" -R "$GITHUB_REPOSITORY" --verify-tag \
+            gh release create "$TAG" "$ASSET" "$ASSET.sha256" "$STORE_ASSET" "$STORE_ASSET.sha256" "$PACKAGE" "$PACKAGE.sha256" -R "$GITHUB_REPOSITORY" --verify-tag \
               --title "Spindle for Browser $VERSION" --notes-file notes.md
           fi

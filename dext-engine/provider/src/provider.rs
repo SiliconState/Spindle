@@ -511,15 +511,18 @@ fn read_runtime_state_file(path: &Path, secret: bool) -> Result<Option<String>> 
                 path.display()
             );
         }
+        // One that others could write is not trusted (a secret's contents can name a
+        // command to run); one that others could only read is made owner-only.
         let mode = opened.mode() & 0o777;
-        if secret && mode & 0o077 != 0 {
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                .with_context(|| format!("repairing owner-only mode on {}", path.display()))?;
-        } else if !secret && mode & 0o022 != 0 {
+        if mode & 0o022 != 0 {
             anyhow::bail!(
                 "provider state has unsafe writable mode {mode:04o}; remove group/world write bits: {}",
                 path.display()
             );
+        }
+        if secret && mode & 0o077 != 0 {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("repairing owner-only mode on {}", path.display()))?;
         }
     }
 
@@ -1792,6 +1795,11 @@ fn run_browser_launcher(mut command: Command, label: &str) -> Result<crate::host
 }
 
 pub fn open_url_in_browser(url: &str) -> Result<String> {
+    // The system's opener runs whatever handler a scheme names (`file:`, `ms-msdt:`...):
+    // a sign-in page is a web page.
+    if !url::Url::parse(url).is_ok_and(|parsed| matches!(parsed.scheme(), "http" | "https")) {
+        anyhow::bail!("only http(s) addresses open in the browser, not {url}");
+    }
     if std::env::var("DEXT_SKIP_BROWSER_OPEN")
         .ok()
         .is_some_and(|raw| {
@@ -4000,6 +4008,45 @@ pub fn handle_auth_cli(argv: &[String]) -> Result<Option<i32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_web_addresses_open_in_the_browser() {
+        for url in [
+            "file:///etc/passwd",
+            "ms-msdt:/id PCWDiagnostic",
+            "\\\\host\\share",
+            "javascript:alert(1)",
+            "",
+        ] {
+            let error = open_url_in_browser(url).unwrap_err().to_string();
+            assert!(error.contains("only http(s) addresses"), "{url}: {error}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_secret_others_may_write_is_refused_and_one_they_may_read_is_closed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = temp_home("secret-modes");
+        std::fs::create_dir_all(&home).unwrap();
+        let path = home.join("auth.json");
+        std::fs::write(&path, "{}").unwrap();
+        for mode in [0o622, 0o602, 0o666] {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let error = read_runtime_state_file(&path, true)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("unsafe writable mode"), "{mode:o}: {error}");
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            read_runtime_state_file(&path, true).unwrap().as_deref(),
+            Some("{}")
+        );
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     fn temp_home(label: &str) -> PathBuf {
         let path = std::env::temp_dir().join(format!(

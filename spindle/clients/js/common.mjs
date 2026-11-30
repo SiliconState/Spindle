@@ -48,17 +48,17 @@ export class Tools {
   }
 }
 
-const ANSWER_KEYS = ['content', 'error', 'failed', 'unknown', 'files', 'state', 'details'];
+const ANSWER_KEYS = ['content', 'error', 'failed', 'unknown', 'files', 'state', 'details', 'picture'];
 
 /** A tool's return value as an answer (the same shaping as the Python client). */
 export function answerOf(value) {
   if (typeof value === 'string') return { content: value };
   if (value === undefined || value === null) return { content: '' };
   if (typeof value === 'object' && !Array.isArray(value) && ANSWER_KEYS.some((key) => key in value)) {
-    const { content, error, failed, unknown, files, state, details } = value;
+    const { content, error, failed, unknown, files, state, details, picture } = value;
     // An answer needs text: one that only writes files or state says nothing more.
     const text = content === undefined && error === undefined && !unknown ? '' : content;
-    return { content: text, error, failed, unknown, files, state, details };
+    return { content: text, error, failed, unknown, files, state, details, picture };
   }
   return { content: JSON.stringify(value) };
 }

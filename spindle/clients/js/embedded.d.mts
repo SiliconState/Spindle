@@ -67,6 +67,9 @@ export type ToolAnswer =
       content?: string; error?: string; failed?: boolean; unknown?: boolean;
       files?: { write?: Record<string, string>; write_base64?: Record<string, string>; executable?: string[]; delete?: string[] };
       state?: Record<string, unknown>; details?: unknown;
+      /** A JPEG (base64; at most 1568 pixels on its longer side, 1 MiB) a model that
+       * takes images sees with the result. */
+      picture?: string;
     }
   | unknown;
 
@@ -138,7 +141,7 @@ export interface Runner {
 export declare function remoteRunner(options: { url: string; token: string; fetch?: typeof fetch }): Runner;
 
 export interface EmbeddedOptions {
-  /** The package's wasm-bindgen module (Node glue, or the web module after `init()`). */
+  /** The package's wasm-bindgen module, running: a runtime's `wasm` (runtime.mjs). */
   wasm: unknown;
   storage?: 'memory' | 'node' | 'opfs';
   storageOptions?: { journal?: 'wal' | 'delete'; note?: string };
@@ -252,7 +255,11 @@ export declare class EmbeddedClient {
   /** Gives back the free pages of the session's stores (its tasks' too); sizes in bytes.
    * An open session closes first; one with a turn or a background task running is refused. */
   compactSession(dir: string): Promise<{ session: string; before: number; after: number; stores: number }>;
-  prompt(dir: string, text: string, options?: { files?: FileParam[]; state?: Record<string, unknown>; expectedHead?: number }): Promise<TurnResult>;
+  /** `pictures`: what the sender attached, as a model that takes images is shown it
+   * with the message (base64 JPEGs; at most four, each within 1568 pixels on its
+   * longer side and 1 MiB; an empty list: none). Left out, the `files` that are such
+   * JPEGs as they are are shown. */
+  prompt(dir: string, text: string, options?: { files?: FileParam[]; state?: Record<string, unknown>; pictures?: string[]; expectedHead?: number }): Promise<TurnResult>;
   resume(dir: string, options?: { expectedHead?: number; until?: 'unknown' }): Promise<TurnResult>;
   retry(dir: string, options?: { expectedHead?: number }): Promise<TurnResult>;
   rewind(dir: string, revision: number, options?: { expectedHead?: number }): Promise<TurnResult>;

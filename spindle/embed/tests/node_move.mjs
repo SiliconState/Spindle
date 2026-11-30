@@ -9,11 +9,12 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StdioClient } from '../../clients/js/spindle.mjs';
-import { nodeClient } from '../../clients/js/embedded-node.mjs';
+import { nodeClient, nodeRuntime } from '../../clients/js/embedded-node.mjs';
 import { call, sse, text } from './scripted.mjs';
 
 const glue = process.argv[2];
 if (!glue) throw new Error('usage: node node_move.mjs SPINDLE_EMBED_GLUE.js');
+const runtime = await nodeRuntime(glue);
 const binary = process.env.SPINDLE_BIN;
 if (!binary) {
   console.log('node-move skipped: set SPINDLE_BIN to a native spindle binary');
@@ -50,7 +51,7 @@ const env = { ...process.env, HOME: home, DEXT_HOME: join(home, '.dext') };
 fs.mkdirSync(env.DEXT_HOME, { recursive: true });
 fs.writeFileSync(join(env.DEXT_HOME, 'providers.json'), JSON.stringify(catalog));
 
-const pkg = () => nodeClient({ glue, catalog, credentials: async () => ({}), fetch: globalThis.fetch });
+const pkg = () => nodeClient({ runtime, catalog, credentials: async () => ({}), fetch: globalThis.fetch });
 const native = () => new StdioClient({ binary, env, stderr: 'ignore' });
 const locked = /another spindle process or connection/;
 const taskDirs = (dir) => fs.readdirSync(join(dir, 'tasks')).map((key) => join(dir, 'tasks', key));

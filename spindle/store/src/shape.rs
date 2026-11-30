@@ -4,11 +4,11 @@
 //! so the same settings and transcript always give the same bytes.
 // Only a host (`agent` or `embedded`) uses these; `shape` alone only builds them.
 #![cfg_attr(not(any(feature = "agent", feature = "embedded")), allow(dead_code))]
-use crate::broker::{MAX_SHOWN, strict_tool_refusal};
+use crate::broker::{MAX_SHOWN, PICTURE_STATUS, strict_tool_refusal};
 use crate::completion::Attempt;
 use crate::driver::app_tools::{self, AppTool, BuiltinTools};
 use crate::driver::task_tool as tasks;
-use crate::driver::{Effort, Settings, is_prompt};
+use crate::driver::{Effort, Settings, is_prompt, pictures_of};
 use dext_core::model::{Encoding, Identity, PreparedRequest};
 use dext_provider_catalog::catalog::{self as provider, ProviderProfile, RequestContract};
 use dext_provider_catalog::wire;
@@ -17,6 +17,7 @@ use dext_transcript::turn::TurnContinuation;
 use dext_transcript::{Block, Message};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::time::Duration;
 
 pub type Result<T> = std::result::Result<T, String>;
@@ -823,7 +824,7 @@ pub(crate) struct Offer<'a> {
 impl Offer<'_> {
     /// Spindle's own tools only, every one.
     #[cfg_attr(not(feature = "agent"), allow(dead_code))]
-    const BUILTIN: Offer<'static> = Offer {
+    pub(crate) const BUILTIN: Offer<'static> = Offer {
         builtin: BuiltinTools::All,
         app: &[],
         instructions: None,
@@ -1288,9 +1289,109 @@ pub(crate) fn captures_reasoning(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body).is_ok_and(|body| body["thinking"]["type"] == "enabled")
 }
 
-/// Spindle tools never attach images, so any image reference is described, not sent.
+/// An image block that is none of a request's own (`pictured`): described, not sent.
 pub(crate) fn no_images(_: usize, _: &Block) -> wire::ImagePart {
     wire::ImagePart::Text("[image not available in spindle]".into())
+}
+
+/// How many results' pictures a request shows (`PICTURE_STATUS`): the newest. A picture
+/// costs a model about what two thousand words do, in every request that carries it, so
+/// one looked at and acted on gives way to newer ones; its result's text stays.
+pub(crate) const PICTURES_SHOWN: usize = 3;
+
+/// `messages` with the pictures a request shows, each put in after what it came with as
+/// the image block the wire forms send, and those pictures (digest, base64) for `shown`
+/// to give them: the pictures of the newest `PICTURES_SHOWN` results that have one, and
+/// those that came with the newest prompt that has any. `picture` reads one by its digest
+/// (None: kept no longer, so what it came with is its text alone). The messages are
+/// borrowed when there is no picture to show. The blocks put in live in this request
+/// alone, never in a transcript: they name their picture by its digest, and say no size.
+fn pictured<'a>(
+    messages: &'a [Message],
+    picture: &mut dyn FnMut(&str) -> Option<String>,
+) -> (Cow<'a, [Message]>, Vec<(String, String)>) {
+    // Newest first: (message, block, digest) of each result with a picture.
+    let results = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .flat_map(|(at, message)| {
+            message.content.iter().enumerate().rev().filter_map(
+                move |(block_at, block)| match block {
+                    Block::ToolResult { metadata, .. }
+                        if metadata.status.as_deref() == Some(PICTURE_STATUS) =>
+                    {
+                        Some((at, block_at, metadata.artifact.as_ref()?.as_str()))
+                    }
+                    _ => None,
+                },
+            )
+        })
+        .take(PICTURES_SHOWN);
+    // The newest prompt that pictures came with: its last picture first, as the results'.
+    let attached = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, message)| is_prompt(message))
+        .find_map(|(at, message)| {
+            message
+                .content
+                .iter()
+                .enumerate()
+                .find_map(|(block_at, block)| match block {
+                    Block::Text { text } => Some((at, block_at, pictures_of(text)?.1)),
+                    _ => None,
+                })
+        })
+        .into_iter()
+        .flat_map(|(at, block_at, digests)| {
+            digests
+                .into_iter()
+                .rev()
+                .map(move |digest| (at, block_at, digest))
+        });
+    let places: Vec<(usize, usize, &str)> = results.chain(attached).collect();
+    let mut shown = Cow::Borrowed(messages);
+    let mut pictures = vec![];
+    // (Each goes in just after what it came with, a later one first: the places of those
+    // before it, in its message, stay their own.)
+    for (at, block_at, digest) in places {
+        let Some(data) = picture(digest) else {
+            continue;
+        };
+        shown.to_mut()[at].content.insert(
+            block_at + 1,
+            Block::ImageReference {
+                path: "picture".into(),
+                media_type: "image/jpeg".into(),
+                width: 0,
+                height: 0,
+                source_sha256: digest.into(),
+                disclosure_target: None,
+            },
+        );
+        pictures.push((digest.into(), data));
+    }
+    (shown, pictures)
+}
+
+/// What the wire forms send for an image block: one of `pictures` (`pictured`'s, each
+/// sent once), else `no_images`.
+fn shown(pictures: &mut [(String, String)], block: &Block) -> wire::ImagePart {
+    let found = match block {
+        Block::ImageReference { source_sha256, .. } => pictures
+            .iter_mut()
+            .find(|(digest, data)| digest == source_sha256 && !data.is_empty()),
+        _ => None,
+    };
+    match found {
+        Some((_, data)) => wire::ImagePart::Inline {
+            media_type: "image/jpeg".into(),
+            data: std::mem::take(data),
+        },
+        None => no_images(0, block),
+    }
 }
 
 /// Shape a test request with Spindle's built-in tools.
@@ -1311,11 +1412,14 @@ pub(crate) fn request_body(
         None,
         effort,
         transcript,
+        &mut |_| None,
         Offer::BUILTIN,
     )
 }
 
-/// `request_body` with `guidance` (a self-edit thread's) appended to the system prompt.
+/// `request_body` with `guidance` (a self-edit thread's) appended to the system prompt,
+/// and, for a model that takes images, the newest results' pictures (`pictured`), which
+/// `picture` reads.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn request_body_for(
     route: &Route,
@@ -1325,9 +1429,17 @@ pub(crate) fn request_body_for(
     guidance: Option<&str>,
     effort: Effort,
     transcript: &TranscriptCheckpoint,
+    picture: &mut dyn FnMut(&str) -> Option<String>,
     offer: Offer<'_>,
 ) -> Result<Value> {
     let model = &route.model;
+    let (messages, mut pictures) =
+        match provider::resolve_model_spec(&route.profile, &route.model).image_input {
+            true => pictured(&transcript.messages, picture),
+            false => (Cow::Borrowed(&transcript.messages[..]), vec![]),
+        };
+    let messages = &messages[..];
+    let mut image = |_: usize, block: &Block| shown(&mut pictures, block);
     let tools = offer.tools(network, toolchain);
     let system = offer.system(network, toolchain, guidance);
     let reasoning = reasoning(route, effort)?;
@@ -1339,11 +1451,11 @@ pub(crate) fn request_body_for(
                 let allow_empty_signature =
                     official_kimi(route) && provider::is_kimi_adaptive_model(&route.model);
                 let sanitized = wire::sanitize_anthropic_messages(
-                    &transcript.messages,
+                    messages,
                     !(provider::is_claude_haiku_5_5_model(&route.model) && effort == Effort::Off),
                     allow_empty_signature,
                 );
-                wire::anthropic_messages(&sanitized, &mut no_images)
+                wire::anthropic_messages(&sanitized, &mut image)
                     .map_err(|error| error.to_string())?
             };
             let mut body = json!({
@@ -1366,13 +1478,15 @@ pub(crate) fn request_body_for(
                 ));
             }
             let messages = serde_json::to_value(wire::chat_messages(
-                &transcript.messages,
+                messages,
                 &system,
                 // DeepSeek needs the reasoning of the current turn's tool calls;
                 // earlier turns' reasoning is ignored, so it is not resent.
                 thinking_enabled(&reasoning.fields)
+                    // (Read of the transcript's own messages: one a picture was put
+                    // into is a prompt still.)
                     .then(|| transcript.messages.iter().rposition(is_prompt).unwrap_or(0)),
-                &mut no_images,
+                &mut image,
             ))
             .map_err(|error| error.to_string())?;
             let mut body = json!({
@@ -1397,9 +1511,9 @@ pub(crate) fn request_body_for(
         | RequestContract::ChatGptResponses
         | RequestContract::ChatGptPlan => {
             let mut input = wire::responses_input(
-                &transcript.messages,
+                messages,
                 route.contract == RequestContract::OpenAiResponses,
-                &mut no_images,
+                &mut image,
             );
             let mut body = json!({
                 "model": model,
@@ -1563,13 +1677,15 @@ pub(crate) fn waited_long(transcript: &TranscriptCheckpoint) -> bool {
 /// than five minutes); and in the history a sliding breakpoint on the newest block that
 /// can carry one, with another where the previous step's was (markers cache everything
 /// before them, and a step of many calls puts the last marker too far back to be found
-/// from the newest alone; signed thinking and images cannot carry one, and nothing at or
-/// after the first image is marked). The history's markers keep it five minutes, or an
-/// hour after a long step (`waited_long`): a long one's next request is often more than
-/// five minutes away, and the history would then be written again in full. Each step
-/// pays full price only for what changed since the last one. Longer-kept markers come
-/// before shorter ones, as the API requires; four at most. Without `hour_ok` (a server
-/// other than Anthropic's own), every marker keeps the default five minutes.
+/// from the newest alone; signed thinking and images carry none: one due on a result's
+/// picture goes on the result before it, and the picture, which stays where it is from
+/// request to request, is cached with the next step). The history's markers keep it
+/// five minutes, or an hour after a long step (`waited_long`): a long one's next request
+/// is often more than five minutes away, and the history would then be written again in
+/// full. Each step pays full price only for what changed since the last one. Longer-kept
+/// markers come before shorter ones, as the API requires; four at most. Without
+/// `hour_ok` (a server other than Anthropic's own), every marker keeps the default five
+/// minutes.
 pub(crate) fn mark_prompt_cache(body: &mut Value, hour_ok: bool, long_step: bool) {
     let five = json!({"type": "ephemeral"});
     let hour = match hour_ok {
@@ -1592,13 +1708,6 @@ pub(crate) fn mark_prompt_cache(body: &mut Value, hour_ok: bool, long_step: bool
     let Some(messages) = body["messages"].as_array_mut() else {
         return;
     };
-    let first_image = messages.iter().enumerate().find_map(|(index, message)| {
-        message["content"]
-            .as_array()?
-            .iter()
-            .position(|block| block["type"] == "image")
-            .map(|block| (index, block))
-    });
     // The newest block that can carry a marker in `messages[..end]`.
     let markable = |messages: &[Value], end: usize| {
         messages[..end]
@@ -1613,9 +1722,8 @@ pub(crate) fn mark_prompt_cache(body: &mut Value, hour_ok: bool, long_step: bool
                     .rev()
                     .find_map(|(position, block)| {
                         let kind = block["type"].as_str().unwrap_or("");
-                        (!(first_image.is_some_and(|first| (index, position) >= first)
-                            || matches!(kind, "thinking" | "redacted_thinking" | "image")
-                            || !block.is_object()))
+                        (!matches!(kind, "thinking" | "redacted_thinking" | "image")
+                            && block.is_object())
                         .then_some((index, position))
                     })
             })
@@ -1665,6 +1773,7 @@ pub(crate) struct RequestShape {
 pub(crate) fn prepared_request(
     state: &TurnContinuation,
     shape: &RequestShape,
+    picture: &mut dyn FnMut(&str) -> Option<String>,
 ) -> Result<PreparedRequest<Vec<u8>>> {
     let config = &shape.config;
     let route = &shape.route;
@@ -1678,6 +1787,7 @@ pub(crate) fn prepared_request(
         shape.guidance.as_deref(),
         config.effort,
         &transcript,
+        picture,
         Offer {
             source: shape.source_offered,
             ..config.offer(shape.tasks_offered)
@@ -1942,6 +2052,7 @@ pub(crate) fn code_model_request(
         None,
         effort,
         &transcript,
+        &mut |_| None,
         Offer {
             builtin: BuiltinTools::None,
             ..Offer::BUILTIN

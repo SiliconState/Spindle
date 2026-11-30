@@ -377,8 +377,8 @@ alone.
 
 - A string becomes `{content}`.
 - `null` or `undefined` (Python `None`) becomes `{content: ''}`.
-- An object with any of `content`, `error`, `failed`, `unknown`, `files`, `state` or
-  `details` is sent with those keys. When it has neither `content` nor `error` and is
+- An object with any of `content`, `error`, `failed`, `unknown`, `files`, `state`,
+  `details` or (since 0.1.13) `picture` is sent with those keys. When it has neither `content` nor `error` and is
   not `unknown`, `content` is set to `''`.
 - Any other value becomes `{content}` holding its JSON text.
 - A handler that throws (raises) answers `{error: message}`.

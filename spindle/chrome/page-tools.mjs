@@ -117,8 +117,9 @@ const ACTING = [
       'window once the user let Spindle picture pages (the camera beside the message box asks); with page ' +
       'actions on, any tab, a page of this workspace in a Spindle tab (that page alone), the whole page ' +
       '(`full_page`) or the page laid out `width` pixels wide (a phone is about 390). The user sees it in the ' +
-      'panel; you do not: with bash in the browser Linux, `spindle model --image FILE "QUESTION"` has a model ' +
-      'look at it.',
+      'panel, and you see it with the result if your model takes images (your newest three pictures stay in ' +
+      'view; a long page whole is small there, so picture the part you need). If no picture comes with the ' +
+      'result: with bash in the browser Linux, `spindle model --image FILE "QUESTION"` has a model look at it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -150,7 +151,7 @@ const ACTING = [
   },
   {
     name: 'click',
-    description: 'Click a part of the page (by ref from page_elements), as the user would.',
+    description: 'Click a part of the page (by ref from page_elements), as the user would; `hover` only points at it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -158,6 +159,7 @@ const ACTING = [
         tab,
         double: { type: 'boolean', description: 'A double click' },
         button: { type: 'string', enum: ['left', 'right', 'middle'] },
+        hover: { type: 'boolean', description: 'Move the pointer onto it without clicking: a menu, or the controls a page shows only under the pointer (read the page again after)' },
       },
       required: ['ref'],
       additionalProperties: false,
@@ -287,18 +289,27 @@ export const PAGE_TOOLS = [
   ...ACTING.map((tool) => ({ rerun: 'no', ...tool })),
 ];
 
-/** A page tool's input with its numbers as numbers: some models quote them ("tab":
- * "2054624637"), which Chrome refuses in words that do not say why, and a model told only
- * that tries the same again. A number field (by the tool's schema) given its number in
- * quotes gets the number (an integer field a whole one, a number field a decimal too);
- * anything else stays as given (Chrome's side says what is wrong). */
-export function numbersIn(tool, input) {
+/** A page tool's input with its numbers as numbers and its yes-or-no fields as true or
+ * false: some models quote them ("tab": "2054624637", "hover": "true"). Chrome refuses a
+ * quoted number in words that do not say why, and a model told only that tries the same
+ * again; a quoted true reads as false (`hover: "true"` would click where the model
+ * asked only to point). A number field (by the tool's schema) given its number in quotes
+ * gets the number (an integer field a whole one, a number field a decimal too), a boolean
+ * field given "true" or "false" that; anything else stays as given (Chrome's side says
+ * what is wrong). */
+export function typedInput(tool, input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
   let fixed = null;
   for (const [key, schema] of Object.entries(tool.inputSchema?.properties ?? {})) {
     const value = input[key];
+    if (typeof value !== 'string') continue;
+    if (schema?.type === 'boolean') {
+      const said = value.trim().toLowerCase();
+      if (said === 'true' || said === 'false') (fixed ??= { ...input })[key] = said === 'true';
+      continue;
+    }
     const whole = schema?.type === 'integer';
-    if (typeof value !== 'string' || !(whole || schema?.type === 'number')) continue;
+    if (!(whole || schema?.type === 'number')) continue;
     if (!(whole ? /^\s*-?\d+\s*$/ : /^\s*-?\d+(\.\d+)?\s*$/).test(value)) continue;
     const number = Number(value);
     if (whole ? Number.isSafeInteger(number) : Number.isFinite(number)) (fixed ??= { ...input })[key] = number;
@@ -342,18 +353,32 @@ export function pagesRecord(kept, next) {
 
 /** Whether `name` with `input` sends or submits something: Enter, typing with submit, a
  * page dialog accepted, files put in a field (many sites upload them at once), or a
- * click on a submit control or one whose words say it sends
- * (`target`: what the click lands on, from the page; null when that could not be told,
- * which counts as sending). */
+ * click on a submit control or one whose words say it sends, Space on one included
+ * (`target`: what the click lands on, or the tab with the part that has the focus, from
+ * the page; null when that could not be told, which counts as sending). */
 export function sends(name, input, target) {
   if (name === 'type') return input?.submit === true;
-  // "Return" is pressed as Enter (background.js ALIASES).
-  if (name === 'press') return /(^|\+)\s*((numpad)?enter|return)$/i.test(String(input?.key ?? '').trim());
+  if (name === 'press') {
+    const key = String(input?.key ?? '');
+    // "Return" is pressed as Enter (background.js ALIASES).
+    if (/(^|\+)\s*((numpad)?enter|return)$/i.test(key.trim())) return true;
+    if (!(key === ' ' || /(^|\+)\s*space$/i.test(key.trim()))) return false;
+    // Space clicks the part with the focus. None (the page scrolls) or a field (a space
+    // is typed) sends nothing; a focus not told (in a frame, or not asked) counts as sending.
+    if (!target || !('focus' in target)) return true;
+    const focus = target.focus;
+    return focus != null && !focus.field && (focus.click == null || clicks(focus.click));
+  }
   if (name === 'dialog') return input?.accept === true;
   if (name === 'select') return Array.isArray(input?.files) && input.files.length > 0;
-  // Its words, and its accessible name (an icon button labelled "Send").
-  if (name === 'click') return !target || target.submits === true || SENDING_WORDS.test(target.label ?? '') || SENDING_WORDS.test(target.what ?? '');
+  if (name === 'click') return input?.hover !== true && (!target || clicks(target));
   return false;
+}
+
+/** Whether a click on `part` sends: a submit control, or one whose words or accessible
+ * name (an icon button labelled "Send") say so. */
+function clicks(part) {
+  return part.submits === true || SENDING_WORDS.test(part.label ?? '') || SENDING_WORDS.test(part.what ?? '');
 }
 
 /** The action as the user is asked about it ("Click “Send” (button) on mail.example"). */
@@ -374,8 +399,8 @@ export function actionText(name, input, target) {
   // The tab an action without a part lands on, named (its title, then its site).
   const inTab = target?.tab != null ? ` in tab ${target.tab}${target.title ? ` (${quote(target.title, 60)}${target.host ? `, ${target.host}` : ''})` : target.host ? ` (${target.host})` : ''}` : '';
   switch (name) {
-    case 'click': return `${input?.double ? 'Double-click' : input?.button === 'right' ? 'Right-click' : 'Click'} ${what}${saying}${where}${going}`;
-    case 'type': return `Type ${quote(input?.text, 300)} into ${what}${where}${input?.submit ? ', then press Enter' : ''}`;
+    case 'click': return `${input?.hover === true ? 'Point at' : input?.double ? 'Double-click' : input?.button === 'right' ? 'Right-click' : 'Click'} ${what}${saying}${where}${going}`;
+    case 'type': return `Type ${quote(input?.text, 300)} into ${what}${where}${input?.submit === true ? ', then press Enter' : ''}`;
     case 'select': {
       if (!Array.isArray(input?.files) || !input.files.length) return `Choose ${(input?.values ?? []).map((value) => quote(value, 40)).join(', ')} in ${what}${where}`;
       // Each file with its size, so what goes out is what the user agrees to; a name's
@@ -386,7 +411,7 @@ export function actionText(name, input, target) {
       return `Upload ${files.join(', ')} to ${what}${saying}${where}`;
     }
     // The part Enter goes to, when one has the focus (another form may submit otherwise).
-    case 'press': return `Press ${String(input?.key ?? '')}${target?.focus ? ` in ${plain(target.focus.what)}` : ''}${inTab || where}`;
+    case 'press': return `Press ${input?.key === ' ' ? 'Space' : String(input?.key ?? '')}${target?.focus ? ` in ${plain(target.focus.what)}` : ''}${inTab || where}`;
     case 'navigate': {
       const action = input?.action ?? 'go';
       if (action === 'back') return `Go back a page${inTab}`;
@@ -398,7 +423,7 @@ export function actionText(name, input, target) {
     // made plain, so a page's words cannot pass for the tab or the end of the question.
     case 'dialog': {
       const says = target?.dialog?.message ? `, which says ${quote(target.dialog.message, 500)}` : '';
-      return `${input?.accept ? 'Accept' : 'Dismiss'} the page's ${target?.dialog?.type ? `${target.dialog.type} ` : ''}dialog${inTab}${says}${input?.text ? `, answering ${quote(input.text)}` : ''}`;
+      return `${input?.accept === true ? 'Accept' : 'Dismiss'} the page's ${target?.dialog?.type ? `${target.dialog.type} ` : ''}dialog${inTab}${says}${input?.text ? `, answering ${quote(input.text)}` : ''}`;
     }
     case 'close_tab': return `Close tab ${input?.tab}${target?.title ? ` (${quote(target.title, 60)}${target.host ? `, ${target.host}` : ''})` : target?.host ? ` (${target.host})` : ''}`;
     default: return name;

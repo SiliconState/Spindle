@@ -73,7 +73,9 @@ RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$(cd .. && pwd)=/src --r
     cargo build --locked --profile browser -p spindle-embed --target wasm32-unknown-unknown ${features[@]+"${features[@]}"}
 rm -rf "$out"
 mkdir -p "$out/clients" "$out/icons"
-"$bindgen" --target web --out-dir "$out/web" target/wasm32-unknown-unknown/browser/spindle_embed.wasm
+# The package's one glue, which lets go of its instance when the engine renews it
+# (embed/glue.sh; engine-worker.mjs `renewEngine`).
+embed/glue.sh "$bindgen" target/wasm32-unknown-unknown/browser/spindle_embed.wasm "$out/web"
 wasm_opt=${SPINDLE_WASM_OPT:-$(command -v wasm-opt || true)}
 if [ -n "$wasm_opt" ]; then
     # Features as the wasm's own target_features section names them.
@@ -83,23 +85,6 @@ else
     echo "no wasm-opt (SPINDLE_WASM_OPT, or on PATH): the engine wasm is left as Rust made it" >&2
     built_wasm_opt=null
 fi
-# The engine gives a grown wasm instance's memory back by loading a fresh copy of the
-# glue (engine-worker.mjs `renewEngine`): a module is never unloaded, so this one lets go of
-# its instance and of the views of its memory. Nothing in it is used after.
-for held in '^let wasmModule, wasmInstance, wasm;$' '^let cachedDataViewMemory0 = null;$' \
-    '^let cachedUint8ArrayMemory0 = null;$'; do
-    grep -q "$held" "$out/web/spindle_embed.js" || {
-        echo "the wasm-bindgen glue keeps its instance some other way: check chrome/glue-drop.js" >&2
-        exit 1
-    }
-done
-# And only those two views: one more would be kept by the old instance's glue.
-views=$(grep -c '^let cached.*Memory0' "$out/web/spindle_embed.js" || true)
-[ "$views" = 2 ] || {
-    echo "the wasm-bindgen glue keeps $views views of its memory, not 2: check chrome/glue-drop.js" >&2
-    exit 1
-}
-cat chrome/glue-drop.js >> "$out/web/spindle_embed.js"
 cp chrome/manifest.json chrome/background.js chrome/engine.html chrome/engine.mjs chrome/engine-worker.mjs \
     chrome/linux-frames.mjs chrome/linux-net.mjs chrome/linux-route.mjs chrome/linux-runner.mjs chrome/linux-worker.mjs chrome/linux-workspace.mjs \
     chrome/wasm-linux-worker.mjs chrome/page-tools.mjs chrome/shared.mjs chrome/signin.mjs chrome/vault.mjs chrome/host-moves.mjs chrome/panel.html \
@@ -132,9 +117,12 @@ if [ -n "$wasm_linux" ]; then
     fi
 fi
 cp chrome/icons/*.png "$out/icons/"
-cp clients/js/common.mjs clients/js/embedded.mjs clients/js/opfs.mjs clients/js/remote.mjs "$out/clients/"
+cp clients/js/common.mjs clients/js/embedded.mjs clients/js/opfs.mjs clients/js/remote.mjs clients/js/runtime.mjs "$out/clients/"
 cp store/ui/text.js store/ui/theme.js "$out/"
 cp chrome/THIRD-PARTY.md "$out/"
+# The GNU licenses of the parts THIRD-PARTY.md names (GPL and LGPL ones travel with them).
+mkdir -p "$out/licenses"
+cp chrome/licenses/*.txt "$out/licenses/"
 # A store build carries nothing of the Codex CLI's sign-in: not its client, nor its
 # sign-in page's options.
 if [ -n "$store" ] && grep -r -a -l -F -e app_EMoamEEZ73f0CkXaXp7hrann -e codex_cli_simplified_flow "$out"; then

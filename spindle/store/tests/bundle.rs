@@ -373,8 +373,18 @@ fn a_damaged_cut_foreign_or_escaping_bundle_is_refused() {
         ("trailing bytes", [good.clone(), vec![0]].concat()),
         ("a newer format", reframed(&wrong_format, |_| {})),
         (
-            "another schema",
+            "an unsupported older schema",
             reframed(&good, |m| m["schema"] = serde_json::json!(18)),
+        ),
+        (
+            "an unsupported future schema",
+            reframed(&good, |m| m["schema"] = serde_json::json!(22)),
+        ),
+        (
+            "a missing schema",
+            reframed(&good, |m| {
+                m.as_object_mut().unwrap().remove("schema");
+            }),
         ),
         (
             "a path outside the session",
@@ -814,6 +824,25 @@ fn a_previous_schema_store_is_checked_in_place_and_left_as_it_came() {
     }])
     .unwrap();
     assert_eq!(read_both(&made.bytes).unwrap().head, facts.head);
+    // The old exporter declared schema 19, not the current writer's schema floor.
+    let legacy = reframed(&made.bytes, |manifest| {
+        manifest["schema"] = serde_json::json!(19);
+        manifest.as_object_mut().unwrap().remove("source_state");
+    });
+    let imported = read_both(&legacy).unwrap();
+    assert_eq!(
+        (imported.head, imported.identity),
+        (facts.head, facts.identity)
+    );
+    let imported_image = &imported
+        .files
+        .iter()
+        .find(|file| file.path == STORE)
+        .unwrap()
+        .bytes;
+    assert_eq!(imported_image, &image);
+    let mut opened = Store::from_image(imported_image, Owned).unwrap();
+    assert_eq!(opened.read_object("operator", &digest).unwrap(), text);
     // Then it opens, migrated in place.
     let mut store = Store::from_connection(
         Connection::open(&path).unwrap(),

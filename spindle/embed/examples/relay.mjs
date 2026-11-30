@@ -9,7 +9,7 @@
 //
 // Nothing about any provider is built in. Where requests may go comes from the provider
 // catalog (`--catalog`, default ~/.dext/providers.json when present, otherwise the
-// package's built-in catalog, read through the package's Node glue): only POSTs to a
+// package's built-in catalog, read through the package itself): only POSTs to a
 // catalog provider's base URL are forwarded. The page fills the provider's
 // authentication headers with a marker this relay draws at random when it starts (it
 // serves it at /relay/config), and the relay puts the key where the marker is. Requests
@@ -21,7 +21,6 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
-import { createRequire } from 'node:module';
 import { homedir } from 'node:os';
 import { extname, join, normalize, relative, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
@@ -50,7 +49,10 @@ const page = pageDir.startsWith(root + sep) && fs.existsSync(join(pageDir, 'inde
 // The catalog: the app's own file, or the package's built-ins (asked of the package).
 const catalogFile = options.catalog ?? join(homedir(), '.dext', 'providers.json');
 const catalogText = fs.existsSync(catalogFile) ? fs.readFileSync(catalogFile, 'utf8') : undefined;
-const wasm = createRequire(import.meta.url)(resolve(options.glue ?? join(kit, 'node', 'spindle_embed.js')));
+// The clients sit beside this folder in a kit, and in clients/js in the repository.
+const clients = [join(kit, 'clients'), join(kit, '../clients/js')].find((dir) => fs.existsSync(join(dir, 'embedded-node.mjs')));
+const { nodeRuntime } = await import(join(clients, 'embedded-node.mjs'));
+const { wasm } = await nodeRuntime(options.glue ?? join(kit, 'web', 'spindle_embed.js'));
 const probe = new wasm.Embedded('memory', '', catalogText);
 const catalog = JSON.parse(probe.catalog());
 probe.free();

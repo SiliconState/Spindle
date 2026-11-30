@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Local engine time and memory, native and release wasm: builds the package's release
-# wasm with Node glue, runs embed/tests/bench.mjs under Node and store/tests/bench.rs
+# wasm with its glue, runs embed/tests/bench.mjs under Node and store/tests/bench.rs
 # natively, and writes both reports to OUT_DIR (wasm.json, native.json). With a second
 # directory holding an earlier run's reports, prints each figure beside it. A model
 # that answers at once stands in for the provider, so the figures are Spindle's own
@@ -22,8 +22,8 @@ mkdir -p "$out"
 cargo build --locked --release -p spindle-embed --target wasm32-unknown-unknown
 glue=$(mktemp -d)
 trap 'rm -rf "$glue"' EXIT
-"$bindgen" --target nodejs --out-dir "$glue" target/wasm32-unknown-unknown/release/spindle_embed.wasm
-node embed/tests/bench.mjs "$glue/spindle_embed.js" $quick --out "$out/wasm.json"
+embed/glue.sh "$bindgen" target/wasm32-unknown-unknown/release/spindle_embed.wasm "$glue"
+node --expose-gc embed/tests/bench.mjs "$glue/spindle_embed.js" $quick --out "$out/wasm.json"
 
 if [ -n "$quick" ]; then
     export SPINDLE_BENCH_QUICK=1

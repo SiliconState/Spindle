@@ -524,7 +524,7 @@ The app answers with one of these forms ([`AppAnswer::from_json`](../spindle/sto
 
 | Answer | What is recorded |
 |---|---|
-| `{content, failed?, files?, state?, details?}` | The content (up to 4 MiB) as the result text, failed or not. `files` can hold `write` (path to text), `write_base64` (path to base64), `executable` (paths among those written) and `delete` (paths, where a directory's path removes everything under it). `state` is a JSON merge patch (an object) for the app state. `details` is up to 1 MiB of JSON kept for the app and its UI, never shown to the model. |
+| `{content, failed?, files?, state?, details?, picture?}` | The content (up to 4 MiB) as the result text, failed or not. `picture` (since 0.1.13) is a base64 JPEG a model that takes images sees with the result (see [API.md](API.md#app-tool-answer)). `files` can hold `write` (path to text), `write_base64` (path to base64), `executable` (paths among those written) and `delete` (paths, where a directory's path removes everything under it). `state` is a JSON merge patch (an object) for the app state. `details` is up to 1 MiB of JSON kept for the app and its UI, never shown to the model. |
 | `{error}` | A failed result with that text |
 | `{unknown: true, content?}` | "The app could not confirm whether this call ran: it was asked again after an interruption. Check its effect before repeating it." |
 | no answer within `timeout_s` | "No answer from the app within N s; the call may still have run." |
@@ -931,10 +931,17 @@ becomes unreadable, its queued continuations are dropped with a note.
 
 ## Images
 
-The built-in Spindle agent does not attach images to its own model requests. Request
-shaping describes any image reference in the transcript as text
+Through 0.1.12 the built-in Spindle agent attached no image to its own model requests.
+Since 0.1.13 a request shows a model whose catalog entry takes images (`image_input`)
+two kinds of picture, read from the store as the request is shaped
+([`pictured`](../spindle/store/src/shape.rs)): the pictures of the newest three app
+tool results that brought one (see [API.md](API.md#app-tool-answer)), and the pictures
+that came with the newest prompt that has any
+([API.md](API.md#pictures-with-a-prompt)). Each is a JPEG of at most 1568 pixels on its
+longer side and 1 MiB. They are put into that request only, never into the transcript.
+Any other image reference in a transcript is still described as text
 (`[image not available in spindle]`, [`no_images`](../spindle/store/src/shape.rs)).
-Images reach models in two ways:
+Images also reach models in two other ways:
 
 - **Nested model calls.** A script passes `images: [image(path), ...]` to `model()`.
   The image formats are PNG, JPEG, GIF and WebP. The model must accept image input,

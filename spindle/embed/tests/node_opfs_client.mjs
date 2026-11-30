@@ -5,14 +5,14 @@
 // copy; a call that never opened its session gives the session's Web Lock back when
 // the session is closed.
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
 import { EmbeddedClient } from '../../clients/js/embedded.mjs';
 import { OpfsFs, adoptSlots } from '../../clients/js/opfs.mjs';
 import { KEY, call, catalog, scriptedFetch, text } from './scripted.mjs';
+import { nodeRuntime } from '../../clients/js/embedded-node.mjs';
 
 const glue = process.argv[2];
 if (!glue) throw new Error('usage: node node_opfs_client.mjs SPINDLE_EMBED_GLUE.js');
-const wasm = createRequire(import.meta.url)(glue);
+const { wasm } = await nodeRuntime(glue);
 
 /** A sync access handle in memory. */
 class Handle {

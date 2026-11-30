@@ -132,12 +132,19 @@ export function storeRefusal(url) {
 /** Whether `hostname` (as URL gives it) names this computer or a local network: by
  * address, or by a name only a local network gives (no dot, or a local suffix). */
 export function local(hostname) {
-  const name = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  let name = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
   if (!name.includes('.') && !name.includes(':')) return true;
   if (/(^|\.)(localhost|local|internal|lan|localdomain|home\.arpa)$/.test(name)) return true;
   const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
   if (v4) return localV4(Number(v4[1]), Number(v4[2]));
   if (name.includes(':')) {
+    // As URL writes it (a lookup's answer may spell `::1` as `0:0:0:0:0:0:0:1`); what is
+    // no address at all counts as local.
+    try {
+      name = new URL(`http://[${name}]/`).hostname.slice(1, -1);
+    } catch {
+      return true;
+    }
     // NAT64 (64:ff9b::/96) reaches the IPv4 address in its last 32 bits, as URL writes
     // it (`64:ff9b::a00:1`); 64:ff9b:1::/48 is only ever a local network's.
     const nat64 = /^64:ff9b::(?:([0-9a-f]{1,4}):)?[0-9a-f]{0,4}$/.exec(name);
@@ -145,7 +152,8 @@ export function local(hostname) {
       const high = parseInt(nat64[1] ?? '0', 16);
       return localV4(high >> 8, high & 0xff);
     }
-    return name.startsWith('::') || /^f[cd]/.test(name) || /^fe[89ab]/.test(name) || name.startsWith('ff') || /^64:ff9b:1:/.test(name);
+    // Unique local (fc00::/7), link and the old site-local (fe80::/10, fec0::/10), multicast.
+    return name.startsWith('::') || /^f[cd]/.test(name) || /^fe[89a-f]/.test(name) || name.startsWith('ff') || /^64:ff9b:1:/.test(name);
   }
   return false;
 }
@@ -192,7 +200,8 @@ export async function dohLookup(name) {
     }
     if (!response.ok) throw new Error(`DNS-over-HTTPS answered HTTP ${response.status}`);
     const body = await response.json();
-    if (typeof body?.Status !== 'number') throw new Error('DNS-over-HTTPS gave no answer');
+    // An answer is "no error" or "no such name"; a server failure (2) is no answer.
+    if (body?.Status !== 0 && body?.Status !== 3) throw new Error(`DNS-over-HTTPS gave no answer${typeof body?.Status === 'number' ? ` (status ${body.Status})` : ''}`);
     return (body.Answer ?? []).filter((record) => record?.type === 1 || record?.type === 28);
   };
   // Each on its own: a local address one of them gives counts even if the other fails.
@@ -209,8 +218,9 @@ export async function dohLookup(name) {
 }
 
 /** Whether public name `hostname` resolves to an address on this computer or its local
- * network (an address literal is `local`'s to judge). A lookup that fails (no answer in
- * time, an error) says no, kept as such for 30 s; one that could not reach
+ * network, or to none at all (a local network's own name, a VPN's: only this computer's
+ * lookup knows it); an address literal is `local`'s to judge. A lookup that fails (no
+ * answer in time, an error) says no, kept as such for 30 s; one that could not reach
  * DNS-over-HTTPS at all pauses lookups for a minute. Either way Chrome's own lookup
  * then decides, as before there was this check: a name whose own servers answer too
  * slowly passes, as one that answers otherwise to Chrome (rebinding) does. Verdicts are
@@ -227,7 +237,9 @@ export async function resolvesLocal(hostname, lookup = dohLookup) {
   let ttl = LOOKUP_MIN_S;
   try {
     const found = await lookup(name);
-    verdict = found.addresses.some((address) => local(address.includes(':') ? `[${address}]` : address));
+    verdict = found.addresses.length
+      ? found.addresses.some((address) => local(address.includes(':') ? `[${address}]` : address))
+      : !found.incomplete;
     // Half an answer that names nothing local is kept as a failed lookup is.
     ttl = found.incomplete && !verdict ? LOOKUP_MIN_S : Math.max(LOOKUP_MIN_S, Math.min(LOOKUP_MAX_S, Number(found.ttl) || 0));
   } catch (error) {
@@ -523,7 +535,7 @@ function serve(conn, scheme, gone, lookup) {
     }
     // A public name may point into the network: where it leads is checked first.
     if (await resolvesLocal(url.hostname, lookup)) {
-      if (!closed) reply(403, `The browser Linux does not reach ${url.host}: that name leads to an address on this computer or its local network, which are closed to it.`, close);
+      if (!closed) reply(403, `The browser Linux does not reach ${url.host}: that name leads to an address on this computer or its local network, or to no public address at all: both are closed to it.`, close);
       return;
     }
     if (closed) return;

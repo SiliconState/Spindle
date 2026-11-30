@@ -2241,6 +2241,7 @@ fn print_files(form: &Value) {
 /// A prompt as the terminal shows it: the workspace list a first prompt carries for the
 /// model (`agent::WORKSPACE_NOTE`) is named, not printed.
 fn prompt_shown(text: &str) -> std::borrow::Cow<'_, str> {
+    let text = agent::unpictured(text);
     match text.find(agent::WORKSPACE_NOTE) {
         Some(at) => format!(
             "{}\n  (+ the workspace's file list, for the model)",

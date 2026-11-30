@@ -1,12 +1,12 @@
-// Loads the wasm-bindgen Node glue for spindle-embed and checks the runtime the
+// Starts spindle-embed in Node (its one glue, embed/glue.sh) and checks the runtime the
 // package stands on: SQLite and getrandom inside wasm32-unknown-unknown, an authority
 // opened behind a JavaScript guard that is released once, after SQLite closes.
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
+import { nodeRuntime } from '../../clients/js/embedded-node.mjs';
 
 const glue = process.argv[2];
 if (!glue) throw new Error('usage: node node_probe.mjs SPINDLE_EMBED_GLUE.js');
-const spindle = createRequire(import.meta.url)(glue);
+const { wasm: spindle } = await nodeRuntime(glue);
 
 const released = [];
 const report = JSON.parse(

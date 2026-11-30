@@ -187,6 +187,11 @@ jobs:
           chrome/build.sh "$RUNNER_TEMP/wasm-bindgen/bin/wasm-bindgen"
           SPINDLE_BIN="$PWD/target/debug/spindle" SPINDLE_BROWSER="$(command -v google-chrome)" \
             node chrome/tests/extension_real.mjs chrome/dist --scripted
+          # The package as an app gets it: the kit packed (`npm pack`), installed from
+          # the tarball in an empty project with no Rust toolchain on PATH, and one
+          # session carried from it to the native host and into the extension above.
+          SPINDLE_BIN="$PWD/target/debug/spindle" SPINDLE_BROWSER="$(command -v google-chrome)" \
+            SPINDLE_DIST="$PWD/chrome/dist" embed/tests/pack.sh "$RUNNER_TEMP/wasm-bindgen/bin/wasm-bindgen"
           # The focused suites: the engine's own regressions (queued messages, page
           # tools, the gateway), routing between the two Linuxes, the panel's steps,
           # warming, the vault's host token, the v86 Linux's worker with a stand-in

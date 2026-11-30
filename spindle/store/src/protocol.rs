@@ -216,6 +216,9 @@ pub enum TurnOp {
         text: String,
         files: Vec<(String, Vec<u8>, bool)>,
         state: Option<Value>,
+        /// What the user attached to the message, as a model is shown it (JPEGs);
+        /// None: those of `files` that are such pictures as they are.
+        pictures: Option<Vec<Vec<u8>>>,
     },
     Continue {
         until_unknown: bool,
@@ -240,7 +243,7 @@ pub fn turn_op(
 ) -> std::result::Result<(&'static str, TurnOp), Fault> {
     Ok(match method {
         "prompt" => {
-            params.allow(&["dir", "text", "files", "state", "expected_head"])?;
+            params.allow(&["dir", "text", "files", "state", "pictures", "expected_head"])?;
             let text = params.required("text")?;
             if text.trim().is_empty() || text.len() > MAX_PROMPT {
                 return Err(bad("`text` must be 1 byte to 4 MiB and not blank"));
@@ -261,7 +264,26 @@ pub fn turn_op(
                     ));
                 }
             };
-            ("prompt", TurnOp::Prompt { text, files, state })
+            // (None given: a prompt's own files that are such pictures come with it.)
+            let pictures = match params.0.get("pictures") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(list)) => Some(
+                    list.iter()
+                        .map(|picture| picture.as_str().and_then(base64_decode))
+                        .collect::<Option<_>>()
+                        .ok_or_else(|| bad("`pictures` lists JPEGs as base64"))?,
+                ),
+                Some(_) => return Err(bad("`pictures` lists JPEGs as base64")),
+            };
+            (
+                "prompt",
+                TurnOp::Prompt {
+                    text,
+                    files,
+                    state,
+                    pictures,
+                },
+            )
         }
         "continue" => {
             params.allow(&["dir", "expected_head", "until"])?;
@@ -566,7 +588,18 @@ pub fn stop_code(stop: Stop) -> &'static str {
 /// signatures, redacted reasoning and provider-specific reasoning items are opaque to
 /// clients and left out; their blocks remain, so positions are preserved.
 pub fn message_json(message: &Message) -> Value {
-    let content: Vec<Value> = message.content.iter().map(block_json).collect();
+    let content: Vec<Value> = message
+        .content
+        .iter()
+        .map(|block| match block {
+            // (A prompt as it was written: without the engine's line for its pictures.)
+            #[cfg(feature = "driver")]
+            Block::Text { text } if message.role == "user" => {
+                json!({"type": "text", "text": crate::driver::unpictured(text)})
+            }
+            block => block_json(block),
+        })
+        .collect();
     json!({"role": message.role, "content": content})
 }
 

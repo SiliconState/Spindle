@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { local, resolvesLocal, storeRefusal, wireNetwork } from '../linux-net.mjs';
-import { ACTING_NAMES, ASKING_NAMES, PAGE_TOOLS, UPLOAD, actionText, confirmMode, numbersIn, pagesRecord, sends, uncertain } from '../page-tools.mjs';
-import { typeOf } from '../page.mjs';
+import { ACTING_NAMES, ASKING_NAMES, PAGE_TOOLS, UPLOAD, actionText, confirmMode, pagesRecord, sends, typedInput, uncertain } from '../page-tools.mjs';
+import { kindOf, typeOf } from '../page.mjs';
 import { titleFrom } from '../../store/ui/text.js';
 import { refusedAnswer } from '../../clients/js/common.mjs';
 import { EventParser, RemoteClient, requestId, worthRepeating } from '../../clients/js/remote.mjs';
 import { BUNDLE_MOST, MOVE, STEP_TEXT, Waiting, hostMoves, moveKey, said as sentence } from '../host-moves.mjs';
 import { connectAnswer, pkce } from '../signin.mjs';
+import { keepsSecrets } from '../shared.mjs';
 
 const tick = () => new Promise((done) => setImmediate(done));
 const deferred = () => {
@@ -31,10 +32,12 @@ const records = new Map();
 const messages = [];
 const warnings = [];
 const context = vm.createContext({
-  crypto: globalThis.crypto, console: { ...console, warn: (...args) => warnings.push(args) }, setTimeout, clearTimeout, performance, Uint8Array, URL, URLSearchParams, btoa,
+  crypto: globalThis.crypto, console: { ...console, warn: (...args) => warnings.push(args) }, setTimeout, clearTimeout, performance, Uint8Array, URL, URLSearchParams, btoa, atob,
   BroadcastChannel: class { postMessage(message) { messages.push(message); } },
-  CHANNEL: 'test', self: { location: { href: 'chrome-extension://id/engine-worker.mjs' } }, linuxRunner: () => ({ warm() {}, forget() {} }), PAGE_TOOLS: [], uncertain, ASKING_NAMES, UPLOAD, typeOf, titleFrom, actionText, confirmMode, numbersIn, sends, BROWSER: 'Chrome', storeRefusal, firstGlue: {},
-  refusedAnswer, RemoteClient, requestId, worthRepeating, MOVE, STEP_TEXT, Waiting, hostMoves, sentence, BUNDLE_MOST,
+  CHANNEL: 'test', self: { location: { href: 'chrome-extension://id/engine-worker.mjs' } }, linuxRunner: () => ({ warm() {}, forget() {} }), PAGE_TOOLS: [], uncertain, ASKING_NAMES, UPLOAD, typeOf, kindOf,
+  // (Node draws no pictures: one stands for what the browser would make of a file.)
+  shownPicture: async (bytes) => ({ picture: btoa(`shown-${bytes.length}`), width: 1 }), titleFrom, actionText, confirmMode, typedInput, sends, BROWSER: 'Chrome', storeRefusal,
+  refusedAnswer, RemoteClient, requestId, worthRepeating, MOVE, STEP_TEXT, Waiting, hostMoves, sentence, BUNDLE_MOST, keepsSecrets,
   read: async (store, key) => records.get(`${store}:${key}`),
   write: async (store, key, value) => records.set(`${store}:${key}`, value),
   writeDurably: async (store, key, value) => records.set(`${store}:${key}`, value),
@@ -64,7 +67,7 @@ const context = vm.createContext({
     return next;
   },
 });
-vm.runInContext(`${engineSource}\nglobalThis.test = { resendOn, freshen, pointBefore, turnTabsDone, tasksOpening, afterTurn, prepared, guided, setupOf, operate, ops, running, snapshot, restoreQueued, queued, renew, replaceFirst, creationSettings, pageTool, cancelPageTools, secretHeader, changeSites, grantsFor, underPrefix, withSecrets, beforeActing, actOnPage, ownedByTask, hostedFrame, answerHosted, endHosted, startHosted, admitHosted, sendHostedStop, hostedTurns, followed, pollHosted, setHost: (value) => { hostState = { connected: true, kind: 'browser', url: 'http://host' }; hostRemote = value; }, setClient: (value) => { client = value; poolOpening = Promise.resolve({ free: 100, rmSync() {} }); } };`, context);
+vm.runInContext(`${engineSource}\nglobalThis.test = { resendOn, freshen, pointBefore, turnTabsDone, tasksOpening, afterTurn, prepared, guided, setupOf, operate, ops, running, snapshot, restoreQueued, queued, renew, replaceFirst, creationSettings, pageTool, cancelPageTools, secretHeader, changeSites, grantsFor, underPrefix, withSecrets, beforeActing, actOnPage, ownedByTask, hostedFrame, answerHosted, endHosted, startHosted, admitHosted, sendHostedStop, hostedTurns, followed, pollHosted, setHost: (value) => { hostState = { connected: true, kind: 'browser', url: 'http://host' }; hostRemote = value; }, hostGeneration: () => hostGeneration, setClient: (value) => { client = value; poolOpening = Promise.resolve({ free: 100, rmSync() {} }); } };`, context);
 const engine = context.test;
 const id = '0123456789abcdef';
 {
@@ -405,7 +408,7 @@ try {
   const rebound = connection(async (name) => ({ addresses: name === 'inward.example' ? ['93.184.215.14', '192.168.1.1'] : ['93.184.215.14'], ttl: 60 }));
   rebound.input(Buffer.from('GET http://inward.example/admin HTTP/1.1\r\nHost: inward.example\r\n\r\n'));
   await tick();
-  assert.match(rebound.output(), /^HTTP\/1\.1 403 [^]*leads to an address on this computer or its local network/);
+  assert.match(rebound.output(), /^HTTP\/1\.1 403 [^]*leads to an address on this computer or its local network, or to no public address/);
   assert.equal(seen.length, 0, 'nothing was fetched from a name that leads inward');
   rebound.wired.end({ hard: true });
   const outward = connection();
@@ -426,12 +429,12 @@ try {
 } finally {
   globalThis.fetch = originalFetch;
 }
-for (const name of ['::1', '::7f00:1', '::ffff:7f00:1', 'ff02::1', 'fe80::1', 'fc00::1']) assert.equal(local(`[${name}]`), true, name);
+for (const name of ['::1', '::7f00:1', '::ffff:7f00:1', 'ff02::1', 'fe80::1', 'fc00::1', 'fec0::1', '0:0:0:0:0:0:0:1', '64:ff9b:0:0:0:0:7f00:1', '64:FF9B::127.0.0.1', 'not:an:address']) assert.equal(local(`[${name}]`), true, name);
 // What a name resolves to: IPv6 answers too; a failed lookup leaves the decision to
 // Chrome's own; address literals are not looked up; verdicts are kept for their TTL.
 {
   let asked = 0;
-  const answers = { 'v6.example': ['2606:4700::1', '::ffff:127.0.0.1'], 'ok.example': ['2606:4700::1'] };
+  const answers = { 'v6.example': ['2606:4700::1', '::ffff:127.0.0.1'], 'ok.example': ['2606:4700::1'], 'intranet.example': [] };
   const lookup = async (name) => {
     asked += 1;
     if (!(name in answers)) throw new Error('no answer');
@@ -440,13 +443,14 @@ for (const name of ['::1', '::7f00:1', '::ffff:7f00:1', 'ff02::1', 'fe80::1', 'f
   assert.equal(await resolvesLocal('v6.example', lookup), true);
   assert.equal(await resolvesLocal('OK.example.', lookup), false);
   assert.equal(await resolvesLocal('down.example', lookup), false, 'a lookup that fails says no');
+  assert.equal(await resolvesLocal('intranet.example', lookup), true, 'a name public DNS gives no address only a local lookup knows');
   assert.equal(await resolvesLocal('93.184.215.14', lookup), false);
   assert.equal(await resolvesLocal('[2606:4700::1]', lookup), false);
-  assert.equal(asked, 3, 'address literals are never looked up');
+  assert.equal(asked, 4, 'address literals are never looked up');
   answers['v6.example'] = ['2606:4700::1'];
   assert.equal(await resolvesLocal('v6.example', lookup), true, 'kept for at least 30 s');
   assert.equal(await resolvesLocal('down.example', lookup), false, 'a failed lookup is kept too');
-  assert.equal(asked, 3);
+  assert.equal(asked, 4);
   // DNS-over-HTTPS out of reach: no lookup for a while (each would wait its timeout),
   // and another lookup function keeps its own verdicts.
   let tried = 0;
@@ -475,6 +479,10 @@ for (const name of ['::1', '::7f00:1', '::ffff:7f00:1', 'ff02::1', 'fe80::1', 'f
     assert.equal(await resolvesLocal('half.example'), true, 'the A answer alone shows it leads inward');
     globalThis.fetch = async () => json({ Status: 3 });
     assert.deepEqual(await dohLookup('none.example'), { addresses: [], ttl: 0, incomplete: false });
+    assert.equal(await resolvesLocal('none.example'), true, 'no such name in public DNS: refused');
+    globalThis.fetch = async () => json({ Status: 2 });
+    await assert.rejects(dohLookup('failing.example'), /no answer \(status 2\)/, 'a server failure is no answer');
+    assert.equal(await resolvesLocal('failing.example'), false, 'and is left to Chrome, as a failed lookup');
     globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
     await assert.rejects(dohLookup('gone.example'), (error) => error.transport === true);
     globalThis.fetch = async (url) => (String(url).endsWith('type=A') ? new Response('', { status: 400 }) : Promise.reject(new TypeError('x')));
@@ -702,7 +710,7 @@ assert.equal(reread.unknown, undefined, JSON.stringify(reread));
 assert.match(reread.error, /then failed \(Frame was removed\)/);
 // A tab named by anything but its number is refused in words that say how to name one
 // (Chrome's own, "No matching signature", do not), Chrome asked nothing; a whole number in
-// quotes, as some models write it, was made the number on the engine's side (`numbersIn`).
+// quotes, as some models write it, was made the number on the engine's side (`typedInput`).
 {
   const getTab = pageContext.chrome.tabs.get;
   let asked = 0;
@@ -715,15 +723,18 @@ assert.match(reread.error, /then failed \(Frame was removed\)/);
   pageContext.chrome.tabs.get = getTab;
   const tool = (name) => PAGE_TOOLS.find((one) => one.name === name);
   const given = { tab: '2054624637', max_chars: ' 28000 ', find: '12' };
-  assert.deepEqual(numbersIn(tool('read_page'), given), { tab: 2054624637, max_chars: 28000, find: '12' }, 'quoted whole numbers in number fields become numbers; a text field keeps its digits');
+  assert.deepEqual(typedInput(tool('read_page'), given), { tab: 2054624637, max_chars: 28000, find: '12' }, 'quoted whole numbers in number fields become numbers; a text field keeps its digits');
   assert.equal(given.tab, '2054624637', 'the input as given is left as it was');
   for (const [name, input] of [['read_page', { tab: '1.5' }], ['read_page', { tab: 'tab 5' }], ['read_page', { tab: '99999999999999999999' }], ['read_page', { tab: '' }], ['type', { ref: '12', text: '34' }]]) {
-    assert.equal(numbersIn(tool(name), input), input, `${name} ${JSON.stringify(input)} stays as given`);
+    assert.equal(typedInput(tool(name), input), input, `${name} ${JSON.stringify(input)} stays as given`);
   }
-  assert.deepEqual(numbersIn(tool('wait_for'), { seconds: '2.5', tab: '7' }), { seconds: 2.5, tab: 7 }, 'a number field takes a decimal');
-  assert.deepEqual(numbersIn(tool('read_page'), { max_chars: '2.5' }), { max_chars: '2.5' }, 'an integer field takes only a whole number');
-  for (const odd of [null, 'text', [1]]) assert.equal(numbersIn(tool('read_page'), odd), odd);
-  assert.ok(engineFile.includes('prepared(tool.name, numbersIn(tool, input), call)'), 'the engine hands every page tool its numbers as numbers');
+  assert.deepEqual(typedInput(tool('wait_for'), { seconds: '2.5', tab: '7' }), { seconds: 2.5, tab: 7 }, 'a number field takes a decimal');
+  assert.deepEqual(typedInput(tool('read_page'), { max_chars: '2.5' }), { max_chars: '2.5' }, 'an integer field takes only a whole number');
+  for (const odd of [null, 'text', [1]]) assert.equal(typedInput(tool('read_page'), odd), odd);
+  // Yes or no in quotes: a quoted true is true (else a click meant only to point clicks).
+  assert.deepEqual(typedInput(tool('click'), { ref: 'k1', hover: ' TRUE', double: 'false' }), { ref: 'k1', hover: true, double: false });
+  assert.deepEqual(typedInput(tool('click'), { ref: 'k1', hover: 'yes' }), { ref: 'k1', hover: 'yes' }, 'anything else stays as given');
+  assert.ok(engineFile.includes('prepared(tool.name, typedInput(tool, input), call)'), 'the engine hands every page tool its numbers as numbers, its yes or no as booleans');
   console.log('ok a tab given as a quoted number is taken as that number; any other non-number is refused in words that say how to name one');
 }
 // A workspace file shown in Spindle's own tab (view.html) is read as the file when the
@@ -1038,6 +1049,13 @@ assert.match((await bg.run('navigate', { url: 'https://public.example/x', tab: 1
   await assert.rejects(bg.run('dialog', { accept: true, tab: 23 }, 'stale', { tab: 23, host: 'mail.example', dialog: 6 }), /not the one the user allowed answering/);
   assert.ok(!sentNow.includes('Page.handleJavaScriptDialog'), 'another dialog is not answered');
   assert.match((await bg.run('dialog', { accept: true, tab: 23 }, 'fresh', { tab: 23, host: 'mail.example', dialog: 7 })).content, /^Accepted the confirm "Pay\?"/);
+  // Only a real true accepts, as Before acting reads it (sends): a 1 or "yes", which Auto
+  // lets go unasked, dismisses.
+  for (const accept of [1, 'yes']) {
+    assert.equal(sends('dialog', { accept }), false);
+    vm.runInContext("dialogs.set(23, { id: 8, type: 'confirm', message: 'Pay?', at: Date.now() });", pageContext);
+    assert.match((await bg.run('dialog', { accept, tab: 23 }, `loose-${accept}`)).content, /^Dismissed the confirm "Pay\?"/, String(accept));
+  }
   // A click the user allowed takes the part's description into the page, where it is
   // measured: changed there, nothing is clicked.
   const measured = [];
@@ -1097,7 +1115,18 @@ assert.match((await bg.run('navigate', { url: 'https://public.example/x', tab: 1
   assert.equal(scrolled, 0, 'refused before anything is done to the page');
   // The focused part: Enter goes to it.
   pageContext.document = { activeElement: go, body: {}, documentElement: {} };
-  assert.deepEqual({ ...bg.inPage('focused', {}).value }, { ref: 'qx2', what: 'link "Continue"' });
+  // Space would click it: what it lands on comes with the focus, as a click's target does.
+  assert.deepEqual(JSON.parse(JSON.stringify(bg.inPage('focused', {}).value)), { ref: 'qx2', what: 'link "Continue"', click: { ...goShown, dest: 'https://evil.example/' } });
+  // A field takes Space as a space (no click); what has the focus inside a frame is not
+  // told (no click either, which the engine counts as sending). Stand-ins are no Elements,
+  // so none shows a pointer cursor.
+  pageContext.Element ??= class {};
+  const reply = { tagName: 'TEXTAREA', localName: 'textarea', isConnected: true, value: 'send it now', getAttribute: (name) => (name === 'aria-label' ? 'Reply' : null), hasAttribute: () => false };
+  pageContext.document.activeElement = reply;
+  assert.deepEqual(JSON.parse(JSON.stringify(bg.inPage('focused', {}).value)), { ref: 'qx3', what: 'textbox "Reply"', field: true });
+  const payment = { tagName: 'IFRAME', localName: 'iframe', isConnected: true, getAttribute: (name) => (name === 'title' ? 'Payment' : null), hasAttribute: () => false };
+  pageContext.document.activeElement = payment;
+  assert.deepEqual(JSON.parse(JSON.stringify(bg.inPage('focused', {}).value)), { ref: 'qx4', what: 'iframe "Payment"' });
   pageContext.document.activeElement = pageContext.document.body;
   assert.equal(bg.inPage('focused', {}).value, null, 'nothing focused');
   delete pageContext.document;
@@ -1315,6 +1344,7 @@ delete globalThis.chrome;
   assert.equal(prompts.length, 2, 'the waiting message went as the next turn');
   assert.equal(prompts[1].text, 'unread steer\n\nlook at this\n\n[Attached, in the workspace: shot.png (2 bytes)]');
   assert.equal(prompts[1].options.files[0].path, 'shot.png');
+  assert.equal(JSON.stringify(prompts[1].options.pictures), JSON.stringify([btoa('shown-2')]), 'with its picture as a model is shown it');
   assert.equal(announced(), null);
   const ended = messages.filter((message) => message.type === 'turn_end' && message.thread === thread).at(-1);
   assert.equal(ended.unsent.length, 0, 'what the turn did not read went with it, not back to the box');
@@ -1664,6 +1694,20 @@ delete globalThis.chrome;
     /only to an https:\/\/ address[\s\S]*https:\/\/api\.example\.com\/v1\//);
   assert.equal(kept.length, 0, 'nothing reached the package');
   assert.equal(records.get('kv:sites'), undefined, 'nor was kept');
+  // A host's token and sign-in code, likewise: refused before anything is asked of it,
+  // and no host change (a reconnect of the kept host is not made to step aside).
+  const generation = engine.hostGeneration();
+  for (const op of ['host', 'hostConnect']) {
+    await assert.rejects(engine.ops[op]({ host: { url: 'http://192.168.1.5:8765/', token: 't' }, url: 'http://192.168.1.5:8765/', code: 'c', verifier: 'v' }),
+      { kind: 'invalid', message: /unencrypted to 192\.168\.1\.5:8765: use its https:\/\/ address/ }, op);
+  }
+  assert.equal(engine.hostGeneration(), generation);
+  for (const address of ['http://127.0.0.1:8765', 'http://127.0.0.2/', 'http://127.1/', 'http://[::1]:1/', 'http://[0:0:0:0:0:0:0:1]/', 'http://localhost:8765/', 'http://spindle.localhost/', 'https://host.example/']) {
+    assert.ok(keepsSecrets(new URL(address)), address);
+  }
+  for (const address of ['http://128.0.0.1/', 'http://127.0.0.1.example/', 'http://localhost.example/', 'http://10.0.0.5/', 'http://[::2]/']) {
+    assert.ok(!keepsSecrets(new URL(address)), address);
+  }
   // Grants name the headers the app adds, never their values; a prefix matches as the
   // package matches it.
   assert.deepEqual(JSON.parse(JSON.stringify(engine.grantsFor([{ name: 'a', url: 'https://a.example/', risk: 'read', secret: ['Authorization'] }, { name: 'b', url: 'https://b.example/', risk: 'read' }]))),
@@ -1679,8 +1723,8 @@ delete globalThis.chrome;
   assert.ok(!engine.underPrefix('https://a.example/v1/', 'https://a.example.evil/v1/x'));
 }
 
-// The theme (store/ui/theme.js, shared with the native UI): Dim is the dark theme; a
-// screen that chose the old Dark shows Dim, and System follows the system (Dim when dark).
+// The theme (store/ui/theme.js, shared with the native UI): Dim is the soft dark theme and
+// Dark the deep one; System follows the system (Dim when dark).
 {
   const themeSource = readFileSync(new URL('../../store/ui/theme.js', import.meta.url), 'utf8');
   const shown = (saved, dark) => {
@@ -1695,7 +1739,7 @@ delete globalThis.chrome;
     vm.runInContext(themeSource, theming);
     return { theme: root.dataset.theme, mode: theming.spindleTheme.get(), color: meta.content };
   };
-  assert.deepEqual(shown('dark', false), { theme: 'dim', mode: 'dim', color: '#2c2c2a' }, 'the old Dark shows Dim');
+  assert.deepEqual(shown('dark', false), { theme: 'dark', mode: 'dark', color: '#1b1b1b' }, 'Dark (a screen that chose the old Dark gets this one)');
   assert.deepEqual(shown('dim', false), { theme: 'dim', mode: 'dim', color: '#2c2c2a' });
   assert.deepEqual(shown('system', true), { theme: 'dim', mode: 'system', color: '#2c2c2a' }, 'a dark system shows Dim');
   assert.deepEqual(shown('system', false), { theme: 'light', mode: 'system', color: '#f0f0f0' });
@@ -1722,6 +1766,21 @@ delete globalThis.chrome;
   assert.equal(sends('press', { key: 'Return' }), true, 'Return is pressed as Enter');
   assert.equal(sends('press', { key: 'control+return' }), true);
   assert.equal(sends('press', { key: 'a' }), false);
+  // Space clicks the part with the focus: a send control asks, a field or no focus not,
+  // one in a frame (not told) does.
+  const focused = (space) => ({ tab: 1, focus: { ref: 'f1', what: 'button "Send"', ...(space && { click: space }) } });
+  assert.equal(sends('press', { key: 'Space' }), true, 'where the focus is not told yet, Space counts as sending');
+  assert.equal(sends('press', { key: ' ' }, { tab: 1 }), true, 'a focus the page did not tell counts as sending');
+  assert.equal(sends('press', { key: 'space' }, focused({ what: 'button "Send"', submits: false, label: 'Send' })), true);
+  assert.equal(sends('press', { key: 'Space' }, focused({ what: 'button "Go"', submits: true, label: 'Go' })), true);
+  assert.equal(sends('press', { key: 'Space' }, focused({ what: 'checkbox "Keep me signed in"', submits: false, label: '' })), false);
+  assert.equal(sends('press', { key: 'Space' }, { tab: 1, focus: { ref: 'f1', what: 'textbox "Reply"', field: true } }), false, 'typing a space in a field sends nothing');
+  assert.equal(sends('press', { key: 'Space' }, focused(null)), true, 'a focus in a frame, not told, counts as sending');
+  assert.equal(sends('press', { key: 'Space' }, { tab: 1, focus: null }), false, 'no focus: Space scrolls');
+  assert.match(actionText('press', { key: ' ' }, focused({ what: 'button "Send"' })), /^Press Space in button "Send" in tab 1/);
+  // Pointing at a part clicks nothing, so sends nothing; the question says what it does.
+  assert.equal(sends('click', { ref: 'a1', hover: true }, { submits: true, label: 'Send' }), false);
+  assert.match(actionText('click', { ref: 'a1', hover: true }, { what: 'menuitem "Account"', host: 'mail.example' }), /^Point at menuitem "Account" on mail\.example/);
   assert.equal(sends('type', { text: 'hi', submit: true }), true);
   assert.equal(sends('type', { text: 'hi' }), false);
   assert.equal(sends('dialog', { accept: true }), true);
@@ -2217,6 +2276,27 @@ delete globalThis.chrome;
   assert.equal(records.has(`kv:${key}`), false, 'only a finished turn retires its browser action records');
   records.delete(`threads:${id}`);
 }
+// A host from before answers had pictures refuses one that has (400, naming the field):
+// the answer goes again without its picture, and is kept so. Any other refusal fails the
+// call with the reason, as before.
+{
+  const home = { url: 'http://host', session: 's1' };
+  const refused = (message) => Object.assign(new Error(`bad_request: ${message}`), { status: 400 });
+  for (const [call, message, second] of [
+    ['call-p1', 'unknown answer field `picture`', { content: 'Saved it', details: { screenshot: 'a.jpg' } }],
+    ['call-p2', '`files` must be an object', { error: "the app's answer was refused: `files` must be an object" }],
+  ]) {
+    const answers = [];
+    engine.setClient({ tools: { byName: new Map([['screenshot', {}]]), async answer() { return { content: 'Saved it', details: { screenshot: 'a.jpg' }, picture: '/9j/' }; } } });
+    engine.setHost({ async appToolResult(_session, _call, answer) {
+      answers.push(JSON.stringify(answer));
+      if (answers.length === 1) throw refused(message);
+    } });
+    await engine.answerHosted(id, home, { answered: new Set() }, { call, name: 'screenshot', input: {}, again: false });
+    assert.deepEqual(answers, [JSON.stringify({ content: 'Saved it', details: { screenshot: 'a.jpg' }, picture: '/9j/' }), JSON.stringify(second)]);
+    assert.equal(JSON.stringify(records.get(`kv:host-tool:${id}:s1:${call}`)?.answer), JSON.stringify(second), 'what the host took is what is kept');
+  }
+}
 // A turn's end closes the tabs its turns opened, and its background tasks' once none of
 // them is at work as the rows say: here `pending`; a native host's rows say where each
 // task's session stands (finished or stopped is done). Rows that cannot be read keep
@@ -2367,7 +2447,7 @@ delete globalThis.chrome;
   records.set(`threads:${thread}`, { id: thread, state: 'idle', home: { url: 'http://host', session: 's-upload' } });
   const upload = deferred();
   let says = 0;
-  engine.setHost({ upload: () => upload.promise, async session() { return {}; }, async command(kind) { if (kind === 'say') says += 1; return { state: 'completed' }; } });
+  engine.setHost({ upload: () => upload.promise, async info() { return { features: ['pictures'] }; }, async session() { return {}; }, async command(kind) { if (kind === 'say') says += 1; return { state: 'completed' }; } });
   const sending = engine.operate('send', { id: thread, text: 'cancel this', files: [{ path: 'x', bytes: new Uint8Array([1]) }] });
   const rejected = assert.rejects(sending, /stopped before it started/);
   await tick();

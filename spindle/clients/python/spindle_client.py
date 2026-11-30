@@ -96,7 +96,7 @@ class Tools:
             return {"error": str(error)}
 
 
-_ANSWER_KEYS = ("content", "error", "failed", "unknown", "files", "state", "details")
+_ANSWER_KEYS = ("content", "error", "failed", "unknown", "files", "state", "details", "picture")
 
 # Longest request line ``spindle api`` reads.
 _MAX_LINE = 64 * 1024 * 1024

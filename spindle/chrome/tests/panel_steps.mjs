@@ -32,7 +32,7 @@ assert.equal(label('read_file', { path: 'a/b.txt' }, 'failed'), 'Read b.txt');
 
 // Browser steps: the tab named by what earlier steps found out, the part by page_elements.
 const tabs = tabsFrom([
-  { name: 'list_tabs', input: {}, result: 'tab 1734920815*: Field notes <https://notes.example.net/field>\ntab 7: Docs <https://docs.example.org/guide>' },
+  { name: 'list_tabs', input: {}, result: 'tab 1734920815 (the user is looking at it): Field notes <https://notes.example.net/field>\ntab 7: Docs <https://docs.example.org/guide>' },
   { name: 'read_page', input: { tab: 9 }, result: 'Address: https://news.example.com/today\nTitle: Today\n...' },
 ]);
 assert.deepEqual(tabs.get(1734920815), { title: 'Field notes', url: 'https://notes.example.net/field' });
@@ -45,6 +45,8 @@ assert.equal(label('read_page', {}, 'done', tabs), 'Read the page you are on');
 assert.equal(label('click', { ref: 'k3', tab: 7 }, 'done', tabs, parts), 'Clicked the “Go” button on docs.example.org/guide');
 assert.equal(label('type', { ref: 'k2', text: 'heron' }, 'running', tabs, parts), 'Typing into the “Search” field on the page you are on');
 assert.equal(label('click', { ref: 'q9' }, 'done', tabs, parts), 'Clicked on the page you are on');
+assert.equal(label('click', { ref: 'k3', tab: 7, hover: true }, 'running', tabs, parts), 'Pointing at the “Go” button on docs.example.org/guide');
+assert.equal(label('click', { ref: 'k3', tab: 7, hover: 'true' }, 'done', tabs, parts), 'Pointed at the “Go” button on docs.example.org/guide', 'quoted, as the engine reads it');
 assert.equal(label('navigate', { url: 'https://www.example.com/x/y' }, 'running'), 'Going to example.com/x');
 assert.equal(label('navigate', { url: 'https://example.com', new_tab: true }), 'Opened example.com');
 assert.equal(label('navigate', { action: 'back', tab: 7 }, 'done', tabs), 'Went back on docs.example.org/guide');

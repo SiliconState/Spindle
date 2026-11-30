@@ -74,9 +74,10 @@
   --warn-bg: #fdf2dd;
   --warn-line: #e6c68c;
 }
-/* Dim: the dark theme, a soft warm charcoal rather than near-black, green only in the
+/* Dim: the soft dark theme, a warm charcoal rather than near-black, green only in the
    accent; every label keeps WCAG AA (4.5:1) on every surface. */
-:root[data-theme="dim"], :root[data-theme="dim"] dialog, :root[data-theme="dim"] #toast {
+:root[data-theme="dim"], :root[data-theme="dim"] dialog, :root[data-theme="dim"] #toast,
+:root[data-theme="dark"], :root[data-theme="dark"] dialog, :root[data-theme="dark"] #toast {
   color-scheme: dark;
   --page: #262624;
   --chrome: #2c2c2a;
@@ -112,6 +113,30 @@
   --yellow: #e3d38f;
   --blue: #a9c8e8;
   --mark: #6b5c26;
+}
+/* Dark: the deep dark theme, a neutral near-black (to Dim what Light is to Paper). It takes
+   Dim's accent and signal colours (the selector above) on untinted surfaces; every label
+   keeps WCAG AA (4.5:1) on every surface (the worst, muted on accent-soft, 5.4). */
+:root[data-theme="dark"], :root[data-theme="dark"] dialog, :root[data-theme="dark"] #toast {
+  --page: #161616;
+  --chrome: #1b1b1b;
+  --surface: #1f1f1f;
+  --soft: #262626;
+  --input: #1a1a1a;
+  --ink: #e8e8e8;
+  --ink-2: #cdcdcd;
+  --muted: #a3a3a3;
+  --line: #3e3e3e;
+  --edge: #333333;
+  --hair: #2a2a2a;
+  --track: #383838;
+  --rule: #525252;
+  --accent-soft: #283021;
+  --terminal: #101010;
+  --warn-bg: #2e2618;
+  --shadow: #00000080;
+  --grain: #ffffff05;
+  --steer: #252525;
 }
 * { box-sizing: border-box; }
 pre { tab-size: 4; }
@@ -525,8 +550,8 @@ details.more label:first-of-type { margin-top: 4px; }
 
 /* ---- Chip, sheets, inline display, change card ---- */
 /* Dark primary actions take the accent (ink on near-black read as disabled). */
-:root[data-theme="dim"] button.primary, :root[data-theme="dim"] #bar button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-:root[data-theme="dim"] button.primary:hover { background: var(--ink); border-color: var(--ink); color: var(--page); }
+:root:is([data-theme="dim"], [data-theme="dark"]) button.primary, :root:is([data-theme="dim"], [data-theme="dark"]) #bar button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+:root:is([data-theme="dim"], [data-theme="dark"]) button.primary:hover { background: var(--ink); border-color: var(--ink); color: var(--page); }
 /* The model chip in the status row: model · effort; the provider only when the name does not say it. */
 /* The status text yields space first, then the provider, then the model name; the effort stays. */
 #bar #phase { flex: 1 1 0; min-width: 40px; }

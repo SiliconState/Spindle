@@ -1225,12 +1225,15 @@ impl Host {
     // ---- operations -----------------------------------------------------------
 
     /// Starts a turn with `text`, `files` added to the workspace first, and `state`
-    /// (a JSON merge patch) applied with it.
+    /// (a JSON merge patch) applied with it. `pictures`: what the user attached, as a
+    /// model that takes images is shown it with the message (`Driver::attach_pictures`;
+    /// none given: those of `files` that are such pictures as they are).
     pub fn prompt(
         &mut self,
         text: &str,
         files: Vec<File>,
         state: Option<Value>,
+        pictures: Option<Vec<Vec<u8>>>,
     ) -> Result<Progress> {
         self.begin("prompt")?;
         let outcome = (|| {
@@ -1245,7 +1248,7 @@ impl Host {
             // A turn stopped part way goes on with the message (read after what it has);
             // a state sent with it is a step of its own just before it.
             if Driver::takes_message(&mut self.store)? {
-                if !files.is_empty() {
+                if !files.is_empty() || pictures.as_ref().is_some_and(|given| !given.is_empty()) {
                     return Err(driver::STOPPED_TEXT_ONLY.into());
                 }
                 if let Some(patch) = &state {
@@ -1258,6 +1261,14 @@ impl Host {
             if let Some(patch) = state {
                 self.start_state = Some(StartState::Patch(patch));
             }
+            let shown = self.driver.attach_pictures(match &pictures {
+                None => files
+                    .iter()
+                    .map(|(_, bytes, _)| &bytes[..])
+                    .collect::<Vec<_>>(),
+                Some(given) => given.iter().map(|bytes| &bytes[..]).collect(),
+            });
+            let text = &format!("{text}{shown}");
             let first = self.store.snapshot().map_err(store_error)?.revision == 0;
             let start = match self.initial_files.take() {
                 Some(mut initial) if first => {
@@ -1344,6 +1355,7 @@ impl Host {
             }
             start = Start::Import(files, tree.links, tree.directories);
         }
+        self.driver.carry_pictures(&self.store, &prompt);
         let carried = self.store.app_state(SCOPE, 1).map_err(store_error)?;
         let metadata = ["settings", "pending_settings", "output_limits"]
             .into_iter()
@@ -3854,6 +3866,7 @@ impl Host {
             directories,
             state: None,
             details: None,
+            picture: None,
         })
     }
 

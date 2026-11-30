@@ -80,7 +80,7 @@ error rather than having the option silently dropped.
 
 | stdio `info.features` | HTTP `GET /v1` `features` |
 | --- | --- |
-| `events`, `expected_head`, `steering`, `attachments`, `import`, `revisions`, `export`, `doctor`, `usage`, `display`, `steer_now`, `app_tools`, `state`, `recover`, `tasks`, `session_transfer`, `capabilities` | `commands`, `receipts`, `expected_head`, `events`, `steering`, `attachments`, `revisions`, `archive`, `targets`, `providers`, `bearer_tokens`, `usage`, `preview`, `preview_github`, `models`, `self_edit`, `display`, `steer_now`, `app_tools`, `state`, `recover`, `tasks`, `runner`, `run_stop`, `targeted_stop`, `runner_tokens`, `threads`, `connect`, `preview_scripts`, `preview_contained`, `new_attachments` |
+| `events`, `expected_head`, `steering`, `attachments`, `import`, `revisions`, `export`, `doctor`, `usage`, `display`, `steer_now`, `app_tools`, `state`, `recover`, `tasks`, `session_transfer`, `capabilities`, `pictures` | `commands`, `receipts`, `expected_head`, `events`, `steering`, `attachments`, `pictures`, `revisions`, `archive`, `targets`, `providers`, `bearer_tokens`, `usage`, `preview`, `preview_github`, `models`, `self_edit`, `display`, `steer_now`, `app_tools`, `state`, `recover`, `tasks`, `runner`, `run_stop`, `targeted_stop`, `runner_tokens`, `threads`, `connect`, `preview_scripts`, `preview_contained`, `new_attachments` |
 
 Some HTTP features name a group of additions: `runner` is `/v1/runner` and `/v1/run`;
 `run_stop` is a named run's status and stop routes; `runner_tokens` is
@@ -89,7 +89,10 @@ Some HTTP features name a group of additions: `runner` is `/v1/runner` and `/v1/
 route, the `moved` state and browser tokens
 ([Bringing threads to the host](#bringing-threads-to-the-host)); `connect` is
 [one-click connect](#one-click-connect); `new_attachments` is `POST /v1/uploads` and
-`attachments` on the `new` command (a thread that starts with files).
+`attachments` on the `new` command (a thread that starts with files). `pictures`
+(since 0.1.13, on both transports and in the embedded package) is what a model that
+takes images is shown: `pictures` on stdio [`prompt`](#prompt) and on the HTTP `say`
+command, and `picture` on an [app tool answer](#app-tool-answer).
 
 ### Session addressing
 
@@ -442,11 +445,36 @@ goes on with that turn instead: `text` is its next user message (see
 | `text` | string | yes | 1 byte to 4 MiB, not blank; at most 65536 bytes for a turn stopped part way. |
 | `files` | array | no | [File params](#file-params) added to the workspace first; a path already there is replaced. Refused (`failed`) for a turn stopped part way. |
 | `state` | object | no | A JSON merge patch (at most 1 MiB) applied to the app state in the same commit as the prompt's first step. For a turn stopped part way, a step of its own just before the message. |
+| `pictures` | array | no | Feature `pictures`: base64 JPEGs shown to the model with the message (see [Pictures with a prompt](#pictures-with-a-prompt)). Refused (`failed`), when not empty, for a turn stopped part way. |
 | `expected_head` | integer | no | See [`expected_head`](#revisions-and-expected_head). |
 
 Result: the [turn result](#turn-result). Events: `prompt`, then the turn's events,
 ending with `stopped`. A message that goes on with a stopped turn is reported by a
 `steered` event instead of `prompt`.
+
+#### Pictures with a prompt
+
+Since 0.1.13 (feature `pictures`) a prompt may come with what its sender attached, as a
+model is shown it. `pictures` is a list of JPEGs as base64, each at most 1568 pixels on
+its longer side and 1 MiB (the same limits as an [app tool answer](#app-tool-answer)'s
+`picture`). The first four such JPEGs are kept; a picture that is not one is left out
+without an error, and an entry that is not base64 is refused (`bad_request`). An empty list means none. With `pictures` left out, the prompt's own
+`files` that are such JPEGs as they are come with it instead. Over HTTP, `say` names
+them as upload digests (see [Commands and receipts](#commands-and-receipts)).
+
+A model whose catalog entry takes images (`image_input`) sees them after the message,
+from the turn's first request on, in every request until a later prompt brings pictures
+of its own; a prompt without any leaves the earlier ones in view. Any other model is
+sent none. The pictures are kept in the session's store, so they are still shown after
+a reopen or a move by bundle.
+
+The session records them by ending the prompt's stored text with a line of its own,
+`[Shown with this message to a model that takes images: DIGEST ...]`, which the model
+reads. Clients are given the text as it was sent, without that line: in `history`, in
+the `prompt` event, in the prompt `targets` gives for a turn, and in `usage`
+([`shape.rs`](../spindle/store/src/shape.rs) `pictured`,
+[`driver.rs`](../spindle/store/src/driver.rs) `unpictured`,
+[`driver_api.rs`](../spindle/store/src/driver_api.rs) `attach_pictures`).
 
 ### `continue`
 
@@ -635,6 +663,7 @@ Answers an app tool call announced by an [`app_tool`](#app-tool-calls) event. Se
 | `files` | object | no | Workspace changes kept with the result. |
 | `state` | object | no | A JSON merge patch to the app state, committed in the same step as the result. |
 | `details` | any | no | Private data (at most 1 MiB) for the app's own UI; never sent to the model. |
+| `picture` | string | no | Feature `pictures`: a base64 JPEG the model sees with the result. |
 
 Result: `{session, call, accepted: true}`. Errors: `bad_request` (missing `call` or
 a malformed answer), `conflict` (`that app tool call is not waiting for an answer`:
@@ -825,8 +854,9 @@ background task refuses the export. Moves are checked record by record before
 sealing; copies (`keep`) are checked as far as bundle facts require, and import
 always checks every record. Schema 20 and 21 are accepted; more than eight intents
 in a step widens a store atomically to 21 (at most 256). A schema-19 store image
-can migrate, but a bundle manifest naming schema 19 is refused (manifests must name
-20 or 21). A native host never writes metadata into the
+migrates when it is opened, and since 0.1.13 a bundle whose manifest names schema 19
+is accepted again (0.1.12 and some builds before it refused such a manifest); the
+bundle itself is not changed. A native host never writes metadata into the
 sealed source or into a store owned by the package. See [store.md](store.md).
 
 Embedded storage additionally offers `compact {dir}` (`compactSession(dir)`):
@@ -1186,8 +1216,31 @@ the HTTP `app_tool_result` body (with `call`).
 | `files` | object | `{write: {PATH: text}, write_base64: {PATH: base64}, executable: [PATH], delete: [PATH]}`. `executable` may only name files the answer writes; a path written twice is refused. |
 | `state` | object | A JSON merge patch committed with the result. A patch that cannot be kept (over the 1 MiB the state may hold) is dropped and the result recorded without it. |
 | `details` | any | Private data for the app's own UI, at most 1 MiB: retained with the result, sent as `app_tool_details`, returned in `history.app_details`, and never passed to the model. |
+| `picture` | string | Since 0.1.13 (feature `pictures`), with `content`: a picture of what the result is about (a screenshot, say), as a base64 JPEG of at most 1568 pixels on its longer side and 1 MiB. |
 
-Unknown fields are refused.
+Unknown fields are refused, so a host from before `pictures` refuses an answer that
+carries `picture` (`bad_request`, naming the field); a client sends it again without.
+
+**A result's picture.** The picture is kept in the store with the result, and a model
+whose catalog entry takes images (`image_input`) is sent it right after the result, in
+each request, while that result is among the newest three that have a picture. To any
+other model, and once newer pictures have come, the result is its text alone. A picture
+that is not a JPEG or is over a limit is left out and a line added to the result's text
+says why (`[spindle: the picture is not shown to the model: ...]`); the same happens
+when the answer's text is longer than the tool's `max_output`, because the one object
+kept beside a result is then its whole text. A failed answer keeps no picture, and a
+script's call gets the text only. Only the JPEG's frame header is read: its pixels are
+never decoded by Spindle. No transcript or schema change carries it (the result's
+metadata has status `picture` and the picture's digest), so an older build reads such a
+store as text.
+
+If a provider refuses a request that showed pictures with an error that names images
+(status 400, 404, 415, 422 or 500 and the words image, vision or multimodal: a model
+the catalog wrongly says takes them), the request is sent again at once without them,
+and that run of the host shows that provider and model no more
+([`driver.rs`](../spindle/store/src/driver.rs) `refuses_images`). A recorded request
+holds the pictures it showed, so a store grows by more than the pictures' own size:
+about 5.9 MiB for twelve steps that each brought a 200 KiB picture.
 
 ### Recovery report
 
@@ -1273,6 +1326,9 @@ content}` with content blocks:
 | `partial` | `text`. |
 
 Opaque blocks keep their place, so block positions match the stored transcript.
+A user message's `text` is as it was sent: the line a prompt's stored text ends with
+when pictures came with it ([Pictures with a prompt](#pictures-with-a-prompt)) is left
+out. Pictures themselves are not in `history`.
 
 ### Workspace listing
 
@@ -1384,7 +1440,7 @@ route.
 | `POST` | `/v1/sessions/:id/tasks/:task/stop` | T | `{task, stopping}`. | `task_stop` |
 | `POST` | `/v1/sessions/:id/steer` | T | Body `{text, now}`: `202 {queued}`. `409 not_running`, `409 nothing_waiting` (`now` alone), `429 rate_limited`. | `steer` |
 | `POST` | `/v1/sessions/:id/app_tool_result` | T | Body: `call` plus an [answer](#app-tool-answer): `200 {accepted: true}`; `409 conflict` when the call is not waiting. | `app_tool_result` |
-| `POST` | `/v1/sessions/:id/upload` | T | Raw body (1 byte to 8 MiB): `{digest, size}`, for a later `say`'s `attachments`. Uploads older than a day are cleared. | none |
+| `POST` | `/v1/sessions/:id/upload` | T | Raw body (1 byte to 8 MiB): `{digest, size}`, for a later `say`'s `attachments` or `pictures`. Uploads older than a day are cleared. | none |
 | `POST` | `/v1/uploads` | T | Raw body (1 byte to 8 MiB): `{digest, size}`, for a `new` command's `attachments`. These are the host's own uploads (`HOST/uploads`), not a thread's: kept a day, 64 MiB a day (feature `new_attachments`). | none |
 | `POST` | `/v1/sessions/:id/export` | T | Body `{keep?}` (or empty): the thread's session bundle, `application/octet-stream`. Without `keep` the thread moves back to its client. See [Bringing threads to the host](#bringing-threads-to-the-host). | `export_session` |
 | `POST` | `/v1/threads` | T | Raw session bundle with an `Idempotency-Key` header: `201 {session, fit, replayed: false}`, a new session of this host's. See [Bringing threads to the host](#bringing-threads-to-the-host). | `import_session` |
@@ -1501,7 +1557,7 @@ admission is used.
 | `kind` | Fields besides `request_id` and `kind` | Effect |
 | --- | --- | --- |
 | `new` | `text` (required), `provider` (required), `attachments`, `name`, `model`, `network`, `toolchain`, `effort`, `compaction`, `max_usd`, `tools`, `builtin_tools`, `instructions`, `resend_unknown`, `tasks`, `state` | Creates a session (isolation `required`) and runs `text` as its first prompt. `attachments` (feature `new_attachments`) is `[{path, digest}]` of `POST /v1/uploads` uploads, at most 32: the workspace the thread starts with, listed for the model at the end of its first prompt; a self-edit thread takes none. `name` defaults to the first non-blank line of `text` (60 characters). The receipt's `session` is the new id. |
-| `say` | `session`, `text`, `attachments`, `state`, `expected_head` | A prompt. `attachments` is `[{path, digest}]` of earlier uploads. On a turn stopped part way, a message that goes on with it, as stdio `prompt` does: with `attachments` it fails (see [After a stop](#after-a-stop)). |
+| `say` | `session`, `text`, `attachments`, `pictures`, `state`, `expected_head` | A prompt. `attachments` is `[{path, digest}]` of earlier uploads. `pictures` (since 0.1.13, feature `pictures`) is a list of at most 32 upload digests: what was attached, as a model is shown it ([Pictures with a prompt](#pictures-with-a-prompt)); an upload that is gone or changed refuses the command before it is admitted. On a turn stopped part way, a message that goes on with it, as stdio `prompt` does: with `attachments` it fails (see [After a stop](#after-a-stop)). |
 | `continue` | `session`, `until`, `expected_head` | As stdio `continue`; `until` may only be `"unknown"`. |
 | `retry` | `session`, `expected_head` | As stdio `retry`. |
 | `rewind` | `session`, `revision`, `expected_head` | As stdio `rewind`. |
@@ -1771,7 +1827,7 @@ stdio methods are thin wrappers over it:
 | stdio method | Rust |
 | --- | --- |
 | `create`, `open` | `Session::create(dir, settings, files, observer)`, `Session::open(dir, observer)` |
-| `prompt` | `Session::state_with_next_prompt`, then `Session::prompt_with_files` |
+| `prompt` | `Session::state_with_next_prompt` and `Session::pictures_with_next_prompt`, then `Session::prompt_with_files` |
 | `continue` | `Session::resume`, `Session::resume_until_unknown` |
 | `retry`, `rewind` | `Session::retry` (consumes the session), `Session::rewind` |
 | `stop`, `steer` | `Session::interrupt_handle`, `Session::steering_handle`, `Session::hurry_handle` |

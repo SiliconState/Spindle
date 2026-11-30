@@ -450,6 +450,8 @@ pub fn turn_on(view: &mut ReadView<'_>) -> Result<Value> {
         .into_iter()
         .map(|(revision, kind)| json!({"revision": revision, "kind": rewind_kind(kind)}))
         .collect();
+    // (As it was written: without the engine's line for its pictures.)
+    let prompt = prompt.as_deref().map(crate::driver::unpictured);
     Ok(json!({"targets": targets, "completed": completed, "prompt": prompt}))
 }
 

@@ -139,7 +139,12 @@ async function show(choice = null) {
         console.info(`Spindle preview of ${path}: ${said}`);
         if (newest()) document.querySelector('#view-path').title = said;
       };
-      const frame = previewFrame(page, path, { shown: told, refused: () => newest() && show() });
+      const frame = previewFrame(page, path, { shown: told, refused: () => newest() && show(), open: (file, behind) => {
+        // In this tab, as a link goes; a middle click's in a tab of its own, behind.
+        const to = new URL(`?${new URLSearchParams({ thread, path: file })}`, location.href).href;
+        if (behind) chrome.tabs.create({ url: to, active: false });
+        else location.assign(to);
+      } });
       frame.id = 'view';
       commit(frame);
       note.hidden = !previewNote(note, page, await contained, (made) => show(made));

@@ -5,3 +5,4 @@ chrome/dist/
 chrome/linux/dist/
 chrome/wasm-linux/dist/
 chrome/linux/command/target/
+node_modules/

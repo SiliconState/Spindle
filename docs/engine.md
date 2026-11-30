@@ -394,7 +394,7 @@ The same module classifies transport failures for host retry policy:
 
 | Function | Rule |
 |---|---|
-| `classify_http_failure` | 401, 403, 407 or an authentication marker in the body: `Auth`, no retry. 400, 404, 405, 410, 411, 413, 414, 415, 422: `Schema`, no retry. 408, 425, 429, 500, 502, 503, 504, 520 to 525, 527: `Transient`, retry. Anything else: `Permanent`. |
+| `classify_http_failure` | 401, 403, 407 or an authentication marker in the body: `Auth`, no retry. 400, 404, 405, 410, 411, 413, 414, 415, 422: `Schema`, no retry. 408, 425, 429, 500, 502, 503, 504, 520 to 525, 527 and (since 0.1.13) 529: `Transient`, retry. Anything else: `Permanent`. |
 | `classify_transport_failure` | Connect or timeout errors are transient. |
 | `stream_error_is_context_overflow` | True for bodies that say the prompt no longer fits the context window, which a host can recover from by compacting and resending. |
 
@@ -886,8 +886,9 @@ form, a map from provider id to a key string or credential object.
 
 File handling: state files are read only if they are regular files (not links), at most
 1 MiB, owned by the current user (Unix) and opened without following links. `auth.json`
-with group or other permission bits is repaired to mode 0600 when read; `providers.json`
-that is group- or world-writable is refused. Writes go to a temporary file that is synced
+with group or other read bits is repaired to mode 0600 when read; `providers.json`
+that is group- or world-writable is refused, and since 0.1.13 so is such an `auth.json`
+(what others could write is not trusted: a credential's entry can name a command to run). Writes go to a temporary file that is synced
 and renamed into place, then the directory is synced; `auth.json` is created with mode 0600
 and its mode is checked again after saving.
 
@@ -937,7 +938,9 @@ authorization code in place of the key completes a pending OAuth login.
 `login <provider> web` runs OAuth with PKCE (S256): a
 loopback listener (default redirect `http://localhost:1455/auth/callback`, callback host
 `127.0.0.1` or `DEXT_OAUTH_CALLBACK_HOST`, which must be loopback), the pending state
-saved owner-only, and the browser opened through the host's launcher hook.
+saved owner-only, and the browser opened through the host's launcher hook. Since 0.1.13
+only an `http:` or `https:` address is handed to the system's opener
+(`open_url_in_browser`).
 `login <provider> import` reads `external-auth.json`.
 
 The provider crate never spawns processes itself: the embedding program installs a secret

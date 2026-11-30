@@ -489,6 +489,8 @@ pub struct AppResult {
     /// by the step that adopts it.
     pub state: Option<Vec<u8>>,
     pub details: Option<Vec<u8>>,
+    /// A picture of what the result is about, for the model to see (`PICTURE_STATUS`).
+    pub picture: Option<Vec<u8>>,
     pub max_output: usize,
 }
 
@@ -1538,6 +1540,7 @@ fn numbered_lines(
 struct AppReceipt<'a> {
     patch: Option<&'a [u8]>,
     details: Option<&'a [u8]>,
+    picture: Option<&'a [u8]>,
     max_output: usize,
 }
 
@@ -1765,6 +1768,77 @@ before. External model/tool calls may already have run or been billed. Inspect c
 /// call reads as stopped, not as failed by itself, and the rest of its batch is not run.
 #[cfg(feature = "driver")]
 pub const STOPPED_STATUS: &str = "interrupted";
+/// The status of a result that came with a picture (an app's answer: a screenshot): the
+/// object its `artifact` names is that picture, a JPEG within `PICTURE_SIDE` and
+/// `PICTURE_BYTES`, kept with the result as cut-off output is. A request shows the newest
+/// few to a model that takes images (`shape::pictured`); to any other, and once newer
+/// ones have come, the result is its text alone.
+#[cfg(feature = "driver")]
+pub const PICTURE_STATUS: &str = "picture";
+/// The longest side of a result's picture, in pixels (larger, a provider scales it down
+/// itself, or refuses it), and its most bytes.
+#[cfg(feature = "driver")]
+pub const PICTURE_SIDE: u32 = 1568;
+#[cfg(feature = "driver")]
+pub const PICTURE_BYTES: usize = 1024 * 1024;
+
+/// Why `bytes` cannot be a result's picture, or None when it can: a JPEG (its frame's
+/// size read from its header; its pixels are never decoded here) within the limits.
+#[cfg(feature = "driver")]
+pub(crate) fn picture_refusal(bytes: &[u8]) -> Option<String> {
+    if bytes.len() > PICTURE_BYTES {
+        return Some(format!(
+            "it is {} KiB, over {} KiB",
+            bytes.len() / 1024,
+            PICTURE_BYTES / 1024
+        ));
+    }
+    match jpeg_size(bytes) {
+        None => Some("it is not a JPEG".into()),
+        Some((width, height)) if width.max(height) > PICTURE_SIDE => Some(format!(
+            "it is {width}x{height} pixels, over {PICTURE_SIDE} on its longer side"
+        )),
+        Some(_) => None,
+    }
+}
+
+/// A JPEG's width and height, from its first frame header (SOF0-SOF2: baseline,
+/// extended or progressive); None for anything that does not read as a JPEG so far.
+#[cfg(feature = "driver")]
+pub(crate) fn jpeg_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !bytes.starts_with(&[0xff, 0xd8]) {
+        return None;
+    }
+    let mut at = 2;
+    loop {
+        let &[0xff, marker, high, low] = bytes.get(at..at + 4)?.first_chunk()? else {
+            return None;
+        };
+        // (A marker may be led up to by fill bytes.)
+        if marker == 0xff {
+            at += 1;
+            continue;
+        }
+        let length = usize::from(u16::from_be_bytes([high, low]));
+        if length < 2 {
+            return None;
+        }
+        let data = bytes.get(at + 4..at + 2 + length)?;
+        match marker {
+            0xc0..=0xc2 => {
+                let [_, h1, h0, w1, w0] = *data.first_chunk()?;
+                let size = (
+                    u32::from(u16::from_be_bytes([w1, w0])),
+                    u32::from(u16::from_be_bytes([h1, h0])),
+                );
+                return (size.0 > 0 && size.1 > 0).then_some(size);
+            }
+            // The scan begins: no frame header came before it.
+            0xda => return None,
+            _ => at += 2 + length,
+        }
+    }
+}
 /// Ends the recorded text of a command the user stopped (after what it printed).
 #[cfg(feature = "workspace-tools")]
 pub const STOPPED_RUN: &str =
@@ -2559,6 +2633,7 @@ impl Store {
             directories,
             state,
             details,
+            picture,
             max_output,
         } = answer;
         if !(1..=1024 * 1024).contains(&max_output)
@@ -2623,6 +2698,21 @@ impl Store {
                 }
             }
         }
+        // A picture that cannot be one is not kept, with a note: the result stays whole.
+        // Nor is one that comes with more text than the result holds: what is kept
+        // beside a result is then the whole of its text (`record_sealed`).
+        let picture = picture.filter(|_| success).filter(|bytes| {
+            let refusal = match content.len() > max_output {
+                true => Some("the result's text is too long to keep a picture with it".into()),
+                false => picture_refusal(bytes),
+            };
+            if let Some(why) = &refusal {
+                content.push_str(&format!(
+                    "\n[spindle: the picture is not shown to the model: {why}]"
+                ));
+            }
+            refusal.is_none()
+        });
         let recorded = Recorded {
             content,
             success,
@@ -2643,11 +2733,37 @@ impl Store {
             Some(AppReceipt {
                 patch: state.as_deref(),
                 details: details.as_deref(),
+                picture: picture.as_deref(),
                 max_output,
             }),
             None,
             None,
         )
+    }
+
+    /// A result's picture (`PICTURE_STATUS`; `digest`: its result's `artifact`) as
+    /// base64, or None when it is kept no longer, or is no picture: the result is then
+    /// its text alone.
+    #[cfg(feature = "driver")]
+    pub fn picture(&self, digest: &str) -> Option<String> {
+        self.picture_bytes(digest)
+            .map(|bytes| crate::protocol::base64_encode(&bytes))
+    }
+
+    /// `picture`, as its bytes.
+    #[cfg(feature = "driver")]
+    pub(crate) fn picture_bytes(&self, digest: &str) -> Option<Vec<u8>> {
+        if self.paused {
+            return None;
+        }
+        let bytes = self
+            .db
+            .prepare_cached(crate::artifact::STORED)
+            .ok()?
+            .query_row([digest], |row| crate::artifact::object_at(row, 0))
+            .ok()?;
+        (crate::artifact::object_digest(&bytes) == digest && picture_refusal(&bytes).is_none())
+            .then_some(bytes)
     }
 
     pub fn app_details(&self, attempt: &str) -> Result<Option<Vec<u8>>> {
@@ -3675,6 +3791,7 @@ impl Store {
     ) -> Result<DispatchOutcome> {
         let patch = app.as_ref().and_then(|app| app.patch);
         let details = app.as_ref().and_then(|app| app.details);
+        let picture = app.as_ref().and_then(|app| app.picture);
         let app_cap = app.as_ref().map(|app| app.max_output);
         let app = app.is_some();
         let Recorded {
@@ -3747,20 +3864,34 @@ impl Store {
                     .max(TURN_OUTPUT_FLOOR),
             )
         };
-        let artifact = if content.len() + trailer.len() > cap {
-            let stored = self
-                .begin_stage(&stage)
-                .and_then(|()| self.put_object(&stage, content.as_bytes()));
-            match stored {
-                Ok(digest) => Some(digest),
-                // A full store keeps only the window below.
-                Err(Error::Exhausted) => None,
-                Err(error) => return Err(error),
-            }
-        } else {
-            None
+        // What is kept beside the result (it has one such object): the whole of an output
+        // too long for it, else its picture.
+        let long = content.len() + trailer.len() > cap;
+        let kept = match long {
+            true => Some(content.as_bytes()),
+            false => picture,
         };
-        let mut content = fit_result(content, artifact.as_deref(), &trailer, cap);
+        let artifact = match kept {
+            Some(bytes) => {
+                let stored = self
+                    .begin_stage(&stage)
+                    .and_then(|()| self.put_object(&stage, bytes));
+                match stored {
+                    Ok(digest) => Some(digest),
+                    // A full store keeps only the window below (and no picture).
+                    Err(Error::Exhausted) => None,
+                    Err(error) => return Err(error),
+                }
+            }
+            None => None,
+        };
+        let pictured = !long && picture.is_some() && artifact.is_some();
+        let mut content = fit_result(
+            content,
+            artifact.as_deref().filter(|_| !pictured),
+            &trailer,
+            cap,
+        );
         if app_cap.is_some() && content.len() > cap {
             let mut end = cap;
             while !content.is_char_boundary(end) {
@@ -3775,7 +3906,11 @@ impl Store {
             metadata: dext_transcript::ToolResultMetadata {
                 status: Some(
                     status
-                        .unwrap_or(if success { "ok" } else { "error" })
+                        .unwrap_or(match success {
+                            true if pictured => PICTURE_STATUS,
+                            true => "ok",
+                            false => "error",
+                        })
                         .into(),
                 ),
                 artifact,

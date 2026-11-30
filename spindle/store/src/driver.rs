@@ -324,8 +324,9 @@ impl Step<'_> {
     /// Whether a refused request (or one whose connection dropped) is sent again, and
     /// after how long, announced with `ProviderRetry`; otherwise the turn stops with what
     /// the provider said. A refusal is sent again when it is transient, when the history
-    /// did not fit the model's window (compacted first) or when it states a lower output
-    /// limit (learned, and asked for). Drops require explicit resend consent and have
+    /// did not fit the model's window (compacted first), when it states a lower output
+    /// limit (learned, and asked for) or when it refuses the pictures the request showed
+    /// (sent again without them). Drops require explicit resend consent and have
     /// their own bounded backoff. Never the session's first request (nothing to send
     /// it again from) nor past the retry caps.
     pub fn backoff(&mut self, rejection: Rejection, attempts: &mut u32) -> Result<Backoff> {
@@ -339,10 +340,12 @@ impl Step<'_> {
         let plan_refused = dext_core::recovery::chatgpt_plan_refusal(&rejection.body).is_some()
             || zai_refusal(&rejection.body).is_some();
         let unreached = status == UNREACHED;
+        // Cloudflare's 520-527 (but 526, a bad certificate) say the provider behind it
+        // did not answer as it should, for now.
         let transient = !plan_refused
             && matches!(
                 status,
-                408 | 409 | 425 | 429 | 500 | 502 | 503 | 504 | 529 | UNREACHED
+                408 | 409 | 425 | 429 | 500 | 502 | 503 | 504 | 520..=525 | 527 | 529 | UNREACHED
             );
         // A refusal that states the model's output limit: remember it and ask for less.
         let lowered = (|| -> Result<bool> {
@@ -356,6 +359,17 @@ impl Step<'_> {
             let after = self.session_route(&config.provider, Some(&config.model))?;
             Ok(after.sent_tokens < sent)
         })()?;
+        // A refusal of images, of a request that showed a result's picture: the model
+        // takes none, whatever the catalog says. This driver shows it no more of them.
+        let blind = self
+            .driver
+            .showed_pictures
+            .load(std::sync::atomic::Ordering::Relaxed)
+            && refuses_images(status, &rejection.body);
+        if blind {
+            let config = self.settings()?;
+            self.driver.no_pictures = Some((config.provider, config.model));
+        }
         let said = clip(&rejection.body, 600);
         let said = if said.is_empty() {
             String::new()
@@ -374,7 +388,7 @@ impl Step<'_> {
                 http_error(status)
             ));
         }
-        if !(overflow || transient || lowered) || *attempts >= MAX_PROVIDER_RETRIES {
+        if !(overflow || transient || lowered || blind) || *attempts >= MAX_PROVIDER_RETRIES {
             let refused = plan_limit(&rejection.body).unwrap_or_else(|| http_error(status));
             return Err(format!(
                 "{refused}{said}. It was refused before any reply{tried}; `spindle retry` sends the request again.",
@@ -401,7 +415,7 @@ impl Step<'_> {
             ));
         }
         *attempts += 1;
-        let wait = if overflow || lowered {
+        let wait = if overflow || lowered || blind {
             Duration::ZERO
         } else if unreached {
             // A provider that is down: tried again soon, then the turn says so.
@@ -851,6 +865,7 @@ impl Step<'_> {
             directories: vec![],
             state: None,
             details: None,
+            picture: None,
             max_output: need.app.max_output,
         };
         let answer = match answer {
@@ -863,6 +878,7 @@ impl Step<'_> {
                 directories,
                 state,
                 details,
+                picture,
             } => crate::broker::AppResult {
                 content,
                 success: !failed,
@@ -872,6 +888,7 @@ impl Step<'_> {
                 directories,
                 state: state.map(|patch| patch.to_string().into_bytes()),
                 details: details.map(|details| details.to_string().into_bytes()),
+                picture,
                 max_output: need.app.max_output,
             },
             AppAnswer::Unknown(note) => result(app_tools::unknown_text(&note)),
@@ -1046,6 +1063,7 @@ impl Step<'_> {
             directories: vec![],
             state: None,
             details: None,
+            picture: None,
             max_output: app.max_output,
         };
         match self.store.record_app_answer(request, &app.helper, failed) {
@@ -2293,6 +2311,21 @@ impl Step<'_> {
                 Some(self.stage_workspace(stage, tree, files)?)
             }
         };
+        // The pictures that came with the prompt are kept, in a stage of their own (a
+        // store too full for one keeps none: later requests then show the text alone).
+        let fresh = std::mem::take(&mut self.driver.fresh_pictures);
+        if !fresh.is_empty() {
+            let kept = Stage {
+                id: format!("pictures-{command}-e{}", self.store.epoch()),
+                scope: SCOPE.into(),
+                owner_epoch: self.store.epoch(),
+            };
+            if self.store.begin_stage(&kept).is_ok() {
+                for (_, bytes) in &fresh {
+                    let _ = self.store.put_object(&kept, bytes);
+                }
+            }
+        }
         let committed = if let Some(root) = root {
             proposal.workspace = Some(root);
             self.store
@@ -2304,7 +2337,9 @@ impl Step<'_> {
                 .map_err(store_error)?
         };
         self.committed(committed, next);
-        self.emit(Event::Prompt { text: &prompt });
+        self.emit(Event::Prompt {
+            text: unpictured(&prompt),
+        });
         if let Some(next) = &proposal.state {
             self.emit_state(&prior_state, next, committed);
         }
@@ -3039,6 +3074,52 @@ pub(crate) fn is_prompt(message: &Message) -> bool {
         })
 }
 
+/// How many pictures come with one prompt at most (`Driver::attach_pictures`): those
+/// the user attached to their message. They stay in view until a later prompt brings its
+/// own, whatever the results in between picture.
+pub(crate) const ATTACHED_SHOWN: usize = 4;
+
+/// What a prompt's text ends with when pictures came with it: their digests, which
+/// `shape::pictured` reads back. The engine's own line: `unpictured` takes it off what a client
+/// is shown of the message.
+const PICTURES_LINE: &str = "\n\n[Shown with this message to a model that takes images: ";
+
+/// The line for pictures of these digests (none: no line).
+pub(crate) fn pictures_line(digests: &[String]) -> String {
+    match digests {
+        [] => String::new(),
+        digests => format!("{PICTURES_LINE}{}]", digests.join(" ")),
+    }
+}
+
+/// A prompt's text without its pictures line, and that line's digests.
+pub(crate) fn pictures_of(text: &str) -> Option<(&str, Vec<&str>)> {
+    let at = text.rfind(PICTURES_LINE)?;
+    let digests: Vec<&str> = text[at + PICTURES_LINE.len()..]
+        .strip_suffix(']')?
+        .split(' ')
+        .collect();
+    digests
+        .iter()
+        .all(|digest| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        })
+        .then_some((&text[..at], digests))
+}
+
+/// The digests of the pictures that came with a prompt of this text.
+pub(crate) fn attached(text: &str) -> Vec<&str> {
+    pictures_of(text).map_or(vec![], |(_, digests)| digests)
+}
+
+/// A prompt's text as its sender wrote it: without the engine's pictures line.
+pub(crate) fn unpictured(text: &str) -> &str {
+    pictures_of(text).map_or(text, |(written, _)| written)
+}
+
 const BAD_FILES: &str = "the files do not form a valid workspace (paths are relative, without \
      empty, `.` or `..` parts; a file cannot sit where a file or link already is)";
 
@@ -3314,6 +3395,17 @@ pub(crate) fn stated_output_limit(status: u16, body: &str, sent: u32) -> Option<
         .filter_map(|digits| digits.parse::<u32>().ok())
         .filter(|number| (1024..sent).contains(number))
         .max()
+}
+
+/// Whether a provider's refusal says the model takes no images (a route the catalog
+/// says takes them, on a model or a server that does not): a client error, or the 500 a
+/// local server answers with, that names them.
+pub(crate) fn refuses_images(status: u16, body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    matches!(status, 400 | 404 | 415 | 422 | 500)
+        && ["image", "vision", "multimodal", "multi-modal"]
+            .iter()
+            .any(|word| lower.contains(word))
 }
 
 pub fn describe_call(name: &str, input: &Value) -> String {
@@ -3722,11 +3814,41 @@ impl Step<'_> {
         state: &TurnContinuation,
         config: &Settings,
     ) -> Result<PreparedRequest<Vec<u8>>> {
-        self.env.request(
+        // The pictures the request shows are read as it is made (`shape::pictured`): none
+        // for a provider and model that refused them here (`backoff`).
+        let none = self
+            .driver
+            .no_pictures
+            .as_ref()
+            .is_some_and(|(provider, model)| {
+                *provider == config.provider && *model == config.model
+            });
+        let mut showed = false;
+        let request = self.env.request(
             state,
             config,
             self.learned(&config.provider, &config.model)?,
-        )
+            &mut |digest| {
+                let picture = match none {
+                    true => None,
+                    // (One that came with the prompt being started is not in the store
+                    // yet: `commit_start` keeps it once the turn is admitted.)
+                    false => self
+                        .driver
+                        .fresh_pictures
+                        .iter()
+                        .find(|(fresh, _)| fresh == digest)
+                        .map(|(_, bytes)| crate::protocol::base64_encode(bytes))
+                        .or_else(|| self.store.picture(digest)),
+                };
+                showed |= picture.is_some();
+                picture
+            },
+        );
+        self.driver
+            .showed_pictures
+            .store(showed, std::sync::atomic::Ordering::Relaxed);
+        request
     }
     fn remember_limit(&mut self, route: &Route, limit: u32) -> Result<()> {
         let bytes = self.store.metadata("output_limits").map_err(store_error)?;

@@ -31,6 +31,7 @@ const VERBS = {
   go: ['Go to', 'Going to', 'Went to'],
   open: ['Open', 'Opening', 'Opened'],
   click: ['Click', 'Clicking', 'Clicked'],
+  point: ['Point at', 'Pointing at', 'Pointed at'],
   type: ['Type into', 'Typing into', 'Typed into'],
   choose: ['Choose in', 'Choosing in', 'Chose in'],
   upload: ['Upload', 'Uploading', 'Uploaded'],
@@ -44,6 +45,8 @@ const VERBS = {
   start: ['Start', 'Starting', 'Started'],
 };
 const TENSE = { failed: 0, running: 1, done: 2 };
+/** Whether a click step only pointed (`hover`, quoted or not, as the engine reads it). */
+const pointing = (input) => String(input?.hover).trim().toLowerCase() === 'true';
 
 /** The tabs earlier steps told about: id -> {title, url} (a step that failed told
  * nothing). */
@@ -52,7 +55,8 @@ export function tabsFrom(steps) {
   for (const { name, input, result, failed } of steps) {
     if (typeof result !== 'string' || failed) continue;
     if (name === 'list_tabs') {
-      for (const match of result.matchAll(/^tab (\d+)\*?: (.*?) <([^>]+)>$/gm)) tabs.set(Number(match[1]), { title: match[2], url: match[3] });
+      // A tab the user looks at, or the thread's own behind it, is marked in brackets.
+      for (const match of result.matchAll(/^tab (\d+)(?: \([^)]*\))?: (.*?) <([^>]+)>$/gm)) tabs.set(Number(match[1]), { title: match[2], url: match[3] });
     } else if (name === 'read_page' || name === 'page_elements' || name === 'page_html') {
       const url = /^Address: (\S+)/m.exec(result)?.[1];
       const title = /^Title: (.*)$/m.exec(result)?.[1];
@@ -239,7 +243,7 @@ export function describe(name, input = {}, state = 'done', tabs = new Map(), par
     page_elements: () => say('read', 'parts'),
     page_html: () => say('read', 'HTML'),
     screenshot: () => say('picture', 'the tab'),
-    click: () => say('click', partShort(input?.ref, parts, 'on the page')),
+    click: () => say(pointing(input) ? 'point' : 'click', partShort(input?.ref, parts, 'on the page')),
     type: () => say('type', partShort(input?.ref, parts, 'a field')),
     select: () => (uploading(input).length
       ? say('upload', `${base(uploading(input)[0])}${uploading(input).length > 1 ? ` and ${uploading(input).length - 1} more` : ''}`)
@@ -298,7 +302,7 @@ function describeLong(name, input = {}, state = 'done', tabs = new Map(), parts 
       const p = { url: /^https?:/.test(url ?? '') ? url : null, title: null, domain: /^https?:/.test(url ?? '') ? domainOf(url) : null };
       return { label: say(input?.new_tab ? 'open' : 'go', p.domain ?? (url ? base(url) : 'a page')), ...p };
     }
-    case 'click': { const p = page(); const part = partWords(input?.ref, parts, null); return { label: say('click', `${part ? `${part} ` : ''}on ${p.where}`), ...p }; }
+    case 'click': { const p = page(); const part = partWords(input?.ref, parts, null); return { label: say(pointing(input) ? 'point' : 'click', `${part ? `${part} ` : ''}on ${p.where}`), ...p }; }
     case 'type': { const p = page(); return { label: say('type', `${partWords(input?.ref, parts, 'a field')} on ${p.where}`), ...p }; }
     case 'select': {
       const p = page();

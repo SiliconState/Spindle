@@ -282,7 +282,7 @@ checks its receipt before accepting more work.
 | Threads running at once | 4; a fifth run is refused with `four sessions are already running` |
 | Prompt and steering message size | 1 to 16384 bytes |
 | Messages waiting for a running turn | 32 |
-| Attachment upload | 8 MiB each, 32 per message, at most 64 MiB of a thread's uploads from the last day waiting to be attached (`HOST/sessions/ID/uploads`, removed after a day); the same for the host's own uploads for new threads (`HOST/uploads`) |
+| Attachment upload | 8 MiB each, 32 per message, at most 64 MiB of a thread's uploads from the last day waiting to be attached (`HOST/sessions/ID/uploads`, removed after a day); the same for the host's own uploads for new threads (`HOST/uploads`). Since 0.1.13 a model that takes images is shown what was attached to a message: the uploads a `say` names in `pictures`, or without that field the attached files that are JPEGs of at most 1568 pixels and 1 MiB as they are (the first four; see [API.md](API.md#pictures-with-a-prompt)). The host's own UI sends no `pictures`, so a larger photo attached there is a workspace file the model is told of, not shown; nor is anything shown with the message that starts a thread |
 | Receipts | kept a week (a deleted thread's for an hour), at most 8192 |
 
 Command kinds on `/api` are those of `/v1` plus the self-edit kinds `promote`,
@@ -373,7 +373,7 @@ served wrapped in a CSS `base` layer so a [skin](#host-skin) layer can sit over 
 | [`commands.js`](../spindle/store/ui/commands.js) | Typed commands recognized in the composer. |
 | [`terminal.js`](../spindle/store/ui/terminal.js) | Bounded ANSI renderer for live command output. |
 | [`text.js`](../spindle/store/ui/text.js) | Search, line diff, Markdown export and labels. |
-| [`theme.js`](../spindle/store/ui/theme.js) | Paper, Light, Dim or System theme (System is Light or Dim as the device is) and textured or plain background, remembered per screen. Dim is the dark theme, a soft charcoal; a screen that chose the old Dark gets Dim. |
+| [`theme.js`](../spindle/store/ui/theme.js) | Paper, Light, Dim, Dark or System theme (System is Light or Dim as the device is) and textured or plain background, remembered per screen. Dim is the soft dark theme, a warm charcoal; Dark (since 0.1.13) the deep one, a neutral near-black with Dim's accent. A screen that had chosen the first Dark, which showed as Dim meanwhile, gets this Dark. |
 | [`sw.js`](../spindle/store/ui/sw.js) | Service worker that only shows run notifications; no fetch handler, nothing cached, no push server. |
 | [`connect.html`](../spindle/store/ui/connect.html), [`connect-done.html`](../spindle/store/ui/connect-done.html), [`connect.js`](../spindle/store/ui/connect.js) | The one-click connect page (pairing first when needed, then Allow or Deny) and the page its tab lands on. |
 | [`manifest.webmanifest`](../spindle/store/ui/manifest.webmanifest), [`icon.svg`](../spindle/store/ui/icon.svg) | Home-screen installation. |

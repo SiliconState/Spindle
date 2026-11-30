@@ -30,10 +30,11 @@ const WASM_FAILURES = 3;
 /** `onCode(session, request, signal)` answers a script's Spindle call (the code-mode
  * bridge); `signal` ends with the command, so no call outlives it. `onStatus(state,
  * detail, kind)` tells a Linux's state, `kind` 'v86' or 'wasm' (told 'not started' once
- * the extension is found to carry it). `onRan(session, kind)`: a command of `session`
- * ran on `kind`'s Linux. `route`: 'auto' (linux-route.mjs decides), or 'v86' / 'wasm'
- * to send every command to that one, with no fallback (tests and benchmarks). */
-export function linuxRunner({ onStatus = () => {}, onCode = async () => ({ ok: false, error: 'no Spindle calls here' }), onRan = () => {}, route = 'auto' } = {}) {
+ * the extension is found to carry it). `onRun(session, kind, command)`: a command of
+ * `session` starts on `kind`'s Linux (again on v86 after the wasm Linux turned out to lack
+ * what it needs). `route`: 'auto' (linux-route.mjs decides), or 'v86' / 'wasm' to send
+ * every command to that one, with no fallback (tests and benchmarks). */
+export function linuxRunner({ onStatus = () => {}, onCode = async () => ({ ok: false, error: 'no Spindle calls here' }), onRun = () => {}, route = 'auto' } = {}) {
   const machines = {
     // preparing: a prepare() is making v86's saved state, and the machine goes when done.
     v86: { url: 'linux-worker.mjs', worker: null, idle: 0, preparing: false },
@@ -193,6 +194,12 @@ export function linuxRunner({ onStatus = () => {}, onCode = async () => ({ ok: f
       // A Stop while the image was looked for (runOn takes those from here).
       if (signal?.aborted) return { output: '', success: false, failure: 'the command was stopped before it ran' };
       if (route === 'wasm' && !(found && wasm)) return { output: '', success: false, failure: 'the wasm Linux is unavailable here' };
+      // Told as each run starts (the panel names the Linux in the step); never in its way.
+      const starting = (kind) => {
+        try {
+          onRun(session, kind, command);
+        } catch {}
+      };
       // A command that uses the packages and caches v86 keeps goes to v86, and so, in a
       // thread with network on (the wasm Linux has none), does one that may use it (a
       // program that connects, Python that does).
@@ -202,22 +209,21 @@ export function linuxRunner({ onStatus = () => {}, onCode = async () => ({ ok: f
         const id = ++next;
         sessions.set(id, { session, ended: new AbortController(), read, called: false });
         let result;
+        starting('wasm');
         try {
           result = await runOn('wasm', id, job, signal);
         } finally {
           sessions.get(id)?.ended.abort();
           sessions.delete(id);
         }
-        onRan(session, 'wasm');
         const compiled = files.some((file) => file.path.endsWith('.so'));
         if (route === 'wasm' || signal?.aborted || !wantsV86(result, { network: Boolean(network), compiled })) return told(result);
       }
       const id = ++next;
       sessions.set(id, { session, ended: new AbortController(), read, called: false });
+      starting('v86');
       try {
-        const result = await runOn('v86', id, job, signal);
-        onRan(session, 'v86');
-        return told(result);
+        return told(await runOn('v86', id, job, signal));
       } finally {
         sessions.get(id)?.ended.abort();
         sessions.delete(id);

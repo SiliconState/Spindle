@@ -26,6 +26,9 @@ const FEATURES: &[&str] = &[
     "events",
     "steering",
     "attachments",
+    // A `say` may bring `pictures`, and an app tool's answer a `picture` (what a model
+    // that takes images is shown).
+    "pictures",
     "revisions",
     "archive",
     "targets",
@@ -1111,7 +1114,14 @@ fn fields(kind: &str) -> &'static [&'static str] {
             "report",
             "expected_head",
         ],
-        "say" => &["session", "text", "attachments", "state", "expected_head"],
+        "say" => &[
+            "session",
+            "text",
+            "attachments",
+            "pictures",
+            "state",
+            "expected_head",
+        ],
         "state" => &["session", "patch", "expected_head"],
         "continue" => &["session", "expected_head", "until"],
         "retry" => &["session", "expected_head"],
