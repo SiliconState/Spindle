@@ -164,10 +164,15 @@ pub fn context_window(provider_id: &str, model: &str) -> Option<u64> {
     }
     install_host();
     // A spec without a window of its own falls back to the provider's; None means
-    // the catalog does not say, and the UI hides the gauge rather than guess.
+    // the catalog does not say, and the UI hides the gauge rather than guess. Read as
+    // the route reads it (a name the catalog says nothing of follows the model before
+    // it): the gauge shows the window compaction is sized from.
     let catalog = provider::load_provider_catalog().ok()?;
-    let window = provider::find_provider_profile(&catalog, provider_id)
-        .and_then(|profile| provider::resolve_model_spec(&profile, model).context_window);
+    let window = provider::find_provider_profile(&catalog, provider_id).and_then(|profile| {
+        let model = provider::normalize_provider_model_value(&profile, model);
+        let profile = crate::shape::following(profile, &model);
+        provider::resolve_model_spec(&profile, &model).context_window
+    });
     cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

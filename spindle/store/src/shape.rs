@@ -96,25 +96,106 @@ pub struct Route {
     pub contract: RequestContract,
     pub endpoint: String,
     pub model: String,
+    /// The model whose request rules this one takes (`provider::rules_model`): itself,
+    /// or the one it follows. Every rule that reads a model's name reads this one, so a
+    /// model no rule names yet is asked for as the model it follows is, whichever
+    /// provider's; the request still names `model`.
+    pub(crate) rules: String,
     pub(crate) learned_limit: Option<u32>,
 }
 
 impl Route {
-    #[cfg_attr(not(feature = "agent"), allow(dead_code))]
     pub fn new(
         profile: ProviderProfile,
         contract: RequestContract,
         endpoint: String,
         model: String,
     ) -> Self {
+        let rules = provider::rules_model(&profile, &model);
         Self {
             profile,
             contract,
             endpoint,
             model,
+            rules,
             learned_limit: None,
         }
     }
+}
+
+/// A model's family: its name with each version number one `#` (`gpt-6.1-sol` and
+/// `gpt-6.2-sol` are `gpt-#-sol`; `claude-opus-5` and `claude-opus-5-5`, `claude-opus-#`).
+pub(crate) fn family(model: &str) -> String {
+    let chars: Vec<char> = model.to_ascii_lowercase().chars().collect();
+    let mut out = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        if chars[at].is_ascii_digit() {
+            while at < chars.len()
+                && (chars[at].is_ascii_digit()
+                    || (chars[at] == '.' && chars.get(at + 1).is_some_and(char::is_ascii_digit)))
+            {
+                at += 1;
+            }
+            out.push('#');
+        } else {
+            out.push(chars[at]);
+            at += 1;
+        }
+    }
+    while out.contains("#-#") {
+        out = out.replace("#-#", "#");
+    }
+    out
+}
+
+/// A model's version numbers in order (`gpt-6.2-sol`: 6, 2), for the nearest sibling.
+fn version(model: &str) -> Vec<u64> {
+    model
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .map(|part| part.parse().unwrap_or(u64::MAX))
+        .collect()
+}
+
+/// The model of `model`'s family that `profile` has settings for and that is nearest
+/// to it, by its name: the newest that is not newer than it (the one before it), or the
+/// oldest where all are newer. What a model no entry names follows.
+pub(crate) fn sibling<'a>(profile: &'a ProviderProfile, model: &str) -> Option<&'a String> {
+    let wanted = family(model);
+    let at = version(model);
+    let kin = || {
+        profile
+            .model_specs
+            .keys()
+            .filter(|known| !known.eq_ignore_ascii_case(model) && family(known) == wanted)
+    };
+    let by_version = |a: &&String, b: &&String| version(a).cmp(&version(b)).then_with(|| b.cmp(a));
+    kin()
+        .filter(|known| version(known) <= at)
+        .max_by(by_version)
+        .or_else(|| kin().min_by(by_version))
+}
+
+/// `profile` for a request of `model`: a name its catalog says nothing of (one typed in
+/// by hand) follows the model before it in its family, where it has one, as a model a
+/// provider's list adds does. A model the catalog lists is as the catalog has it.
+pub(crate) fn following(mut profile: ProviderProfile, model: &str) -> ProviderProfile {
+    let key = model.to_ascii_lowercase();
+    let listed = profile.model_specs.contains_key(&key)
+        || profile.default_model.eq_ignore_ascii_case(model)
+        || profile
+            .models
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(model));
+    if !listed && let Some(nearest) = sibling(&profile, model).cloned() {
+        let entry = provider::ModelSpec {
+            follows: Some(nearest),
+            ..Default::default()
+        };
+        profile.model_specs.insert(key, entry);
+    }
+    profile
 }
 
 /// The route `profile` gives for `model`, against `base_url` (both as the host
@@ -127,14 +208,14 @@ pub(crate) fn route_with(profile: ProviderProfile, model: String, base_url: &str
         ));
     }
     let model = provider::normalize_provider_model_value(&profile, &model);
+    let profile = following(profile, &model);
     let contract = provider::effective_request_contract(&profile, base_url, &model);
-    Ok(Route {
-        endpoint: provider::provider_request_url(base_url, contract),
+    Ok(Route::new(
         profile,
         contract,
+        provider::provider_request_url(base_url, contract),
         model,
-        learned_limit: None,
-    })
+    ))
 }
 
 /// The route `profile` gives as it stands: `model`, or its default model, against its
@@ -241,14 +322,21 @@ pub(crate) fn chat_effort(route: &Route, level: Effort) -> String {
         .unwrap_or_else(|| levels[levels.len() - 1].clone())
 }
 
-// Profile-wide defaults are not hard limits: Dext fills them with 8,192.
+// Profile-wide defaults are not hard limits: Dext fills them with 8,192. A model that
+// follows another has that one's limit where its own entry states none.
 fn route_output_limit(route: &Route) -> Option<u32> {
-    let model = route.model.to_ascii_lowercase();
-    let declared = route
-        .profile
-        .model_specs
-        .get(&model)
-        .and_then(|spec| spec.max_output_tokens);
+    let mut name = route.model.to_ascii_lowercase();
+    let mut declared = None;
+    for _ in 0..5 {
+        let Some(spec) = route.profile.model_specs.get(&name) else {
+            break;
+        };
+        declared = spec.max_output_tokens;
+        let Some(next) = spec.follows.as_deref().filter(|_| declared.is_none()) else {
+            break;
+        };
+        name = provider::normalize_provider_model_value(&route.profile, next).to_ascii_lowercase();
+    }
     match (declared, route.learned_limit) {
         (Some(declared), Some(learned)) => Some(declared.min(learned)),
         (declared, learned) => declared.or(learned),
@@ -335,7 +423,7 @@ pub(crate) fn claude_thinking(model: &str) -> ClaudeThinking {
 pub(crate) fn binds_thinking(route: &Route) -> bool {
     route.contract == RequestContract::AnthropicMessages
         && route.endpoint.contains("api.anthropic.com")
-        && claude_thinking(&route.model) != ClaudeThinking::Budget
+        && claude_thinking(&route.rules) != ClaudeThinking::Budget
 }
 
 pub(crate) const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
@@ -359,7 +447,7 @@ pub(crate) struct Reasoning {
 /// default; `off` disables thinking where the model allows it and is its lowest effort
 /// where it does not.
 pub(crate) fn adaptive(route: &Route, effort: Effort) -> Result<Reasoning> {
-    let class = claude_thinking(&route.model);
+    let class = claude_thinking(&route.rules);
     let thinking = || {
         let mut thinking = json!({"type": "adaptive"});
         if binds_thinking(route) {
@@ -416,7 +504,7 @@ pub(crate) fn adaptive(route: &Route, effort: Effort) -> Result<Reasoning> {
             "this model always thinks: adaptive thinking at effort low".into(),
             "think low".into(),
         ),
-        (_, Effort::Off) if provider::is_claude_haiku_5_5_model(&route.model) => {
+        (_, Effort::Off) if provider::is_claude_haiku_5_5_model(&route.rules) => {
             let levels = provider::resolve_model_spec(&route.profile, &route.model).effort_levels;
             let sent = ["low", "medium", "high"]
                 .into_iter()
@@ -513,7 +601,7 @@ fn messages_effort_thinking(
 /// asked (Spindle's default is off, as a long chain can spend the whole answer cap with
 /// no text or calls, and three of those halt the turn).
 fn official_glm(route: &Route, effort: Effort) -> Reasoning {
-    let always = provider::is_glm_5_3_model(&route.model);
+    let always = provider::is_glm_5_3_model(&route.rules);
     let (answer, _, _) = output_tokens(route, Effort::Default);
     let off = |label: &str| Reasoning {
         fields: vec![("thinking", json!({"type": "disabled"}))],
@@ -587,6 +675,9 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
         route.contract.api_provider(),
         &route.endpoint,
     );
+    // Ollama (found on the user's computer) says which of its models think, refuses an
+    // effort for one that does not, and turns thinking off with `none`.
+    let ollama = local && route.profile.id == "ollama";
     let off = json!({"type": "disabled"});
     let (answer, _, _) = output_tokens(route, Effort::Default);
     let plain = |fields, label: &str, short: &str| {
@@ -606,9 +697,9 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
             Ok(official_glm(route, effort))
         }
         (RequestContract::AnthropicMessages, effort)
-            if official_kimi(route) && provider::is_kimi_adaptive_model(&route.model) =>
+            if official_kimi(route) && provider::is_kimi_adaptive_model(&route.rules) =>
         {
-            let default = if route.model == "kimi-for-coding" { "max" } else { "high" };
+            let default = if route.rules == "kimi-for-coding" { "max" } else { "high" };
             messages_effort_thinking(route, effort, "adaptive", default, "high")
         }
         // GLM's endpoint thinks by default and a long chain can spend the whole answer
@@ -619,7 +710,7 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
             "think off",
         ),
         (RequestContract::AnthropicMessages, effort)
-            if claude_thinking(&route.model) != ClaudeThinking::Budget =>
+            if claude_thinking(&route.rules) != ClaudeThinking::Budget =>
         {
             adaptive(route, effort)
         }
@@ -667,7 +758,7 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
             level,
         ) if level != Effort::Default
             && !deepseek
-            && !local
+            && (!local || ollama)
             && !provider::resolve_model_spec(&route.profile, &route.model).reasoning =>
         {
             Err(format!(
@@ -706,6 +797,11 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
                 short: format!("think {sent}"),
             })
         }
+        (RequestContract::OpenAiChatCompletions, Effort::Off) if ollama => plain(
+            vec![("reasoning_effort", json!("none"))],
+            "thinking off",
+            "think off",
+        ),
         (RequestContract::OpenAiChatCompletions, Effort::Off) if local => plain(
             vec![("chat_template_kwargs", json!({"enable_thinking": false}))],
             "thinking off",
@@ -715,8 +811,8 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
             plain(vec![], "provider default", "default")
         }
         (RequestContract::OpenAiChatCompletions, Effort::Off)
-            if provider::is_gpt_6_sol_or_luna_model(&route.model)
-                || route.model.eq_ignore_ascii_case("gpt-6.1-terra") =>
+            if provider::is_gpt_6_sol_or_luna_model(&route.rules)
+                || route.rules.eq_ignore_ascii_case("gpt-6.1-terra") =>
         {
             plain(vec![("reasoning_effort", json!("none"))], "thinking off", "think off")
         }
@@ -731,7 +827,7 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
                 ("reasoning_effort", json!(sent)),
                 ("max_tokens", json!(answer + allowance)),
             ];
-            if local {
+            if local && !ollama {
                 fields.push(("chat_template_kwargs", json!({"enable_thinking": true})));
             }
             Ok(Reasoning {
@@ -762,7 +858,7 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
             } else if level != Effort::Off && !levels.is_empty() {
                 chat_effort(route, level)
             } else {
-                provider::chatgpt_reasoning_effort(&route.model, level.provider())
+                provider::chatgpt_reasoning_effort(&route.rules, level.provider())
                     .ok_or(format!(
                         "{} has no reasoning off switch; choose default, low, medium, high, xhigh or max",
                         route.model
@@ -1449,10 +1545,10 @@ pub(crate) fn request_body_for(
         RequestContract::AnthropicMessages => {
             let messages = {
                 let allow_empty_signature =
-                    official_kimi(route) && provider::is_kimi_adaptive_model(&route.model);
+                    official_kimi(route) && provider::is_kimi_adaptive_model(&route.rules);
                 let sanitized = wire::sanitize_anthropic_messages(
                     messages,
-                    !(provider::is_claude_haiku_5_5_model(&route.model) && effort == Effort::Off),
+                    !(provider::is_claude_haiku_5_5_model(&route.rules) && effort == Effort::Off),
                     allow_empty_signature,
                 );
                 wire::anthropic_messages(&sanitized, &mut image)
@@ -1471,7 +1567,7 @@ pub(crate) fn request_body_for(
             body
         }
         RequestContract::OpenAiChatCompletions => {
-            if !tools.is_empty() && provider::is_gpt_6_responses_tools_only_model(&route.model) {
+            if !tools.is_empty() && provider::is_gpt_6_responses_tools_only_model(&route.rules) {
                 return Err(format!(
                     "{} tool calling requires the Responses API; select an openai-responses route",
                     route.model
@@ -1539,7 +1635,13 @@ pub(crate) fn request_body_for(
                         .endpoint
                         .strip_suffix("/responses")
                         .is_some_and(|base| {
-                            provider::official_openai_responses_model(&route.profile, base, model)
+                            // (By the name the model's rules go by: one that follows
+                            // a Responses model is asked for its reasoning as that is.)
+                            provider::official_openai_responses_model(
+                                &route.profile,
+                                base,
+                                &route.rules,
+                            )
                         })
                 {
                     body["include"] = json!(["reasoning.encrypted_content"]);
@@ -1553,16 +1655,16 @@ pub(crate) fn request_body_for(
     }
     if route.contract == RequestContract::OpenAiChatCompletions
         && !tools.is_empty()
-        && provider::is_gpt_6_sol_or_luna_model(&route.model)
+        && provider::is_gpt_6_sol_or_luna_model(&route.rules)
     {
         body["reasoning_effort"] = json!("none");
     }
     if route.contract == RequestContract::OpenAiResponses
-        && provider::is_gpt_6_2_model(&route.model)
+        && provider::is_gpt_6_2_model(&route.rules)
     {
         place_responses_prefix(&mut body, &system);
     }
-    name_output_cap(route, model, &mut body);
+    name_output_cap(route, &route.rules, &mut body);
     if route.contract == RequestContract::AnthropicMessages
         && provider::resolve_model_spec(&route.profile, &route.model).prompt_cache
     {
@@ -2119,7 +2221,7 @@ pub(crate) fn code_model_request(
             );
             object.remove("max_tokens");
             object.remove("max_completion_tokens");
-            object.insert(chat_output_cap(route, &route.model).into(), json!(output));
+            object.insert(chat_output_cap(route, &route.rules).into(), json!(output));
         }
         RequestContract::OpenAiResponses
         | RequestContract::ChatGptResponses
@@ -2138,7 +2240,7 @@ pub(crate) fn code_model_request(
                 object.insert("max_output_tokens".into(), json!(output));
             }
             if route.contract == RequestContract::OpenAiResponses
-                && provider::is_gpt_6_2_model(&route.model)
+                && provider::is_gpt_6_2_model(&route.rules)
             {
                 place_responses_prefix(&mut body, system);
             } else {

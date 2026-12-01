@@ -657,13 +657,15 @@ try {
   // 5. A sign-in whose refresh fails: while its token is still good, a token endpoint that
   //    is down fails nothing; once the provider refuses the refresh token, the sign-in has
   //    ended, the turn says so, and the row asks to sign in again.
+  // Down from the sign-in on: the model list asked for right after it (with the token
+  // about to expire) refreshes nothing either.
+  issued.refreshMode = 'down';
   await panel.click('#settings');
   await unfoldProviders();
   await panel.click(`${row('subscription')} .provider-actions button`);
   await panel.until(`(() => { const t = document.querySelector('#toast')?.textContent ?? ''; return t.startsWith('Signed in') || null; })()`, { timeout: 60_000, what: 'signing in again' });
   await panel.eval(`document.querySelector('#settings-dialog').close()`);
   await choose('subscription');
-  issued.refreshMode = 'down';
   const downTurn = await newThreadSays('Token endpoint down.');
   const usedWhileDown = seen.responses.at(-1).headers.authorization;
   issued.refreshMode = 'refuse';

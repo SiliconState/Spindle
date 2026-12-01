@@ -11,7 +11,7 @@ use dext_transcript::turn::TurnContinuation;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -21,12 +21,30 @@ pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The providers an app offers its sessions: Dext's catalog format
 /// (`~/.dext/providers.json`), checked as Dext checks it. Holds no credentials.
-pub struct Catalog(ProviderCatalog);
+///
+/// What the app finds live (`set_found`: models a provider's own list names, model
+/// servers on the user's computer) is added over the app's own catalog, which stays as
+/// given, and every session reads the result from its next request on: the sessions
+/// share one `Catalog`.
+pub struct Catalog {
+    /// The app's catalog, as given.
+    own: Arc<ProviderCatalog>,
+    /// What sessions use: `own`, with what was found.
+    used: RwLock<Arc<ProviderCatalog>>,
+}
 
 impl Catalog {
+    fn new(catalog: ProviderCatalog) -> Self {
+        let own = Arc::new(catalog);
+        Self {
+            used: RwLock::new(own.clone()),
+            own,
+        }
+    }
+
     /// Dext's built-in providers.
     pub fn builtin() -> Self {
-        Self(provider::default_provider_catalog())
+        Self::new(provider::default_provider_catalog())
     }
 
     /// A catalog in Dext's format (its custom providers keep their order).
@@ -34,19 +52,32 @@ impl Catalog {
         let catalog: ProviderCatalog = serde_json::from_value(value.clone())
             .map_err(|error| format!("the provider catalog does not read as one: {error}"))?;
         provider::normalize_provider_catalog(catalog)
-            .map(Self)
+            .map(Self::new)
             .map_err(|error| format!("the provider catalog was refused: {error:#}"))
     }
 
-    /// The catalog itself (prices included).
-    pub(crate) fn provider_catalog(&self) -> &ProviderCatalog {
-        &self.0
+    /// Uses `found` (see `found.rs`) over the app's own catalog from now on: what an
+    /// earlier call added and this one does not name goes. Nothing changes when it is
+    /// refused.
+    pub fn set_found(&self, found: &Value) -> Result<()> {
+        let next = super::found::with_found(&self.own, found)?;
+        *self.used.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(next);
+        Ok(())
+    }
+
+    /// The catalog sessions use now (prices included).
+    pub(crate) fn provider_catalog(&self) -> Arc<ProviderCatalog> {
+        self.used
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The route `provider` gives for `model` (its default model when None).
     pub(crate) fn route(&self, provider: &str, model: Option<&str>) -> Result<shape::Route> {
-        let profile = provider::find_provider_profile(&self.0, provider).ok_or_else(|| {
-            let known: Vec<&str> = self.0.providers.iter().map(|p| p.id.as_str()).collect();
+        let catalog = self.provider_catalog();
+        let profile = provider::find_provider_profile(&catalog, provider).ok_or_else(|| {
+            let known: Vec<&str> = catalog.providers.iter().map(|p| p.id.as_str()).collect();
             format!("unknown provider `{provider}`; known: {}", known.join(", "))
         })?;
         shape::profile_route(profile, model)
@@ -55,13 +86,13 @@ impl Catalog {
     /// The whole catalog in Dext's format (normalized as it is used): what a relay
     /// or page reads endpoints and the active provider from. It holds no credentials.
     pub fn to_json(&self) -> Value {
-        serde_json::to_value(&self.0).unwrap_or(Value::Null)
+        serde_json::to_value(&*self.provider_catalog()).unwrap_or(Value::Null)
     }
 
     /// The catalog's models that accept images, as `provider/model` (for a refusal to name).
     pub(crate) fn image_models(&self) -> Vec<String> {
         let mut found = vec![];
-        for profile in &self.0.providers {
+        for profile in &self.provider_catalog().providers {
             let mut models = profile.models.clone();
             if !models.contains(&profile.default_model) {
                 models.push(profile.default_model.clone());
@@ -78,7 +109,7 @@ impl Catalog {
     /// Each provider with its default model, as `providers` lists them.
     pub fn providers_json(&self) -> Value {
         Value::Array(
-            self.0
+            self.provider_catalog()
                 .providers
                 .iter()
                 .map(|profile| {
@@ -121,7 +152,7 @@ impl Facts {
     pub(crate) fn spent(&self, store: &Store, save: bool) -> Result<crate::spend::UsageReport> {
         let report = lock(&self.spend).report(
             &mut ReadView::from_store(store),
-            Some(&self.catalog.0),
+            Some(&*self.catalog.provider_catalog()),
             None,
             save,
         )?;
@@ -150,7 +181,7 @@ impl Facts {
         let store = read()?;
         let report = crate::spend::HeldLedger::default().report(
             &mut ReadView::from_store(&store),
-            Some(&self.catalog.0),
+            Some(&*self.catalog.provider_catalog()),
             None,
             false,
         )?;
@@ -178,9 +209,9 @@ impl Facts {
             .sum()
     }
 
-    /// The catalog (prices included).
-    pub(crate) fn catalog_ref(&self) -> &ProviderCatalog {
-        &self.catalog.0
+    /// The catalog sessions use now (prices included).
+    pub(crate) fn catalog_now(&self) -> Arc<ProviderCatalog> {
+        self.catalog.provider_catalog()
     }
 
     /// Keeps `calls` (a set-aside store's requests of unknown outcome, `aside` naming
@@ -339,7 +370,7 @@ impl driver::Env for Facts {
         };
         let report = self.spent(store, false)?;
         let refused = crate::spend::refusal(
-            Some(&self.catalog.0),
+            Some(&*self.catalog.provider_catalog()),
             max,
             request,
             &report,
@@ -347,7 +378,8 @@ impl driver::Env for Facts {
         );
         // Sent: until it is counted, its worst case counts for the rest of the tree.
         if refused.is_none() {
-            let worst = crate::spend::prepared_worst(Some(&self.catalog.0), request);
+            let worst =
+                crate::spend::prepared_worst(Some(&*self.catalog.provider_catalog()), request);
             self.publish(report.budget_spent() + worst.unwrap_or(0.0));
         }
         Ok(refused)

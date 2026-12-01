@@ -1021,9 +1021,13 @@ pub(crate) fn builtin_pricing(provider: &str, model: &str) -> Option<ModelPricin
 /// an OpenAI (or ChatGPT-route) Responses model whose input exceeds 272,000 tokens is
 /// billed at twice the input/cache rates and 1.5 times the output rate, unless the
 /// price was overridden (environment, or a catalog price that is not the built-in one).
+/// `rules` is the name the model's rules go by (`provider::rules_model`: the model it
+/// follows, or its own): a model that follows another is billed in that one's tiers,
+/// at its own price.
 pub(crate) fn long_context(
     provider: &str,
     model: &str,
+    rules: &str,
     usage: &Usage,
     pricing: ModelPricing,
     overridden: bool,
@@ -1031,7 +1035,7 @@ pub(crate) fn long_context(
     let tiered = matches!(
         provider::canonical_provider_id(provider).as_str(),
         "openai" | "chatgpt"
-    ) && provider::is_openai_responses_model(model)
+    ) && provider::is_openai_responses_model(rules)
         && usage.total_input_tokens() > LONG_CONTEXT_TOKENS
         && !overridden
         && builtin_pricing(provider, model).as_ref() == Some(&pricing);
@@ -1087,19 +1091,26 @@ pub(crate) fn price(
     {
         return (Billing::Priced, cost);
     }
-    let pricing = catalog
-        .and_then(|catalog| provider::find_provider_profile(catalog, provider))
-        .and_then(|profile| provider::resolve_model_spec(&profile, model).pricing);
+    let profile = catalog.and_then(|catalog| provider::find_provider_profile(catalog, provider));
+    let pricing = profile
+        .as_ref()
+        .and_then(|profile| provider::resolve_model_spec(profile, model).pricing);
     let Some(pricing) = pricing else {
         return match wire {
             Some(cost) => (Billing::Priced, cost),
             None => (Billing::Unpriced, 0.0),
         };
     };
+    // The price is the model's own; the tiers it is billed in are those of the model it
+    // follows (the rules that read a model's name read the followed one).
+    let rules = profile.as_ref().map_or_else(
+        || model.to_string(),
+        |profile| provider::rules_model(profile, model),
+    );
     let (pricing, overridden) = priced_by_env(&pricing);
-    let mut rates = long_context(provider, model, usage, pricing, overridden);
+    let mut rates = long_context(provider, model, &rules, usage, pricing, overridden);
     if contract == RequestContract::AnthropicMessages.as_str()
-        && provider::is_claude_haiku_5_5_model(model)
+        && provider::is_claude_haiku_5_5_model(&rules)
         && usage.total_input_tokens() > 100_000
         && !overridden
         && builtin_pricing("anthropic", model).as_ref() == Some(&rates)

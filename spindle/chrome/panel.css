@@ -635,6 +635,14 @@ details[open] > summary > .chev { transform: rotate(90deg); }
 .provider-actions .icon-button.out { color: var(--error); }
 .provider-state { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .provider-key { flex-basis: 100%; display: flex; gap: 6px; padding: 0 4px 8px 18px; }
+.provider-warn { flex-basis: 100%; margin: 0; padding: 0 12px 8px 18px; font-size: 12px; line-height: 1.45; color: var(--ink-2); }
+.provider-warn.error { color: var(--error); }
+.provider-warn code { font-family: var(--mono); font-size: 11px; background: var(--terminal); padding: 0 3px; }
+.models-state { margin: 6px 0 0; }
+.models-state button { padding: 0; border: 0; background: none; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; }
+.local-heading { margin: 14px 0 6px; }
+.local-heading strong { display: block; color: var(--ink); font-size: 12px; }
+.fold-actions { display: flex; gap: 8px; padding: 8px 16px 4px; }
 .provider-key input { flex: 1; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); background: var(--input); font-size: 13px; }
 .provider-key button { min-height: 30px; padding: 0 10px; }
 /* Settings > Storage: a row each (a thread, the Linux snapshot, the rest): its name and

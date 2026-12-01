@@ -254,3 +254,56 @@ export async function shownPicture(bytes) {
     bitmap.close();
   }
 }
+
+// ---- Model servers on this computer (models.mjs looks at them) --------------------
+
+/** What Chrome is asked for to reach servers on this computer (any port). */
+export const THIS_COMPUTER = ['http://127.0.0.1/*', 'http://localhost/*'];
+
+/** The session rule (declarativeNetRequest) taking the Origin header off Spindle's own
+ * requests to servers on this computer: Ollama refuses any request from an extension's
+ * origin (403) unless its user lists it in OLLAMA_ORIGINS. Only requests Spindle itself
+ * makes match (`initiatorDomains`): a web page's request to the same server keeps its
+ * Origin, so no site gains anything. */
+export const ORIGIN_RULE = 7101;
+export const originRule = (extensionId) => ({
+  id: ORIGIN_RULE,
+  priority: 1,
+  action: { type: 'modifyHeaders', requestHeaders: [{ header: 'origin', operation: 'remove' }] },
+  condition: { requestDomains: ['127.0.0.1', 'localhost'], initiatorDomains: [extensionId], resourceTypes: ['xmlhttprequest', 'other'] },
+});
+
+/** Sets that rule while Chrome lets Spindle reach this computer (either address), and
+ * takes it off when it does not; says whether it is set. A session rule (gone when the
+ * browser closes or the extension is loaded anew): the background keeps it when either
+ * happens and when that leave changes, and a panel sees to it once more before anything
+ * is asked of a server on this computer (right after the leave is given, the background
+ * may not have heard). Nothing is written when it is as it should be. (A browser
+ * without the rules API sends Ollama its Origin: OLLAMA_ORIGINS then.) */
+export async function keepOriginRule() {
+  if (!chrome.declarativeNetRequest) return false;
+  try {
+    const [may, rules] = await Promise.all([
+      Promise.all(THIS_COMPUTER.map((origin) => chrome.permissions.contains({ origins: [origin] }))),
+      chrome.declarativeNetRequest.getSessionRules(),
+    ]);
+    const wanted = may.some(Boolean);
+    if (wanted !== rules.some((rule) => rule.id === ORIGIN_RULE)) {
+      await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [ORIGIN_RULE], addRules: wanted ? [originRule(chrome.runtime.id)] : [] });
+    }
+    return wanted;
+  } catch (error) {
+    console.warn('Spindle: model servers on this computer may refuse it:', error);
+    return false;
+  }
+}
+
+/** Whether `url` (a URL or text) is on this computer: localhost or a loopback address
+ * (as the engine counts a server local). */
+export function onThisComputer(url) {
+  let hostname;
+  try {
+    ({ hostname } = new URL(url));
+  } catch {}
+  return hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d+){3}$/.test(hostname ?? '');
+}

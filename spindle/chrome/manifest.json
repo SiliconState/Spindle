@@ -9,7 +9,7 @@
   "action": { "default_title": "Open Spindle" },
   "side_panel": { "default_path": "panel.html" },
   "background": { "service_worker": "background.js", "type": "module" },
-  "permissions": ["sidePanel", "offscreen", "scripting", "storage", "unlimitedStorage", "debugger", "downloads", "favicon"],
+  "permissions": ["sidePanel", "offscreen", "scripting", "storage", "unlimitedStorage", "debugger", "downloads", "favicon", "declarativeNetRequestWithHostAccess"],
   "optional_host_permissions": ["https://*/*", "http://*/*", "<all_urls>"],
   "sandbox": { "pages": ["preview.html"] },
   "content_security_policy": {

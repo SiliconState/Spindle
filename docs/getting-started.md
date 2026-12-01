@@ -47,7 +47,8 @@ shell history may keep. A provider's environment variable (for example
 missing) also works.
 
 Custom or local OpenAI-compatible endpoints are added to `~/.dext/providers.json`; see
-[engine.md](engine.md#provider-catalog).
+[engine.md](engine.md#provider-catalog). A model the catalog does not name yet: see
+[MODELS.md](MODELS.md).
 
 ## A first session
 

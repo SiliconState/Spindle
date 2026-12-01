@@ -1365,8 +1365,9 @@ impl Host {
         // Requests of the old store whose outcome is unknown may have been billed: they
         // stay counted (at their worst case) in the fresh one, as a native host keeps
         // them.
-        let set_aside = crate::spend::aside_calls(&mut self.view(), Some(self.facts.catalog_ref()))
-            .unwrap_or_default();
+        let set_aside =
+            crate::spend::aside_calls(&mut self.view(), Some(&*self.facts.catalog_now()))
+                .unwrap_or_default();
         // The held ledger, read whole from the old store (what earlier retries and
         // removed tasks left in it included), goes on in the fresh one.
         self.facts.spent(&self.store, false)?;
@@ -1803,8 +1804,9 @@ impl Host {
         Self::facts_of(&self.facts.catalog, provider, model, execution)
     }
 
-    /// `header_facts` from a catalog (for a nested request, while a command waits).
-    fn facts_of(
+    /// `header_facts` from a catalog (for a nested request, while a command waits, and
+    /// for the request listing a provider's models).
+    pub(crate) fn facts_of(
         catalog: &Catalog,
         provider: &str,
         model: &str,
@@ -2280,7 +2282,7 @@ impl Host {
         // Under a budget a summary that might not fit is not asked for (the digest
         // stands in), as a native host decides; its worst case is kept with it.
         let worst =
-            crate::spend::journal_request_worst(Some(self.facts.catalog_ref()), &wait.prepared);
+            crate::spend::journal_request_worst(Some(&*self.facts.catalog_now()), &wait.prepared);
         let budget = *lock(&self.facts.budget);
         if let Some(max) = budget {
             let fits = worst.is_some_and(|worst| {
@@ -3599,7 +3601,7 @@ impl Host {
         let mut uncertain = 0.0;
         task_spend(
             place.as_ref(),
-            self.facts.catalog_ref(),
+            &self.facts.catalog_now(),
             &mut calls,
             &mut uncertain,
         )

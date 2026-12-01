@@ -1039,6 +1039,28 @@ mod tests {
             ),
             (300_000.0 * 2.0 + 1_000.0 * 8.0) / 1e6,
         );
+        // A model that follows a tiered one is billed in its tiers, at its own price.
+        // (GPT-4.1 following a Sol is made up for this test: no catalog says so.)
+        let mut following = catalog();
+        following
+            .providers
+            .iter_mut()
+            .find(|profile| profile.id == "openai")
+            .unwrap()
+            .model_specs
+            .get_mut("gpt-4.1")
+            .unwrap()
+            .follows = Some("gpt-6.1-sol".into());
+        let (billing, usd) = price(
+            Some(&following),
+            "openai",
+            "gpt-4.1",
+            RequestContract::OpenAiResponses.as_str(),
+            false,
+            &chat,
+        );
+        assert_eq!(billing, Billing::Priced);
+        close(usd, (300_000.0 * 4.0 + 1_000.0 * 12.0) / 1e6);
     }
 
     #[test]

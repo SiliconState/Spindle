@@ -206,6 +206,16 @@ and navigation through large trees; `linux_warm.mjs` checks lazy v86 starts and 
 Linux runs a command; `linux_route.mjs` checks how a command is routed and when it runs again;
 `vault_host.mjs` checks sealing and passphrase handling for the host token;
 `engine_renew.mjs` checks old wasm memory is released and fresh sessions work.
+After 0.1.13, `models_found.mjs` (Node only) reads providers' own model lists in each form
+and looks at stand-in local servers, and `local_models.mjs` finds a scripted Ollama on
+127.0.0.1:11434 and talks to it (it is skipped when that port is taken). The Chrome suites
+look for model servers at their usual ports like any install does: on a machine that runs
+one (Ollama, LM Studio, llama.cpp at 127.0.0.1:8080), a suite finds it and asks it for its
+models, and a thread with no provider of its own set up would be sent to it.
+Run them in a network namespace of their own there, with only its loopback up (on Linux,
+`unshare -rn`, and Chrome given `--no-sandbox` inside it), so nothing reaches the real
+server; `extension_real.mjs` then needs the internet for its one check of a thread's
+network through Chrome, and can be run outside for it.
 `review_browser.mjs` covers contained/static previews and version choices,
 template/reparse sanitizing, WebRTC and DNS leakage checks with a positive netlog
 control, background task cards/reports, queued file messages (merged atomically in

@@ -12,6 +12,7 @@ import { EventParser, RemoteClient, requestId, worthRepeating } from '../../clie
 import { BUNDLE_MOST, MOVE, STEP_TEXT, Waiting, hostMoves, moveKey, said as sentence } from '../host-moves.mjs';
 import { connectAnswer, pkce } from '../signin.mjs';
 import { keepsSecrets } from '../shared.mjs';
+import { SERVERS, lookAt, notRunning as serverNotRunning, onThisComputer, readListing } from '../models.mjs';
 
 const tick = () => new Promise((done) => setImmediate(done));
 const deferred = () => {
@@ -38,6 +39,7 @@ const context = vm.createContext({
   // (Node draws no pictures: one stands for what the browser would make of a file.)
   shownPicture: async (bytes) => ({ picture: btoa(`shown-${bytes.length}`), width: 1 }), titleFrom, actionText, confirmMode, typedInput, sends, BROWSER: 'Chrome', storeRefusal,
   refusedAnswer, RemoteClient, requestId, worthRepeating, MOVE, STEP_TEXT, Waiting, hostMoves, sentence, BUNDLE_MOST, keepsSecrets,
+  SERVERS, lookAt, serverNotRunning, onThisComputer, readListing,
   read: async (store, key) => records.get(`${store}:${key}`),
   write: async (store, key, value) => records.set(`${store}:${key}`, value),
   writeDurably: async (store, key, value) => records.set(`${store}:${key}`, value),
@@ -3656,4 +3658,40 @@ assert.equal(sentence(Object.assign(new Error('busy: a command is running'), { k
   assert.equal(engine.running.has(fresh), false);
 }
 
-console.log('review-regressions passed: waiting messages kept on disk (until their turn has taken them; restored at start, held, unless taken), a message stopped before its turn began coming back held, a message to a thread that takes none refused at once, the tab a question is about named and pinned, an allowed action held to the page, part or dialog the question showed (refused before acting once the tab reloaded, moved on or shows another dialog; Auto looks nothing up for one that sends nothing), a message coming back (Take back, rewind, a failed send) only into its own thread\'s box, an unreadable Before acting asking, a script\'s question withdrawn when its command ends, icon buttons named Send asked about, moves rolled back after a lost first request and a refusal only a new key gets (never after a lost answer), a move back waiting on its own export, a snapshot holding threads as they are when it answers, the host /v1 client (event stream parsing and resuming, commands sent again with their request ID, bundles in and out), connect PKCE and its state, moves to the host and back cut at every step (one live copy each time), operation races, Before acting (Full, Auto, Ask; allowed, refused, ended), the Dim theme (the old Dark shows Dim), site secret headers checked (names, values, HTTPS only) and named to the package without their values, reset safety, early Stop, a message with files waiting for the turn to end, a turn stopped part way taking a reply (text alone) and Retry after a stopped step, gateway bounds/redirects (the extension store told as closed), IPv6, CDP body IDs, the debugging-bar veto kept (for tabs vetoed at once too, and for actions without the debugger), Before acting kept when site access is taken back, Return asked about as Enter, one action per tab, uncertain actions unknown (engine, its document and the background), the point before a message found by halving in a long thread (the same words sent before, a compaction after it; Rewind reading on past a rewind) with the engine answering meanwhile');
+{
+  // The panel's first script (boot.js) copies two things, to act before any module is
+  // there: what opens the engine's document (shared.mjs `startEngine`) and the modules
+  // panel.mjs imports, with theirs. Each copy is the same as what it copies.
+  const file = (name) => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+  const boot = file('boot.js');
+  const asked = (text) => /createDocument\(\{([^}]*)\}\)/.exec(text)[1].replace(/\s+/g, ' ').trim();
+  assert.equal(asked(boot), asked(file('shared.mjs')), 'boot.js opens the engine\'s document as startEngine does');
+  const imports = (name) => [...file(name).matchAll(/^\s*(?:import|export)\s[^'"]*?from\s*['"](\.[^'"]+)['"]|^\s*import\s*['"](\.[^'"]+)['"]/gm)]
+    .map((match) => new URL(match[1] ?? match[2], new URL(name, 'file:///')).pathname.slice(1));
+  // (clients/js/*.mjs here are the build's clients/*.mjs.)
+  const source = (name) => (name.startsWith('clients/') ? `../clients/js/${name.slice('clients/'.length)}` : name === 'text.js' ? '../store/ui/text.js' : name);
+  const graph = new Set();
+  const walk = (name) => {
+    for (const next of imports(source(name)).map((path) => path.replace(/^(?:\.\.\/)*clients\/js\//, 'clients/').replace(/^(?:\.\.\/)*store\/ui\//, ''))) {
+      if (!graph.has(next)) { graph.add(next); walk(next); }
+    }
+  };
+  walk('panel.mjs');
+  const preloaded = [...boot.slice(boot.indexOf('for (const module of [')).matchAll(/'([^']+\.m?js)'/g)].map((match) => match[1]);
+  assert.deepEqual([...preloaded].sort(), [...graph].sort(), 'boot.js names the modules panel.mjs imports, and theirs');
+  assert.match(file('panel.html'), /<meta charset="utf-8">\n<script src="boot\.js"><\/script>/, 'boot.js is the page\'s first script');
+  // The engine's worker starts once every module it needs is fetched, and a module is
+  // found only when the one importing it has been: it names them all itself, so they
+  // are fetched in one round.
+  const needed = new Set();
+  const reach = (name) => {
+    for (const next of imports(source(name)).map((path) => path.replace(/^(?:\.\.\/)*clients\/js\//, 'clients/').replace(/^(?:\.\.\/)*store\/ui\//, ''))) {
+      if (!needed.has(next)) { needed.add(next); reach(next); }
+    }
+  };
+  reach('engine-worker.mjs');
+  const named = new Set(imports('engine-worker.mjs'));
+  assert.deepEqual([...needed].filter((name) => !named.has(name)), [], 'engine-worker.mjs names every module it needs');
+}
+
+console.log('review-regressions passed: the panel\'s first script in step with what it copies, waiting messages kept on disk (until their turn has taken them; restored at start, held, unless taken), a message stopped before its turn began coming back held, a message to a thread that takes none refused at once, the tab a question is about named and pinned, an allowed action held to the page, part or dialog the question showed (refused before acting once the tab reloaded, moved on or shows another dialog; Auto looks nothing up for one that sends nothing), a message coming back (Take back, rewind, a failed send) only into its own thread\'s box, an unreadable Before acting asking, a script\'s question withdrawn when its command ends, icon buttons named Send asked about, moves rolled back after a lost first request and a refusal only a new key gets (never after a lost answer), a move back waiting on its own export, a snapshot holding threads as they are when it answers, the host /v1 client (event stream parsing and resuming, commands sent again with their request ID, bundles in and out), connect PKCE and its state, moves to the host and back cut at every step (one live copy each time), operation races, Before acting (Full, Auto, Ask; allowed, refused, ended), the Dim theme (the old Dark shows Dim), site secret headers checked (names, values, HTTPS only) and named to the package without their values, reset safety, early Stop, a message with files waiting for the turn to end, a turn stopped part way taking a reply (text alone) and Retry after a stopped step, gateway bounds/redirects (the extension store told as closed), IPv6, CDP body IDs, the debugging-bar veto kept (for tabs vetoed at once too, and for actions without the debugger), Before acting kept when site access is taken back, Return asked about as Enter, one action per tab, uncertain actions unknown (engine, its document and the background), the point before a message found by halving in a long thread (the same words sent before, a compaction after it; Rewind reading on past a rewind) with the engine answering meanwhile');

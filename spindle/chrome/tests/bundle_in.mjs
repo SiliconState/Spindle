@@ -24,6 +24,12 @@ const server = http.createServer((request, response) => {
   const parts = [];
   request.on('data', (part) => parts.push(part));
   request.on('end', () => {
+    // What Spindle asks of a server on this computer before sending (its model list) is
+    // not a model request.
+    if (request.method !== 'POST') {
+      response.writeHead(404).end();
+      return;
+    }
     requests.push(Buffer.concat(parts).toString());
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     for (const part of [{ choices: [{ index: 0, delta: { content: 'reply from the browser' } }] }, { choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] }]) {

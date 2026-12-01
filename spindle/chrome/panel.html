@@ -2,6 +2,7 @@
 <html lang="en" data-theme="paper">
 <head>
 <meta charset="utf-8">
+<script src="boot.js"></script>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#f6f2e9">
 <title>Spindle</title>
@@ -169,6 +170,10 @@
       <div class="fold-body">
         <p class="fold-note">Keys stay in this browser, encrypted, and go only to their provider.</p>
         <ul id="providers" class="list-card" aria-label="Providers"></ul>
+        <p id="models-state" class="fold-note models-state"></p>
+        <p class="fold-note local-heading" title="Model servers on this computer"><strong>Local</strong> Ollama, LM Studio, llama.cpp: their models, no key; Spindle sends nothing elsewhere.</p>
+        <ul id="local-servers" class="list-card" aria-label="Local model servers (on this computer)"></ul>
+        <div class="fold-actions"><button id="local-look" type="button" title="Look for Ollama, LM Studio and llama.cpp on this computer">Look for local models</button></div>
         <div class="list-card sub-rows">
           <details class="subfold" data-fold="vault">
             <summary><span class="sub-icon" data-icon="lock"></span><span class="fold-title">Passphrase</span><span class="fold-state" id="vault-summary"></span></summary>

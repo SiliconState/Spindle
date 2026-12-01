@@ -140,6 +140,9 @@ export interface Runner {
 
 export declare function remoteRunner(options: { url: string; token: string; fetch?: typeof fetch }): Runner;
 
+/** A model a list names (see `setFound`). */
+export interface FoundModel { id: string; context_window?: number; max_output_tokens?: number; image_input?: boolean; tools?: boolean; reasoning?: boolean }
+
 export interface EmbeddedOptions {
   /** The package's wasm-bindgen module, running: a runtime's `wasm` (runtime.mjs). */
   wasm: unknown;
@@ -244,6 +247,12 @@ export declare class EmbeddedClient {
   catalog(): { active_provider?: string; providers: { id: string; base_url: string; request_contract?: string; default_model?: string; models?: string[] }[] } & Record<string, unknown>;
   /** The efforts `provider`'s `model` takes, `default` first; `label` says what a request on that route asks for. */
   efforts(provider: string, model: string): { effort: NonNullable<SessionSettings['effort']>; label: string; short: string }[];
+  /** Adds what the app found live over its catalog (models a provider's own list names,
+   * model servers on the user's computer); every session uses it from its next request
+   * on. Returns the catalog now used. */
+  setFound(found: { models?: Record<string, FoundModel[]>; local?: { id: string; name?: string; base_url?: string; models: FoundModel[] }[] }): ReturnType<EmbeddedClient['catalog']>;
+  /** `provider`'s own model list (its JSON body), asked with the app's credentials. */
+  listModels(provider: string, options?: { signal?: AbortSignal }): Promise<{ provider: string; contract: string; body: unknown }>;
   call(method: string, params?: Record<string, unknown>): Promise<any>;
   info(): Promise<{ api_version: number; transport: 'embedded'; features: string[]; version: string; schema: number }>;
   providers(): Promise<{ providers: { id: string; name: string; model: string; contract: string }[] }>;

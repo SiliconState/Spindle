@@ -35,6 +35,47 @@ your key.
   source and the GitHub release zips also offer **ChatGPT (Codex)**, the sign-in through
   the Codex CLI's client and the Codex backend; the Chrome Web Store build
   (`SPINDLE_STORE=1 chrome/build.sh`) leaves it out.
+- **Models from each provider's own list.** Once a provider has your key or sign-in,
+  Spindle asks it for its model list (when you save the key or sign in, then once a day;
+  Settings, Providers, **Ask now** asks again), with that same key and nothing else, and
+  adds the models its built-in list lacks: a model released after this version is there
+  the day your provider offers it. A new model follows the model before it in its
+  family (the Sol that comes after `gpt-6.2-sol`, whenever OpenAI releases one, follows
+  it): Spindle asks for it exactly as it asks for that model, whichever the provider, and
+  it takes that model's efforts, limits and what it accepts, with what the list says on
+  top (its context, pictures). Never its price: its cost is not counted until a catalog
+  states it. A model name you type in the model box follows the same way. ChatGPT,
+  signed in, lists what your plan offers: when that lacks the model new threads would
+  use, they use the first your plan lists instead. A provider that gives no list keeps
+  the built-in one, and a list goes with its key or sign-in when you remove it. A model
+  that must be asked for in a new way (its release notes say) needs a Spindle that knows
+  how; docs/MODELS.md is how any model is added, in a providers.json or in Spindle.
+- **Local models: Ollama, LM Studio, llama.cpp** (servers on this computer), on Windows,
+  macOS and Linux alike. Settings, Providers, Local, **Look for local models** asks
+  Chrome once to reach this computer's own addresses (127.0.0.1 and localhost, any
+  port), then looks at Ollama (127.0.0.1:11434), LM Studio (127.0.0.1:1234) and
+  llama.cpp's llama-server (127.0.0.1:8080), and at any provider of an imported
+  providers.json on this computer that takes no key. Each one running becomes a provider
+  of its own, with the models it has (not embedding models), what each can do (pictures,
+  thinking) and the context it runs with: no key, no cost, and Spindle sends nothing
+  anywhere else (a model Ollama runs in its cloud is said to on its row). With no key or
+  sign-in set up, new threads use the server found (a provider list whose own provider
+  takes no key keeps that one). An Ollama model that cannot call
+  tools is not offered, and its row says so: Ollama refuses a request carrying tools for
+  it, and every Spindle request carries them. From then on Spindle looks again by itself
+  when the panel or the model page opens, and before sending to one (the look begins as
+  you write the message, so Send does not wait for it): a server that is not running is
+  said so, with how to start it, and nothing is sent; its models stay listed for when it
+  is back. It warns of a model given too little context for Spindle
+  (under 16K tokens: Ollama gives 4K on a machine with little memory unless Context
+  length is raised in its settings, or OLLAMA_CONTEXT_LENGTH set), on its row and when
+  sending to it. Ollama refuses requests from a browser extension's origin unless told
+  otherwise (OLLAMA_ORIGINS); Spindle's own requests to this computer go without an
+  Origin header instead (a `declarativeNetRequest` session rule, there only while
+  Spindle may reach this computer, matching only requests Spindle makes, so a web page's
+  requests keep theirs), and nothing needs setting in Ollama (where that rule is not at
+  work, the row says Ollama refused Spindle and what to set). A server on another
+  machine of your network: import a providers.json naming it.
 - **Current source versus releases.** This page describes the working tree. A zip from
   an older tag can differ; the product page keeps its download on the last published
   tag until a new release exists. The source/GitHub edition retains ChatGPT (Codex)
@@ -646,6 +687,9 @@ Then in Chrome:
    provider's row (Add … key) → paste → **Save** (or the sign-in button: Continue with
    ChatGPT). Chrome asks to let Spindle reach that provider's site; allow it. To use your
    Dext providers, first **Import providers.json** (Settings, Providers, Provider list).
+   For local models, start Ollama, LM Studio's server or llama-server, then **Look for
+   local models** (under Local) and allow Chrome to reach this computer; its models are in
+   the model page.
 5. Write in the box at the bottom and press Enter.
 
 Rebuilding into the same folder and pressing the extension's reload button on
@@ -661,6 +705,8 @@ from the folder's path).
 | `engine.html`, `engine.mjs` | an offscreen document (one per profile) | keeps the engine worker alive; carries page tool calls |
 | `engine-worker.mjs` | that document's Dedicated Worker | every thread: `EmbeddedClient` over the OPFS pool (a session stays open only while something uses it), credentials from the vault (`vault.mjs`), the thread index |
 | `vault.mjs` | the engine worker | credentials at rest: sealed with AES-GCM, optionally behind a passphrase |
+| `boot.js` | the panel, first | opens the engine's document at once when none is; with one, has the panel's modules fetched together |
+| `models.mjs` | the engine worker | models found live: each provider's own list read, the local servers looked at (Ollama, LM Studio, llama.cpp) |
 | `signin.mjs` | the panel (the sign-in tab), the engine worker (the tokens) | browser sign-in: PKCE, the redirect caught in its tab, code exchange and refreshes; Connect to your Spindle host the same way |
 | `host-moves.mjs` | the engine worker | moving a thread to your Spindle host and back, step by step, so it is live in exactly one place whenever the engine stops |
 | `linux-runner.mjs` | the engine worker | the runner for `bash`: starts and rests the Linux, hands it each command and its files |
@@ -673,7 +719,7 @@ from the folder's path).
 | `wasm-linux-worker.mjs` | a worker of its own | the wasm Linux, with linux-worker.mjs's messages: its image, a few commands at once |
 | `wasm-linux/` | that worker, and workers it starts | the wasm Linux's runtime (`machine.mjs` boots the kernel and starts a worker per task, `runner.mjs` runs commands and restarts a machine only to end a runaway, the virtio devices, v86's 9p server vendored) and, built in, its kernel and image; `guest/` is its agent and sandbox (Rust) |
 | `background.js` | the service worker | opens the panel from the toolbar; does every page tool's work (reading and, through Chrome's debugger, acting); serves the preview frame under its Connection-Allowlist, and a thread's PDFs (`/file/THREAD/PATH`, read from the engine) for Chrome's own viewer |
-| `shared.mjs` | panel, engine, background | the channel (a `BroadcastChannel`) and the extension's IndexedDB |
+| `shared.mjs` | panel, engine, background | the channel (a `BroadcastChannel`), the extension's IndexedDB, and this computer's addresses with the Origin rule for Spindle's requests to them |
 | `page-tools.mjs` | panel, engine, background | the page tools' definitions and the access they need |
 | `page.mjs`, `preview.html`, `preview.js` | the panel and `view.html`; the sandboxed preview frame | a workspace file made ready to show (its kind; a page with what it refers to put in; an SVG as a picture takes it), the frame a page runs in, downloads |
 | `documents.mjs` | the panel, `view.html` | a Word, Excel or PowerPoint file read from its parts and drawn as a static page |

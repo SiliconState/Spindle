@@ -399,6 +399,51 @@ export class EmbeddedClient extends Emitter {
    * `label` saying what a request on that route then asks for. */
   efforts(provider, model) { return JSON.parse(this.#embedded.efforts(provider, model)); }
 
+  /** Adds what the app found live over its catalog: `{models: {provider: [model]},
+   * local: [server]}`, each model `{id, context_window?, max_output_tokens?,
+   * image_input?, tools?, reasoning?}`, each server (one on the user's computer)
+   * `{id, name, base_url, models}`. A provider's list is its whole list, newest first:
+   * a new model follows its nearest known sibling (asked for as that one is, with its
+   * settings, not its price), and a default model the list lacks gives way to the
+   * first it names. A server's models
+   * make a provider taking no key (or, with the `id` of a catalog provider on this
+   * computer that takes none, are that provider's models). Every session uses it from
+   * its next request on; what an earlier call added and this one does not name goes.
+   * Returns the catalog now used. */
+  setFound(found) {
+    try {
+      return JSON.parse(this.#embedded.setFound(JSON.stringify(found ?? {})));
+    } catch (error) {
+      throw new SpindleError(error.code || 'invalid', error.message);
+    }
+  }
+
+  /** `provider`'s own model list: `{provider, contract, body}`, `body` the JSON it
+   * answered, asked with the app's credentials as a model request is (`credentials`). */
+  async listModels(provider, { signal } = {}) {
+    let request;
+    try {
+      request = JSON.parse(this.#embedded.modelsRequest(provider));
+    } catch (error) {
+      throw new SpindleError(error.code || 'invalid', error.message);
+    }
+    const headers = await this.#headers(request);
+    const response = await this.fetchImpl(request.endpoint, {
+      method: 'GET', headers: { ...headers, accept: 'application/json' }, credentials: 'omit',
+      redirect: 'error', cache: 'no-store', signal: signal ?? AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      // What it says back is kept and shown: a credential it echoes is taken out first.
+      const needles = needlesOf(secretsOf(Object.keys(request.auth ?? {}).map((name) => headers[name]).filter(Boolean)));
+      const text = scrubbed(await response.text().catch(() => ''), needles).replace(/\s+/g, ' ').slice(0, 200);
+      throw new SpindleError('failed', `${provider}'s model list answered HTTP ${response.status}${text ? `: ${text}` : ''}`);
+    }
+    const body = await response.json().catch(() => {
+      throw new SpindleError('failed', `${provider}'s model list is not JSON`);
+    });
+    return { provider: request.provider, contract: request.contract, body };
+  }
+
   /** Registers an app tool (as StdioClient's `tool`); sessions this client creates offer it.
    * Its `run(input, call)` learns whose call it is (`call.session`, the session's dir; a
    * task's call is named `tasks/KEY/...`) and when to stop: `call.signal` ends when the

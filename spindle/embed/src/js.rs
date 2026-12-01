@@ -256,6 +256,30 @@ impl JsEmbedded {
         self.inner.efforts(provider, model).to_string()
     }
 
+    /// Adds what the app found live over its catalog (JSON `{models: {provider: [model]},
+    /// local: [server]}`: models a provider's own list names, model servers on the
+    /// user's computer); every session uses it from its next request on. Returns the
+    /// catalog now used (as `catalog`). Nothing changes when it is refused.
+    #[wasm_bindgen(js_name = setFound)]
+    pub fn set_found(&self, found: &str) -> Result<String, JsValue> {
+        let found: serde_json::Value = serde_json::from_str(found)
+            .map_err(|error| refused(format!("the found models are not JSON: {error}")))?;
+        self.inner
+            .set_found(&found)
+            .map(|catalog| catalog.to_string())
+            .map_err(refused)
+    }
+
+    /// The request that lists `provider`'s models (a GET), as a model request's
+    /// authorization gives one (JSON `{kind: "authorize", endpoint, headers, auth, ...}`).
+    #[wasm_bindgen(js_name = modelsRequest)]
+    pub fn models_request(&self, provider: &str) -> Result<String, JsValue> {
+        self.inner
+            .models_request(provider)
+            .map(|request| request.to_string())
+            .map_err(refused)
+    }
+
     /// Session `dir` as a session bundle (bytes). Unless `keep`, the session moves: it
     /// closes here and its copy is sealed, continuing only where the bundle is imported
     /// (sealed before the bytes are handed out: `keep`, then `sealSession` once they are

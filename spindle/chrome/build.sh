@@ -85,9 +85,9 @@ else
     echo "no wasm-opt (SPINDLE_WASM_OPT, or on PATH): the engine wasm is left as Rust made it" >&2
     built_wasm_opt=null
 fi
-cp chrome/manifest.json chrome/background.js chrome/engine.html chrome/engine.mjs chrome/engine-worker.mjs \
+cp chrome/manifest.json chrome/background.js chrome/boot.js chrome/engine.html chrome/engine.mjs chrome/engine-worker.mjs \
     chrome/linux-frames.mjs chrome/linux-net.mjs chrome/linux-route.mjs chrome/linux-runner.mjs chrome/linux-worker.mjs chrome/linux-workspace.mjs \
-    chrome/wasm-linux-worker.mjs chrome/page-tools.mjs chrome/shared.mjs chrome/signin.mjs chrome/vault.mjs chrome/host-moves.mjs chrome/panel.html \
+    chrome/wasm-linux-worker.mjs chrome/page-tools.mjs chrome/shared.mjs chrome/signin.mjs chrome/vault.mjs chrome/host-moves.mjs chrome/models.mjs chrome/panel.html \
     chrome/panel.css chrome/panel.mjs chrome/steps.mjs chrome/page.mjs chrome/documents.mjs chrome/markdown.mjs chrome/zip.mjs chrome/view.html chrome/view.mjs chrome/preview.html \
     chrome/preview.js "$out/"
 cp -r "$linux" "$out/linux"

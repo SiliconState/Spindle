@@ -48,6 +48,8 @@ pub const FEATURES: &[&str] = &[
     // `pictures` on `prompt` and `picture` on an app tool's answer (what a model that
     // takes images is shown).
     "pictures",
+    // `set_found` and `models_request`: models found live, over the app's catalog.
+    "found_models",
 ];
 
 /// The `work` frame for work `id` of session `label` (a task's app call named as its
@@ -121,6 +123,14 @@ fn code_step(step: host::CodeStep) -> Value {
     }
 }
 
+/// Header names and values as a JSON object.
+fn pairs_object(pairs: Vec<(String, String)>) -> Map<String, Value> {
+    pairs
+        .into_iter()
+        .map(|(name, value)| (name, Value::String(value)))
+        .collect()
+}
+
 fn work_json(work: Work) -> Value {
     match work {
         Work::Authorize {
@@ -132,20 +142,14 @@ fn work_json(work: Work) -> Value {
             auth,
             claims,
         } => {
-            let object = |pairs: Vec<(String, String)>| {
-                pairs
-                    .into_iter()
-                    .map(|(name, value)| (name, Value::String(value)))
-                    .collect::<Map<String, Value>>()
-            };
             json!({
                 "kind": "authorize",
                 "provider": provider,
                 "model": model,
                 "endpoint": endpoint,
                 "contract": contract,
-                "headers": object(headers),
-                "auth": object(auth),
+                "headers": pairs_object(headers),
+                "auth": pairs_object(auth),
                 "key_slot": host::KEY_SLOT,
                 "claims": host::claims_json(&claims),
             })
@@ -422,6 +426,34 @@ impl Embedded {
     /// The provider catalog these sessions use (`Catalog::to_json`).
     pub fn catalog(&self) -> Value {
         self.catalog.to_json()
+    }
+
+    /// Adds what the app found live (models a provider's own list names, model servers
+    /// on the user's computer; see `found.rs`) over its own catalog. Every session uses
+    /// it from its next request on; the catalog now used comes back.
+    pub fn set_found(&self, found: &Value) -> Result<Value, String> {
+        self.catalog.set_found(found)?;
+        Ok(self.catalog())
+    }
+
+    /// The request that lists `provider`'s models (a GET), as a model request's
+    /// authorization gives one (`kind` "authorize": its address, the headers it sends,
+    /// where the app's key goes), so the app adds its credentials as it does to a model
+    /// request. Spindle never sees a key.
+    pub fn models_request(&self, provider: &str) -> Result<Value, String> {
+        let route = self.catalog.route(provider, None)?;
+        let facts = Host::facts_of(&self.catalog, provider, &route.model, "models")?;
+        Ok(json!({
+            "kind": "authorize",
+            "provider": route.profile.id,
+            "model": route.model,
+            "endpoint": super::found::models_url(&route.profile.base_url, route.contract),
+            "contract": route.contract.as_str(),
+            "headers": pairs_object(facts.headers),
+            "auth": pairs_object(facts.auth),
+            "key_slot": host::KEY_SLOT,
+            "claims": host::claims_json(&facts.claims),
+        }))
     }
 
     /// The efforts `provider`'s `model` takes here, `default` first, each with what it

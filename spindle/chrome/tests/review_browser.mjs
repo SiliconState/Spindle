@@ -99,6 +99,11 @@ const server = http.createServer(async (request, response) => {
 <script>document.addEventListener('click', (event) => { if (event.target.closest('.card')) fetch('/card'); });</script>`);
     return;
   }
+  // What Spindle asks of a server on this computer (its model list) is no model request.
+  if (request.method !== 'POST') {
+    response.writeHead(404).end();
+    return;
+  }
   const parts = [];
   for await (const part of request) parts.push(part);
   requests += 1;
@@ -294,7 +299,7 @@ try {
   const tab = await open(browser, `http://127.0.0.1:${port}/page`);
   await page.eval(`(async () => { const shared = await import('./shared.mjs'); await shared.write('kv', 'pages', { reading: true, acting: true }); })()`);
   // Chrome tab IDs, unlike DevTools target IDs, come from the extension API.
-  const tabId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/page').id)`);
+  const tabId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/page')?.id)`, { what: 'the page in its tab' });
   replies.push({ for: 'wait on the page', tool: 'wait_for', input: { text: 'never arrives', seconds: 25, tab: tabId } });
   const waiting = await rpc('create', { provider: 'review', runner: 'none', text: 'wait on the page' });
   await page.eval(`document.querySelector('#home').click()`);
@@ -310,7 +315,7 @@ try {
   // A click whose target is covered (a banner over the page) is refused, not landed on the
   // banner; the tool says what covers it.
   const covered = await open(browser, `http://127.0.0.1:${port}/covered`);
-  const coveredId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/covered').id)`);
+  const coveredId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/covered')?.id)`, { what: 'the page in its tab' });
   replies.push(
     { for: 'click the covered button', tool: 'page_elements', input: { tab: coveredId } },
     { for: 'click the covered button', from: (body) => ({ tool: 'click', input: { ref: /button \\"Go\\" \[([a-z]{3}\d+)\]/.exec(body)?.[1] ?? 'k0', tab: coveredId } }) },
@@ -328,7 +333,7 @@ try {
   // document) is listed with a ref, and clicking it reaches the script; pointing at a
   // menu shows what it holds.
   const delegated = await open(browser, `http://127.0.0.1:${port}/delegated`);
-  const delegatedId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/delegated').id)`);
+  const delegatedId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/delegated')?.id)`, { what: 'the page in its tab' });
   let shownParts = '';
   let pointed = '';
   let followed = '';
@@ -367,7 +372,7 @@ try {
   // The tabs a turn opened close once it is done: one it opened, and one a page opened on
   // its click; one it kept open for the user stays, and so does the user's own tab.
   const opener = await open(browser, `http://127.0.0.1:${port}/opener`);
-  const openerId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/opener').id)`);
+  const openerId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/opener')?.id)`, { what: 'the page in its tab' });
   replies.push(
     { for: 'open some tabs', tool: 'navigate', input: { url: `http://127.0.0.1:${port}/page?mine`, new_tab: true } },
     { for: 'open some tabs', tool: 'navigate', input: { url: `http://127.0.0.1:${port}/page?kept`, new_tab: true, keep_open: true } },
@@ -443,7 +448,7 @@ try {
   // A file the user attached goes into a site's file field (hidden behind its button), as
   // if picked in its dialog: the page reads the very bytes; no dialog opens.
   const upload = await open(browser, `http://127.0.0.1:${port}/upload`);
-  const uploadId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/upload').id)`);
+  const uploadId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/upload')?.id)`, { what: 'the page in its tab' });
   const uploadRef = (body) => /button \\"Upload resume\\" \[([a-z]{3}\d+)\]/.exec(body)?.[1] ?? 'k0';
   replies.push(
     { for: 'upload the resume', tool: 'page_elements', input: { tab: uploadId } },
@@ -1008,7 +1013,7 @@ try {
     await shown.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'plain.html shown' });
     const shownId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => (tab.url ?? '').includes('path=plain.html')).id)`);
     const plainPage = await open(browser, `http://127.0.0.1:${port}/page`);
-    const plainId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/page').id)`);
+    const plainId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/page')?.id)`, { what: 'the page in its tab' });
     replies.push(
       { for: 'read the shown file', tool: 'read_page', input: { tab: shownId } },
       { for: 'read the shown file', tool: 'read_page', input: { tab: shownId, find: 'plain' } },

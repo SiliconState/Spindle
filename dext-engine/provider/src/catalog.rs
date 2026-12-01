@@ -226,6 +226,12 @@ pub struct ModelSpec {
     pub reasoning_modes: Vec<String>,
     pub capabilities: ModelCapabilities,
     pub pricing: Option<ModelPricing>,
+    /// The model of this provider that this one is asked for as: a model added by name
+    /// (in a catalog, or found in the provider's own list) before any rule knows it takes
+    /// the request rules of the one it follows (which API, how reasoning is asked for)
+    /// and whatever of that one's settings it does not state itself. Never its price.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follows: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -412,6 +418,7 @@ pub(crate) fn openai_responses_model_specs(
                 prompt_cache: Some(true),
             },
             pricing: Some(pricing),
+            follows: None,
         };
     let gpt_5_6_efforts: &[&str] = if include_5_6_pro_mode {
         &["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -712,6 +719,66 @@ pub(crate) fn builtin_model_pricing(provider_id: &str, model: &str) -> Option<Mo
     }
 }
 
+/// A model added to the built-in catalog by one row (`ADDED_MODELS`).
+pub(crate) struct AddedModel {
+    /// The ids of the providers that offer it.
+    pub providers: &'static [&'static str],
+    pub model: &'static str,
+    /// The model of those providers it is asked for as and whose settings it takes
+    /// (`ModelSpec::follows`); listed right before it (lists run newest first).
+    pub follows: &'static str,
+    /// Dollars per million tokens: input, output, cached input, cache write. None: it
+    /// is unpriced (a budget refuses it) until its price is known.
+    pub price: Option<[f64; 4]>,
+    /// Where they are not those of the model it follows.
+    pub context_window: Option<u64>,
+    pub max_output_tokens: Option<u32>,
+}
+
+/// Every model added to the built-in catalog since the entries of
+/// `built_in_provider_profiles` were written: one row each, whichever provider's. A
+/// model released since that is asked for as an earlier one is (the same API, the same
+/// way of asking for reasoning) needs only its row here; one that is asked for in a new
+/// way needs its rules written too. How, and what to read in the provider's release
+/// notes first: spindle/docs/MODELS.md.
+pub(crate) const ADDED_MODELS: &[AddedModel] = &[];
+
+/// Adds `rows` to `profiles` (before their settings are filled in).
+fn add_models(profiles: &mut [ProviderProfile], rows: &[AddedModel]) {
+    for row in rows {
+        for profile in profiles
+            .iter_mut()
+            .filter(|profile| row.providers.contains(&profile.id.as_str()))
+        {
+            if profile
+                .models
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(row.model))
+            {
+                continue;
+            }
+            let at = profile
+                .models
+                .iter()
+                .position(|known| known.eq_ignore_ascii_case(row.follows))
+                .unwrap_or(0);
+            profile.models.insert(at, row.model.to_string());
+            profile.model_specs.insert(
+                row.model.to_ascii_lowercase(),
+                ModelSpec {
+                    follows: Some(row.follows.to_string()),
+                    pricing: row.price.map(|[input, output, read, write]| {
+                        model_pricing(input, output, read, write)
+                    }),
+                    context_window: row.context_window,
+                    max_output_tokens: row.max_output_tokens,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+}
+
 fn hydrate_builtin_model_specs(profiles: &mut [ProviderProfile]) {
     for profile in profiles {
         let provider_id = canonical_provider_id(&profile.id);
@@ -742,6 +809,13 @@ fn hydrate_builtin_model_specs(profiles: &mut [ProviderProfile]) {
         for model in profile.models.clone() {
             let normalized = model.to_ascii_lowercase();
             let mut spec = profile.model_specs.remove(&normalized).unwrap_or_default();
+            // A model that follows another is what its own entry states and no more:
+            // nothing is filled in by its name here (the price least of all). The rest
+            // is the followed model's, filled in by that one's name.
+            if spec.follows.is_some() {
+                profile.model_specs.insert(normalized, spec);
+                continue;
+            }
             spec.pricing = spec
                 .pricing
                 .or_else(|| builtin_model_pricing(&provider_id, &normalized));
@@ -791,8 +865,8 @@ fn chatgpt_codex_profile() -> ProviderProfile {
         api_provider: ApiProvider::ChatGpt,
         base_url: "https://chatgpt.com/backend-api/codex".to_string(),
         default_model: CODEX_DEFAULT_MODEL.to_string(),
-        models: ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]
-            .into_iter().map(str::to_string).chain(chatgpt_plan_models()).collect(),
+        // The same models as Sign in with ChatGPT.
+        models: chatgpt_plan_models(),
         env_vars: vec!["CHATGPT_ACCESS_TOKEN".to_string()],
         requires_api_key: true,
         login_url: Some("https://chatgpt.com".to_string()),
@@ -831,10 +905,14 @@ fn chatgpt_codex_profile() -> ProviderProfile {
     }
 }
 
-/// Baseline for Sign in with ChatGPT. The Codex lineup is separate: its documented
-/// releases do not establish eligibility with the plan route's `/v1/models` token.
+/// The models of Sign in with ChatGPT and of the Codex route, newest first, as ChatGPT's
+/// Codex backend listed them for paid plans (2026-11-30). An account's own list, which an
+/// app may ask for, can add to them or lack some (a free plan has no GPT-6.2).
 fn chatgpt_plan_models() -> Vec<String> {
     [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-terra",
         "gpt-6.1-sol",
         "gpt-6-astra",
         "gpt-6-sol",
@@ -864,6 +942,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
             prompt_cache: None,
         },
         pricing: None,
+        follows: None,
     };
     let glm_effort_spec = glm_spec(&["low", "high", "max"]);
     let kimi_spec = |context_window| ModelSpec {
@@ -985,11 +1064,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
                 "gpt-5.6-sol".to_string(),
             )]),
             model_defaults: ModelSpec::default(),
-            model_specs: {
-                let mut specs = openai_responses_model_specs(false, false);
-                specs.retain(|model, _| !matches!(model.as_str(), "gpt-6.2-sol" | "gpt-6.2-astra" | "gpt-6.1-terra"));
-                specs
-            },
+            model_specs: openai_responses_model_specs(false, false),
         },
         ProviderProfile {
             id: "openai".to_string(),
@@ -997,7 +1072,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
             display_name: "OpenAI API".to_string(),
             api_provider: ApiProvider::OpenAi,
             base_url: "https://api.openai.com".to_string(),
-            default_model: "gpt-5".to_string(),
+            default_model: "gpt-6.2-sol".to_string(),
             models: vec![
                 "gpt-6.2-sol".to_string(),
                 "gpt-6.2-astra".to_string(),
@@ -1059,7 +1134,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
             display_name: "Anthropic".to_string(),
             api_provider: ApiProvider::Anthropic,
             base_url: ANTHROPIC_BASE_URL.to_string(),
-            default_model: "claude-sonnet-4-6".to_string(),
+            default_model: "claude-sonnet-5-5".to_string(),
             models: vec![
                 "claude-sonnet-4-6".to_string(),
                 "claude-sonnet-5".to_string(),
@@ -1142,6 +1217,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
                             prompt_cache: Some(true),
                         },
                         pricing: None,
+                        follows: None,
                     },
                 ),
                 (
@@ -1161,6 +1237,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
                             prompt_cache: Some(true),
                         },
                         pricing: None,
+                        follows: None,
                     },
                 ),
             ]),
@@ -1171,7 +1248,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
             display_name: "Kimi Code".to_string(),
             api_provider: ApiProvider::Anthropic,
             base_url: KIMI_CODE_BASE_URL.to_string(),
-            default_model: "k3".to_string(),
+            default_model: "k3.1-pro".to_string(),
             models: vec![
                 "k3.1-pro".to_string(),
                 "k3.1-pro-highspeed".to_string(),
@@ -1211,6 +1288,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
                     prompt_cache: None,
                 },
                 pricing: None,
+                follows: None,
             },
             model_specs: HashMap::from([
                 ("k3".to_string(), kimi_spec(1_048_576)),
@@ -1292,6 +1370,7 @@ pub fn built_in_provider_profiles() -> Vec<ProviderProfile> {
             .map_or(0, |at| at + 1);
         profiles.insert(at, chatgpt_codex_profile());
     }
+    add_models(&mut profiles, ADDED_MODELS);
     hydrate_builtin_model_specs(&mut profiles);
     profiles
 }
@@ -1633,6 +1712,12 @@ pub(crate) fn merge_provider_profile_with_migrations(
         } else {
             model
         };
+        // What a model the catalog has an entry for follows is the catalog's to say: a
+        // save made while it followed another (before the rules knew its name) does
+        // not keep it following.
+        if builtin.model_specs.contains_key(&model) {
+            spec.follows = None;
+        }
         merge_model_spec(builtin.model_specs.entry(model).or_default(), spec);
     }
 
@@ -1983,8 +2068,9 @@ pub fn effective_request_contract(
     model: &str,
 ) -> RequestContract {
     let configured = request_contract_for_profile(profile);
+    // (A model that follows another is asked for as that one is.)
     if configured == RequestContract::OpenAiChatCompletions
-        && official_openai_responses_model(profile, base_url, model)
+        && official_openai_responses_model(profile, base_url, &rules_model(profile, model))
     {
         RequestContract::OpenAiResponses
     } else {
@@ -2041,6 +2127,9 @@ pub(crate) fn merge_model_spec(base: &mut ModelSpec, overlay: ModelSpec) {
     if overlay.pricing.is_some() {
         base.pricing = overlay.pricing;
     }
+    if overlay.follows.is_some() {
+        base.follows = overlay.follows;
+    }
 }
 
 pub(crate) fn normalize_model_spec(mut spec: ModelSpec) -> ModelSpec {
@@ -2058,12 +2147,58 @@ pub(crate) fn normalize_model_spec(mut spec: ModelSpec) -> ModelSpec {
         .into_iter()
         .all(|value| value.is_finite() && value >= 0.0)
     });
+    spec.follows = spec
+        .follows
+        .map(|model| model.trim().to_string())
+        .filter(|model| !model.is_empty());
     spec
+}
+
+/// The model whose request rules `model` takes on `profile`: itself, unless its entry
+/// names one it `follows` (then that one, as far as the names lead: four steps at most,
+/// and never back to a name already passed, should entries follow each other round).
+pub fn rules_model(profile: &ProviderProfile, model: &str) -> String {
+    let mut name = normalize_provider_model_value(profile, model);
+    let mut passed = vec![name.to_ascii_lowercase()];
+    while passed.len() <= 4 {
+        let Some(next) = profile
+            .model_specs
+            .get(&name.to_ascii_lowercase())
+            .and_then(|spec| spec.follows.as_deref())
+        else {
+            break;
+        };
+        let next = normalize_provider_model_value(profile, next);
+        if passed.contains(&next.to_ascii_lowercase()) {
+            break;
+        }
+        passed.push(next.to_ascii_lowercase());
+        name = next;
+    }
+    name
 }
 
 pub fn resolve_model_spec(profile: &ProviderProfile, model: &str) -> ResolvedModelSpec {
     let model = normalize_provider_model_value(profile, model).to_ascii_lowercase();
     let explicit = profile.model_specs.get(&model);
+    // What an entry that follows another model leaves unsaid is that model's (its own
+    // first, then the one it follows, then the one that follows, ...): never the price.
+    let mut followed: Vec<(String, Option<&ModelSpec>)> = Vec::new();
+    let mut at = explicit;
+    while let Some(next) = at.and_then(|spec| spec.follows.as_deref()) {
+        let name = normalize_provider_model_value(profile, next).to_ascii_lowercase();
+        if name == model || followed.len() >= 4 || followed.iter().any(|(known, _)| *known == name)
+        {
+            break;
+        }
+        at = profile.model_specs.get(&name);
+        followed.push((name, at));
+    }
+    let said = |pick: &dyn Fn(&ModelSpec) -> Option<bool>| {
+        explicit
+            .and_then(pick)
+            .or_else(|| followed.iter().find_map(|(_, spec)| spec.and_then(pick)))
+    };
     let defaults = &profile.model_defaults;
     let capability = |model_value: Option<bool>, default_value: Option<bool>, fallback: bool| {
         model_value.or(default_value).unwrap_or(fallback)
@@ -2078,40 +2213,70 @@ pub fn resolve_model_spec(profile: &ProviderProfile, model: &str) -> ResolvedMod
                 .filter(|levels| !levels.is_empty())
                 .cloned()
         })
+        .or_else(|| {
+            followed.iter().find_map(|(name, spec)| {
+                spec.filter(|spec| !spec.effort_levels.is_empty())
+                    .map(|spec| spec.effort_levels.clone())
+                    .or_else(|| {
+                        profile
+                            .model_effort_levels
+                            .get(name)
+                            .filter(|levels| !levels.is_empty())
+                            .cloned()
+                    })
+            })
+        })
         .unwrap_or_else(|| defaults.effort_levels.clone());
     let reasoning_modes = explicit
         .filter(|spec| !spec.reasoning_modes.is_empty())
         .map(|spec| spec.reasoning_modes.clone())
+        .or_else(|| {
+            followed.iter().find_map(|(_, spec)| {
+                spec.filter(|spec| !spec.reasoning_modes.is_empty())
+                    .map(|spec| spec.reasoning_modes.clone())
+            })
+        })
         .unwrap_or_else(|| defaults.reasoning_modes.clone());
     let contract = request_contract_for_profile(profile);
     ResolvedModelSpec {
         context_window: explicit
             .and_then(|spec| spec.context_window)
             .or_else(|| profile.model_context_windows.get(&model).copied())
+            .or_else(|| {
+                followed.iter().find_map(|(name, spec)| {
+                    spec.and_then(|spec| spec.context_window)
+                        .or_else(|| profile.model_context_windows.get(name).copied())
+                })
+            })
             .or(defaults.context_window)
             .or(profile.context_window),
         max_output_tokens: explicit
             .and_then(|spec| spec.max_output_tokens)
+            .or_else(|| {
+                followed
+                    .iter()
+                    .find_map(|(_, spec)| spec.and_then(|spec| spec.max_output_tokens))
+            })
             .or(defaults.max_output_tokens),
         effort_levels,
         reasoning_modes,
         tools: capability(
-            explicit.and_then(|spec| spec.capabilities.tools),
+            said(&|spec| spec.capabilities.tools),
             defaults.capabilities.tools,
             true,
         ),
         reasoning: capability(
-            explicit.and_then(|spec| spec.capabilities.reasoning),
+            said(&|spec| spec.capabilities.reasoning),
             defaults.capabilities.reasoning,
             true,
         ),
         image_input: capability(
-            explicit.and_then(|spec| spec.capabilities.image_input),
+            said(&|spec| spec.capabilities.image_input),
             defaults.capabilities.image_input,
             false,
         ),
         prompt_cache: capability(
-            explicit.and_then(|spec| spec.capabilities.prompt_cache),
+            said(&|spec| spec.capabilities.prompt_cache),
             defaults.capabilities.prompt_cache,
             contract.is_responses(),
         ),
@@ -2289,7 +2454,7 @@ impl ProviderRequestBody {
 }
 
 /// The built-in default for Sign in with ChatGPT (not Codex).
-pub const CHATGPT_DEFAULT_MODEL: &str = "gpt-6.1-sol";
+pub const CHATGPT_DEFAULT_MODEL: &str = "gpt-6.2-sol";
 const CODEX_DEFAULT_MODEL: &str = "gpt-6.2-sol";
 
 /// The built-in profile of Sign in with ChatGPT (`RequestContract::ChatGptPlan`).
@@ -2757,4 +2922,82 @@ pub fn provider_headers_with_context(
         }
     }
     Ok(headers)
+}
+
+#[cfg(test)]
+mod added_models_tests {
+    use super::*;
+
+    #[test]
+    fn every_added_model_follows_a_model_its_providers_have() {
+        let profiles = built_in_provider_profiles();
+        for row in ADDED_MODELS {
+            assert!(!row.providers.is_empty(), "{} names no provider", row.model);
+            for id in row.providers {
+                let profile = profiles
+                    .iter()
+                    .find(|profile| profile.id == *id)
+                    .unwrap_or_else(|| panic!("{}: no built-in provider `{id}`", row.model));
+                assert!(
+                    profile.models.iter().any(|model| model == row.follows),
+                    "{} follows {}, which {id} does not list",
+                    row.model,
+                    row.follows
+                );
+                assert_eq!(
+                    rules_model(profile, row.model),
+                    rules_model(profile, row.follows)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_adds_a_model_before_the_one_it_follows_with_only_the_price_it_states() {
+        // (`glm-9` and `claude-opus-9` are made up: rows as one would be written.)
+        let rows = [
+            AddedModel {
+                providers: &["glm"],
+                model: "glm-9",
+                follows: "glm-5.3",
+                price: Some([1.0, 2.0, 0.1, 0.0]),
+                context_window: Some(2_000_000),
+                max_output_tokens: None,
+            },
+            AddedModel {
+                providers: &["anthropic"],
+                model: "claude-opus-9",
+                follows: "claude-opus-5-5",
+                price: None,
+                context_window: None,
+                max_output_tokens: None,
+            },
+        ];
+        let mut profiles = built_in_provider_profiles();
+        add_models(&mut profiles, &rows);
+        hydrate_builtin_model_specs(&mut profiles);
+        let profile = |id: &str| profiles.iter().find(|profile| profile.id == id).unwrap();
+        let glm = profile("glm");
+        let at = |model: &str| glm.models.iter().position(|known| known == model).unwrap();
+        assert_eq!(at("glm-9") + 1, at("glm-5.3"));
+        let (new, known) = (
+            resolve_model_spec(glm, "glm-9"),
+            resolve_model_spec(glm, "glm-5.3"),
+        );
+        assert_eq!(new.context_window, Some(2_000_000));
+        assert_eq!(new.effort_levels, known.effort_levels);
+        assert_eq!(new.max_output_tokens, known.max_output_tokens);
+        assert_eq!(new.pricing, Some(model_pricing(1.0, 2.0, 0.1, 0.0)));
+        assert!(is_glm_5_3_model(&rules_model(glm, "glm-9")));
+        // (Nothing is filled in by its own name: GLM-5.3 takes no pictures, by its
+        // name, so neither does the model that follows it; one following a model that
+        // does, would.)
+        assert_eq!(new.image_input, known.image_input);
+        assert!(glm.model_specs["glm-9"].capabilities.image_input.is_none());
+        // No price stated: none, though a Claude model's name would find one.
+        let anthropic = profile("anthropic");
+        assert!(builtin_model_pricing("anthropic", "claude-opus-9").is_some());
+        assert_eq!(resolve_model_spec(anthropic, "claude-opus-9").pricing, None);
+        assert_eq!(rules_model(anthropic, "claude-opus-9"), "claude-opus-5-5");
+    }
 }

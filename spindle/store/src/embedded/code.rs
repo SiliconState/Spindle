@@ -46,7 +46,7 @@ impl CodeHost for Bridge<'_> {
         let Some((max, spent)) = self.budget else {
             return Ok(());
         };
-        let cost = crate::spend::nested_worst(Some(self.catalog.provider_catalog()), prepared)
+        let cost = crate::spend::nested_worst(Some(&*self.catalog.provider_catalog()), prepared)
             .map_err(|(provider, model)| crate::spend::unpriced_text(&provider, &model, max))?;
         if spent + cost > max {
             return Err(format!(

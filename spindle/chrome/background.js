@@ -5,10 +5,22 @@
 // keys and typing reach the page as the user's would, and a tab's network can be
 // watched).
 import { ACTING_NAMES, BROWSER, PAGE_ACCESS, PICTURE_ACCESS, pageSwitches, pagesRecord, uncertain } from './page-tools.mjs';
-import { REQUESTS, answersFor, linuxStateName, read, shownPicture, startEngine, write } from './shared.mjs';
+import { REQUESTS, answersFor, keepOriginRule, linuxStateName, read, shownPicture, startEngine, write } from './shared.mjs';
 
 // (A browser without the side panel API still runs the rest.)
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+
+// Spindle's own requests to model servers on this computer go without an Origin header
+// (Ollama refuses an extension's origin unless its user lists it): a session rule
+// (shared.mjs `keepOriginRule`), kept when the browser starts, when the extension is
+// installed or loaded anew, and whenever what Spindle may reach changes: the engine may
+// run with no panel open, so the rule does not wait for one. Not at every wake of this
+// worker: the rule lasts the browser's session.
+if (chrome.declarativeNetRequest) {
+  for (const event of [chrome.runtime.onStartup, chrome.runtime.onInstalled, chrome.permissions.onAdded, chrome.permissions.onRemoved]) {
+    event.addListener(() => { keepOriginRule(); });
+  }
+}
 
 // The switches are kept from the first start: off on a new install. Builds before the
 // switches were Spindle's took page reading to be Chrome's access to sites, so a user

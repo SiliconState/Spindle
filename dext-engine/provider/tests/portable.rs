@@ -326,3 +326,122 @@ fn openai_api_models_are_asked_no_more_than_they_answer_and_retired_ones_are_gon
         );
     }
 }
+
+#[test]
+fn a_model_that_follows_another_is_asked_for_as_that_one_and_takes_what_it_leaves_unsaid() {
+    // (`gpt-6.9-sol` and `k9-pro` are made up: models added by name before any rule
+    // knows them.)
+    let mut catalog = default_provider_catalog();
+    let following = |model: &str| ModelSpec {
+        follows: Some(model.into()),
+        ..Default::default()
+    };
+    let mut add = |provider: &str, model: &str, spec: ModelSpec| {
+        let profile = catalog
+            .providers
+            .iter_mut()
+            .find(|profile| profile.id == provider)
+            .unwrap();
+        profile.models.push(model.into());
+        profile.model_specs.insert(model.into(), spec);
+    };
+    add(
+        "openai",
+        "gpt-6.9-sol",
+        ModelSpec {
+            context_window: Some(2_000_000),
+            ..following("gpt-6.2-sol")
+        },
+    );
+    add("openai", "gpt-6.9-sol-fast", following("gpt-6.9-sol"));
+    add("openai", "round-a", following("round-b"));
+    add("openai", "round-b", following("round-a"));
+    add("kimi", "k9-pro", following(" k3.1-pro "));
+    // (As a catalog file gives it: read, then checked.)
+    let catalog: ProviderCatalog =
+        serde_json::from_value(serde_json::to_value(&catalog).unwrap()).unwrap();
+    let catalog = normalize_provider_catalog(catalog).unwrap();
+    let profile = |id: &str| find_provider_profile(&catalog, id).unwrap();
+    let openai = profile("openai");
+    let known = resolve_model_spec(&openai, "gpt-6.2-sol");
+    let new = resolve_model_spec(&openai, "gpt-6.9-sol");
+    // Its own word first; the rest is the model's it follows; the price is never.
+    assert_eq!(new.context_window, Some(2_000_000));
+    assert_eq!(new.max_output_tokens, known.max_output_tokens);
+    assert_eq!(new.effort_levels, known.effort_levels);
+    assert_eq!(new.image_input, known.image_input);
+    assert!(known.pricing.is_some());
+    assert_eq!(new.pricing, None);
+    // It goes over the API the model it follows goes over (by name, a GPT-6 model the
+    // rules do not know would go over Chat Completions).
+    assert_eq!(rules_model(&openai, "gpt-6.9-sol"), "gpt-6.2-sol");
+    for model in ["gpt-6.2-sol", "gpt-6.9-sol", "gpt-6.9-sol-fast"] {
+        assert_eq!(
+            effective_request_contract(&openai, &openai.base_url, model),
+            RequestContract::OpenAiResponses,
+            "{model}"
+        );
+    }
+    assert_eq!(
+        effective_request_contract(&openai, &openai.base_url, "gpt-6.9-terra"),
+        RequestContract::OpenAiChatCompletions
+    );
+    // One that follows one that follows: as far as the names lead, and what it leaves
+    // unsaid comes from the nearest that says it.
+    assert_eq!(rules_model(&openai, "gpt-6.9-sol-fast"), "gpt-6.2-sol");
+    assert_eq!(
+        resolve_model_spec(&openai, "gpt-6.9-sol-fast").context_window,
+        Some(2_000_000)
+    );
+    // Names that follow each other lead nowhere, and end.
+    assert!(["round-a", "round-b"].contains(&rules_model(&openai, "round-a").as_str()));
+    let _ = resolve_model_spec(&openai, "round-a");
+    // Any provider's: a Kimi model takes the one it follows' rules by that one's name.
+    let kimi = profile("kimi");
+    assert_eq!(rules_model(&kimi, "k9-pro"), "k3.1-pro");
+    assert!(is_kimi_adaptive_model(&rules_model(&kimi, "k9-pro")));
+    assert!(!is_kimi_adaptive_model("k9-pro"));
+    // A model the catalog has an entry for follows nothing a saved file says: a save
+    // from when it followed another does not keep it following.
+    let mut saved = default_provider_catalog();
+    let openai = saved
+        .providers
+        .iter_mut()
+        .find(|profile| profile.id == "openai")
+        .unwrap();
+    openai.model_specs.get_mut("gpt-6.2-sol").unwrap().follows = Some("gpt-4.1".into());
+    let saved = normalize_provider_catalog(saved).unwrap();
+    let openai = find_provider_profile(&saved, "openai").unwrap();
+    assert_eq!(rules_model(&openai, "gpt-6.2-sol"), "gpt-6.2-sol");
+    assert_eq!(openai.model_specs["gpt-6.2-sol"].follows, None);
+    // Entries that follow each other round lead nowhere twice: each ends at the other,
+    // and the settings are read without going round.
+    let mut round = default_provider_catalog();
+    let glm = round
+        .providers
+        .iter_mut()
+        .find(|profile| profile.id == "glm")
+        .unwrap();
+    for (model, follows) in [("glm-a", "glm-b"), ("glm-b", "glm-c"), ("glm-c", "glm-a")] {
+        let entry = ModelSpec {
+            follows: Some(follows.into()),
+            ..Default::default()
+        };
+        glm.model_specs.insert(model.into(), entry);
+    }
+    let glm = find_provider_profile(&round, "glm").unwrap();
+    assert_eq!(rules_model(&glm, "glm-a"), "glm-c");
+    assert_eq!(rules_model(&glm, "glm-b"), "glm-a");
+    assert_eq!(
+        resolve_model_spec(&glm, "glm-a").context_window,
+        glm.context_window
+    );
+    // A catalog that names none says nothing new when saved.
+    let plain = serde_json::to_string(&default_provider_catalog()).unwrap();
+    assert!(!plain.contains("follows"));
+    assert!(
+        serde_json::to_string(&catalog)
+            .unwrap()
+            .contains("\"follows\":\"gpt-6.2-sol\"")
+    );
+}

@@ -4861,6 +4861,57 @@ mod tests {
     }
 
     #[test]
+    fn a_following_model_is_asked_for_field_for_field_as_the_model_it_follows() {
+        // (The first name of each pair is made up: no provider has such a model. Named
+        // to a route by hand, it follows the model before it in its family.)
+        let prompt = TranscriptCheckpoint {
+            route_binding: ROUTE.into(),
+            messages: vec![text("user", "go")],
+        };
+        for (provider, follower, followed) in [
+            ("openai", "gpt-6.3-sol", "gpt-6.2-sol"),
+            ("openai", "gpt-6.3-astra", "gpt-6.2-astra"),
+            ("openai", "gpt-5o", "gpt-4o"),
+            ("openai", "gpt-4.2", "gpt-4.1"),
+            ("chatgpt-plan", "gpt-6.3-sol", "gpt-6.2-sol"),
+            ("chatgpt", "gpt-6.3-sol", "gpt-6.2-sol"),
+            ("chatgpt", "gpt-6.2-terra", "gpt-6.1-terra"),
+            ("deepseek", "deepseek-v5-pro", "deepseek-v4-pro"),
+            ("anthropic", "claude-opus-5-6", "claude-opus-5-5"),
+            ("anthropic", "claude-haiku-5-6", "claude-haiku-5-5"),
+            ("kimi", "k3.2-pro", "k3.1-pro"),
+            ("glm", "glm-5.5", "glm-5.4"),
+            ("glm", "glm-4.7", "glm-4.6"),
+        ] {
+            let new = builtin(provider, follower);
+            let known = builtin(provider, followed);
+            let which = format!("{provider}/{follower}");
+            assert_eq!(new.model, follower, "{which}");
+            assert_eq!(new.rules, followed, "{which}");
+            assert_eq!(new.contract, known.contract, "{which}");
+            assert_eq!(new.endpoint, known.endpoint, "{which}");
+            for effort in Effort::ALL {
+                let asked = |route: &Route| request_body(route, "s", true, true, effort, &prompt);
+                match (asked(&new), asked(&known)) {
+                    (Ok(mut ours), Ok(theirs)) => {
+                        // The request names the model itself, and nothing else differs.
+                        assert_eq!(ours["model"], follower, "{which} {effort:?}");
+                        ours["model"] = theirs["model"].clone();
+                        assert_eq!(ours, theirs, "{which} {effort:?}");
+                    }
+                    // (An effort the followed model does not take, this one does not.)
+                    (Err(_), Err(_)) => {}
+                    (ours, theirs) => panic!(
+                        "{which} {effort:?}: {} against {}",
+                        ours.is_ok(),
+                        theirs.is_ok()
+                    ),
+                }
+            }
+        }
+    }
+
+    #[test]
     fn refreshed_models_use_their_documented_wire_shapes() {
         let prompt = TranscriptCheckpoint {
             route_binding: ROUTE.into(),
@@ -4972,11 +5023,24 @@ mod tests {
             provider::resolve_model_spec(&codex.profile, &codex.model).context_window,
             Some(500_000)
         );
-        let plan = builtin("chatgpt-plan", "gpt-6.1-sol");
-        assert_eq!(plan.profile.default_model, "gpt-6.1-sol");
-        assert!(!plan.profile.model_specs.contains_key("gpt-6.2-sol"));
+        // The context gauge reads a model's window as its route does: a name the
+        // catalog says nothing of ("gpt-5o", made up for this test) has the window of
+        // the model it follows (GPT-4o's, not the provider's default), which is the one
+        // compaction is sized from.
+        let typed = builtin("openai", "gpt-5o");
+        assert_eq!(typed.rules, "gpt-4o");
+        assert_eq!(
+            provider::resolve_model_spec(&typed.profile, &typed.model).context_window,
+            Some(128_000)
+        );
+        assert_eq!(catalog::context_window("openai", "gpt-5o"), Some(128_000));
+        assert_eq!(catalog::context_window("openai", "gpt-4o"), Some(128_000));
+        // Sign in with ChatGPT offers the models ChatGPT's Codex lists for paid plans.
+        let plan = builtin("chatgpt-plan", "gpt-6.2-sol");
+        assert_eq!(plan.profile.default_model, "gpt-6.2-sol");
+        assert!(plan.profile.model_specs.contains_key("gpt-6.2-sol"));
         assert!(
-            !catalog::models_of(&plan.profile)
+            catalog::models_of(&plan.profile)
                 .iter()
                 .any(|id| id == "gpt-6.2-sol")
         );

@@ -194,6 +194,7 @@ message, and API faults use the fault's kind.
 | `Embedded.exportSession(dir, keep, settings, whole)` / `importSession(dir, bytes)` | Session bundles; the JS client defaults to copy (see [Moving sessions](#moving-sessions)) |
 | `Embedded.checkBundle(bytes)` | Checks a bundle as an import would, writing nothing; returns JSON `{head, identity, files, sourceState}` |
 | `Embedded.catalog()` / `efforts(provider, model)` | The catalog in use (no credentials); the effort levels a route accepts |
+| `Embedded.setFound(json)` / `modelsRequest(provider)` | After 0.1.13: adds what the app found live over its catalog and returns the catalog now used; the `authorize` work that lists a provider's models (see [Models found live](#models-found-live)) |
 | `installNodeFs(fs, platform)` | Gives the VFS its `fs` and registers it (see [Node storage](#node-and-electron-storage)) |
 | `nodeLockHolder(database)` | What a store's lock file says about its owner |
 | `probe`, `refusedOpen`, `ProbeStore` | Runtime self-checks used by tests and diagnostics |
@@ -319,6 +320,7 @@ overlap, and each returns a Promise of its result. `prompt`, `resume`, `retry`,
 | `setHttpGrants(grants)` | The sites script `http()` calls may reach |
 | `code(dir, request, { signal })` | One request from a script running in the app's runner (see [Script calls](#script-calls-code-mode-bridge)) |
 | `catalog()`, `efforts(provider, model)` | The catalog in use; the effort levels a route accepts |
+| `setFound(found)`, `listModels(provider, { signal })` | After 0.1.13: add what the app found live over its catalog (returns the catalog now used); ask a provider for its own model list with the app's credentials (see [Models found live](#models-found-live)) |
 | `call(method, params)` | Any method by name (for example `list`, which has no wrapper) |
 | `close()` | Ends every app tool handler's `call.signal` (outcome `closed`), cancels all outstanding work, rejects pending calls with kind `closed`, frees the `Embedded` instance (closing every store), and closes the OPFS pool |
 | `ready` | A Promise that settles once the runners given at construction are connected |
@@ -330,7 +332,8 @@ answers `info`, `providers`, `list`, `create`, `open`, `status`, `close`, `rest`
 `usage`, `capabilities`, `fit`, `tasks`, `task_wait`, `task_stop`, `compact`,
 `code_call` and `code_answer`. `doctor` and workspace `export` are not offered
 (`method_not_found`); session bundles use the methods above. `info.features`
-includes `usage`, `capabilities` and `tasks` for these additions. Status has stable
+includes `usage`, `capabilities` and `tasks` for these additions, and after 0.1.13
+`found_models` for `setFound` and `listModels`. Status has stable
 `activity` codes shared with the native host, plus `waiting_tasks` and `background`,
 and a `background` count; `list` entries instead carry boolean `background`. See [API.md](API.md).
 
@@ -930,6 +933,45 @@ that carry an `Origin`. The catalog the package returns holds no credentials, an
 script HTTP grants hold no header values: a grant only names headers the app adds as it
 sends (see [Script calls](#script-calls-code-mode-bridge)). The Node session test checks that the key
 appears in no file under a session directory.
+
+## Models found live
+
+After 0.1.13 (feature `found_models`). A catalog is a file, while providers add models by
+the week and a user's own model servers are in no file. `setFound({models, local})` adds
+what the app found over the catalog it gave, which stays as given: what an earlier call
+added and this one does not name goes, a document that is refused changes nothing, and the
+catalog now used comes back (as `catalog()` gives it). Sessions share the catalog, so each
+reads the result from its next request on.
+
+- `models` maps a provider's id to its own model list, whole and newest first (at most
+  200), each model `{id, context_window?, max_output_tokens?, image_input?, tools?,
+  reasoning?}` (an id of letters, digits and `._:/+@-`, at most 128 characters). A model
+  the catalog does not list is added where the list puts it among those it does, and
+  **follows** the catalog's model before it in its family: its entry names that model
+  (`follows`, see [engine.md](engine.md#provider-catalog)), it is asked for as that model
+  is, whichever the provider, and it takes that model's efforts, limits and capabilities
+  with what the list says on top, but no price (it is unpriced, so a spend limit refuses
+  it) until a catalog states one. A model the catalog lists keeps its settings, and a name
+  the catalog's own naming would send as another model is left out. A default model the
+  list lacks gives way to the first it names.
+- `local` lists model servers on the user's computer (at most 16), each `{id, name,
+  base_url, models}`: a provider of its own that takes no key and costs nothing, with the
+  built-in llama.cpp provider's request settings (one whose id is `ollama` turns thinking
+  off with `reasoning_effort: "none"` and takes an effort only for a model its list says
+  reasons). With the id of a catalog provider that takes no key at `localhost` or a
+  loopback address, `{id, models}` gives that provider the server's models instead; any
+  other catalog provider's id is refused.
+
+`listModels(provider)` asks a provider for its list: a `GET` beside its requests
+(`/v1/models`; Anthropic's with `?limit=1000`; the Codex backend's `/models`), with the
+app's `credentials` as a model request gets them (`Embedded.modelsRequest` is that request,
+as an `authorize` work item), given up after 20 seconds unless a `signal` says otherwise.
+It answers `{provider, contract, body}`, the JSON as it came; a refusal's text has the
+credential taken out. Reading a provider's body into `models` is the app's, since
+providers answer in forms of their own: Spindle for Browser's
+[`models.mjs`](../spindle/chrome/models.mjs) reads the common ones and looks at Ollama,
+LM Studio and llama.cpp (see [chrome.md](chrome.md#models-found-live)).
+[MODELS.md](MODELS.md) is how a model is added to the catalog itself.
 
 ## Settings and limits
 

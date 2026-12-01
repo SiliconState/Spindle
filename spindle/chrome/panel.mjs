@@ -9,7 +9,7 @@ import { BUNDLE_MOST } from './host-moves.mjs';
 import { FRAMED, containment, documentFrame, downloadName, kindOf, pageOf, pdfShows, pictureBlob, previewFrame, previewNote, saveFile, svgPage, typeOf } from './page.mjs';
 import { MAX_DOCUMENT, documentPage } from './documents.mjs';
 import { mdNodes } from './markdown.mjs';
-import { CHANNEL, accessFor, keepPreviewChoice, keepsSecrets, keysOf, merge, previewChoice, read, remove, startEngine, take, write, REQUESTS, answersFor } from './shared.mjs';
+import { CHANNEL, THIS_COMPUTER, accessFor, keepOriginRule, keepPreviewChoice, keepsSecrets, keysOf, merge, onThisComputer, previewChoice, read, remove, startEngine, take, write, REQUESTS, answersFor } from './shared.mjs';
 import { CHATGPT_USAGE, connectInTab, flowOf, planSignIn, signInInTab, signInSites } from './signin.mjs';
 import { clock, describe, duration, elapsed, isNotes, isScratch, isSpan, partsFrom, retried, shownName, tabsFrom, taskTitle } from './steps.mjs';
 
@@ -218,13 +218,16 @@ const PATIENCE = { export: 300_000, import: 300_000, earlierOpen: 300_000, catal
 
 function ask(op, args = {}, timeout = PATIENCE[op] ?? 60_000) {
   const id = ++next;
+  // (Asked before the first contact: a hello sent while the engine started went nowhere,
+  // and its silence says nothing of the engine that answered since.)
+  const contacted = Boolean(engine);
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       waiting.delete(id);
       reject(Object.assign(new Error("Spindle's engine did not answer"), { kind: 'timeout' }));
       // Past the first contact, silence means the engine stopped working, unless it still
       // answers a ping (freeing space holds it for minutes): then it is only busy.
-      if (engine && op !== 'ping') {
+      if (contacted && engine && op !== 'ping') {
         ask('ping', {}, 5_000).then(
           () => toast('Spindle is busy (freeing space, say); try again in a moment.'),
           () => banner("Spindle's engine is not answering.", [['Restart engine', askRestartEngine]]),
@@ -275,6 +278,7 @@ channel.onmessage = ({ data }) => {
     renderAsking();
   }
   else if (data?.type === 'linux') onLinux(data);
+  else if (data?.type === 'found') onFound(data);
   else if (data?.type === 'linux_run') onLinuxRun(data);
   else if (data?.type === 'host' || data?.type === 'sites' || data?.type === 'relay') {
     if (engine) engine[data.type] = data[data.type];
@@ -291,8 +295,13 @@ channel.onmessage = ({ data }) => {
       renderSites();
     }
   }
+  else if (data?.type === 'info') {
+    if (engine) engine.info = data.info;
+  }
   else if (data?.type === 'ready') {
     if (engine) engineRestarted();
+    // (It brings its first snapshot; an engine that brings none is asked.)
+    else if (data.snapshot) apply(data.snapshot);
     else {
       // A hello asked before the engine listened went nowhere: asked again now, not once
       // it has timed out.
@@ -374,6 +383,64 @@ const providers = () => engine?.catalog?.providers ?? [];
 const profileOf = (id) => providers().find((p) => p.id === id) ?? null;
 const nameOf = (id) => profileOf(id)?.display_name ?? id;
 const needsKey = (profile) => profile.requires_api_key !== false;
+/** Whether a provider is a local model server, one on this computer taking no key
+ * (Ollama, LM Studio, llama.cpp): listed apart, looked for rather than set up. */
+const isLocal = (profile) => Boolean(profile) && !needsKey(profile) && onThisComputer(profile.base_url);
+/** A server on this computer as the engine last looked at it (null: not one). */
+const serverOf = (id) => engine?.found?.local?.find((server) => server.id === id) ?? null;
+/** Whether such a server answers with its models (`running` alone: something answers). */
+const serving = (server) => Boolean(server?.running && !server.error && server.models.length);
+/** Whether Chrome lets Spindle reach servers on this computer. */
+const thisComputerAllowed = () => chrome.permissions.contains({ origins: THIS_COMPUTER }).catch(() => false);
+/** The rule that lets Ollama take Spindle's requests is seen to be set, once for this
+ * page, before anything is asked of a server on this computer (the background keeps it;
+ * right after Chrome's leave is given it may not have set it yet). */
+let originRuleSet = false;
+async function originRuleKept() {
+  originRuleSet ||= await keepOriginRule();
+}
+// (The leave taken back, the rule goes: seen to again once it is given again.)
+chrome.permissions.onRemoved?.addListener(() => { originRuleSet = false; });
+/** How long ago `at` (ms) was, in a few words. */
+function ago(at) {
+  const minutes = Math.round((Date.now() - at) / 60_000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.round(minutes / 60);
+  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
+}
+
+/** When what the panel knows of each model server on this computer last changed (its
+ * id → ms): a look answered before then is older news of it. */
+const serverChangedAt = new Map();
+
+/** What the engine found live (`found`) and the catalog with it: the lists, pickers and
+ * Settings keep up. The catalog changes only with what was found. */
+function onFound({ found, catalog } = {}) {
+  if (!engine || !found || JSON.stringify(found) === JSON.stringify(engine.found)) return;
+  const of = (state, id) => JSON.stringify(state?.local?.find((server) => server.id === id) ?? null);
+  for (const id of new Set([...(found.local ?? []), ...(engine.found?.local ?? [])].map((server) => server.id))) {
+    if (of(found, id) !== of(engine.found, id)) serverChangedAt.set(id, Date.now());
+  }
+  // A model's efforts may differ with what was found of it.
+  effortsAsked.clear();
+  effortsKnown.clear();
+  engine.found = found;
+  engine.catalog = catalog;
+  renderBar();
+  // (Not the providers' own rows: a key being typed in one stays.)
+  if ($('settings-dialog')?.open) renderFound();
+}
+
+/** Looks for models in the background (the engine tells what it finds): local servers
+ * once Chrome lets Spindle reach them, and (`lists`) the lists of the providers set up,
+ * a day old at most. */
+async function lookAround(lists = true) {
+  if (!engine) return;
+  const local = await thisComputerAllowed();
+  if (local) await originRuleKept();
+  if (local || lists) ask('lookForModels', { local, providers: lists ? 'stale' : [], wait: false }).catch(() => {});
+}
 /** What a provider's saved credential is, in a few words. */
 function credentialState(profile) {
   if (engine?.vault?.kinds?.[profile.id] !== 'signin') return 'key saved';
@@ -389,8 +456,13 @@ const signingIn = new Set();
 function chosen() {
   const list = providers();
   const active = profileOf(engine?.catalog?.active_provider);
+  // Nothing chosen yet: the first that is set up (a key or sign-in saved, or a local
+  // server found with a model; one not running now says so when sent to). The provider
+  // the catalog itself names is set up when it takes no key: nothing is missing for it,
+  // whatever server is found beside it.
+  const setUp = (p) => keyed.has(p.id) || (isLocal(p) && serverOf(p.id)?.models.length) || (p === active && !needsKey(p));
   const profile = profileOf(choice.provider)
-    ?? [active, ...list].find((p) => p && keyed.has(p.id))
+    ?? [active, ...list].find((p) => p && setUp(p))
     ?? active
     ?? list[0];
   if (!profile) return { provider: null, model: null, effort: 'default' };
@@ -2924,6 +2996,31 @@ document.addEventListener('drop', (event) => {
 
 let sending = null;
 
+/** A look at the local server the message being written would go to, begun as it is
+ * written: `{id, at, heard, look}` (`look`: the engine's answer, once there, at
+ * `heard`). Sending that message within LOOKED_FOR of it takes that answer, so nobody
+ * waits at Send for what was asked while they typed; one that found the server not
+ * running, or that the panel has heard newer news than, is looked at again at Send.
+ * Each message has its own (a longer one, another every LOOKED_FOR). */
+let written = null;
+const LOOKED_FOR = 10_000;
+
+function lookWhileWriting() {
+  const thread = current ? threads.get(current) : null;
+  const profile = thread?.home ? null : profileOf(thread ? thread.provider : chosen().provider);
+  if (!isLocal(profile) || (written?.id === profile.id && Date.now() - written.at < LOOKED_FOR)) return;
+  const begun = { id: profile.id, at: Date.now(), heard: null, look: null };
+  // (Only where Chrome lets Spindle reach it already: nothing is asked of the user here.)
+  begun.look = chrome.permissions.contains({ origins: [accessFor(profile)] })
+    .then((may) => (may ? originRuleKept().then(() => ask('lookForModels', { local: [begun.id] })) : null))
+    .catch(() => null)
+    .then((look) => {
+      begun.heard = Date.now();
+      return look;
+    });
+  written = begun;
+}
+
 function send() {
   if (sending) return;
   const sendId = {};
@@ -2962,6 +3059,18 @@ function send() {
   const from = carrying?.id;
   const going = attached;
   sending = sendId;
+  // A model server on this computer is looked at before it is sent to (below), beginning
+  // now, while Chrome answers for its leave.
+  const local = !hosted && isLocal(profile);
+  const looked = () => originRuleKept().then(() => ask('lookForModels', { local: [profile.id] })).catch(() => null);
+  // (One begun while this message was written is this send's, and no later message's;
+  // not one answered before the panel last heard something new of that server.)
+  const begun = local && written?.id === profile.id && Date.now() - written.at < LOOKED_FOR
+    && !(written.heard && serverChangedAt.get(profile.id) > written.heard);
+  // (Whether Chrome's leave was there as a look begins here: one from before it sees nothing.)
+  const had = !local || begun ? null : chrome.permissions.contains({ origins: [accessFor(profile)] }).catch(() => false);
+  const early = !local ? null : begun ? written.look : looked();
+  written = null;
   (hosted ? Promise.resolve(true) : reachable(profile, sites)).then(async (granted) => {
     // Access to sites declined for a thread with network: it still talks to its provider
     // if Spindle may reach that; its commands reach no website until Chrome allows.
@@ -2972,6 +3081,28 @@ function send() {
     if (!granted) {
       toast(`Spindle needs to reach ${new URL(profile.base_url).host} to talk to ${profile.display_name}.`);
       return;
+    }
+    // A model server on this computer is looked at first: one not running (how to start
+    // it) or refusing Spindle (what lets it in) is said so rather than sent to; one with
+    // too little context, warned of.
+    if (local) {
+      // Looked at again where the server was not seen running by a look that may not
+      // hold any more: one begun while the message was written (it may have been
+      // started since), or one from before Chrome gave its leave (it saw nothing). Not
+      // one begun at this Send with the leave there: the server is asked once.
+      const seen = (look) => look?.found?.local?.find((server) => server.id === profile.id);
+      let look = await early;
+      if (seen(look)?.running !== true && (begun || !(await had))) look = await looked();
+      if (look) onFound(look);
+      // (A look that could not be had holds nothing back.)
+      const server = look && serverOf(profile.id);
+      if (server && (server.running === false || server.refused)) {
+        toast(server.error ?? `${server.name} is not running on this computer. ${server.start ?? 'Start it'}, then send again.`, { ms: 12_000 });
+        return;
+      }
+      const sentTo = thread ? thread.model : model;
+      const thin = server?.warnings?.find((warning) => warning.context && (!warning.model || warning.model === sentTo));
+      if (thin) toast(thin.text, { ms: 12_000 });
     }
     if (current !== target) return;
     let files;
@@ -3071,6 +3202,7 @@ $('prompt').addEventListener('keydown', (event) => {
 $('prompt').addEventListener('input', () => {
   autosize();
   renderSend();
+  lookWhileWriting();
 });
 const again = (op) => () => {
   const id = current;
@@ -3262,7 +3394,22 @@ const dollars = (n) => `$${+Number(n).toFixed(n < 1 ? 3 : 2)}`;
 /** Providers, those ready to use first (a key saved, or none needed). */
 function providerItems() {
   const ready = (profile) => !needsKey(profile) || keyed.has(profile.id);
-  const list = providers();
+  const list = providers().filter((profile) => !isLocal(profile));
+  const local = providers().filter(isLocal);
+  const localItem = (profile) => {
+    const server = serverOf(profile.id);
+    // (Its models as the catalog has them: the server's, or its own where the server
+    // gives no list.)
+    const count = profile.models?.length ?? 0;
+    return {
+      value: profile.id,
+      label: profile.display_name,
+      detail: server?.running ? `running · ${count} model${count === 1 ? '' : 's'}`
+        : server?.running === false ? 'not running: start it, then send' : 'Settings, Providers: Look for local models',
+      group: 'Local',
+      ok: server?.running !== false,
+    };
+  };
   return [...list.filter(ready), ...list.filter((profile) => !ready(profile))].map((profile) => ({
     value: profile.id,
     label: profile.display_name,
@@ -3270,26 +3417,38 @@ function providerItems() {
       : flowOf(profile) ? 'needs sign-in: Settings, Providers' : 'needs a key: Settings, Providers',
     group: ready(profile) ? 'Ready' : 'Need a key or sign-in',
     ok: ready(profile) && !engine?.vault?.ended?.[profile.id],
-  }));
+  })).concat(local.map(localItem));
 }
 
 /** A provider's models, each with what the catalog says of it. */
 function modelItems(profile) {
   if (!profile) return [];
   return [...new Set([profile.default_model, ...(profile.models ?? [])].filter(Boolean))].map((name) => {
-    const spec = profile.model_specs?.[name] ?? {};
-    const context = spec.context_window ?? profile.model_context_windows?.[name] ?? profile.context_window;
-    const price = spec.pricing;
+    // (The catalog keeps what it knows of a model under its name in lowercase.)
+    const own = profile.model_specs?.[name.toLowerCase()] ?? {};
+    // What its entry leaves unsaid is the entry's of the model it follows, as the engine
+    // reads it (a model found in its provider's list follows the one before it).
+    let context;
+    let pictures;
+    for (let key = name.toLowerCase(), hop = 0; key && hop < 5; hop++) {
+      const spec = profile.model_specs?.[key] ?? {};
+      context ??= spec.context_window ?? profile.model_context_windows?.[key];
+      pictures ??= spec.capabilities?.image_input ?? undefined;
+      key = spec.follows?.toLowerCase();
+    }
+    context ??= profile.context_window;
+    // (Its price is its own entry's only.)
+    const price = own.pricing;
     const facts = [
       context && tokenCount(context),
-      spec.capabilities?.image_input && 'pictures',
+      pictures && 'pictures',
       price && price.input_usd_per_mtok != null && `${dollars(price.input_usd_per_mtok)} / ${dollars(price.output_usd_per_mtok)} per M`,
     ].filter(Boolean);
     return {
       value: name,
       label: name,
       sub: facts.join(' · '),
-      detail: [name === profile.default_model && 'default', ...facts].filter(Boolean).join(' · '),
+      detail: [name === profile.default_model && 'default', ...facts, own.follows && `asked for as ${own.follows}`].filter(Boolean).join(' · '),
     };
   });
 }
@@ -3452,6 +3611,7 @@ for (const button of $('model-scope').querySelectorAll('button')) {
 /** The model page, for the open thread (or new threads); `focus`: 'budget' to go to the
  * spend limit. */
 function openModel(focus = null) {
+  lookAround(false);
   const thread = current ? threads.get(current) : null;
   loadSheet(thread && thread.state !== 'moved' ? 'thread' : 'new');
   $('model-dialog').showModal();
@@ -3714,10 +3874,8 @@ $('resend').onclick = async () => {
 function renderProviders() {
   const box = $('providers');
   box.replaceChildren();
-  const saved = providers().filter((profile) => keyed.has(profile.id));
-  $('providers-summary').textContent = engine?.vault?.locked ? 'Locked'
-    : saved.length ? `${saved.length} ready` : 'None set up yet';
-  for (const profile of providers()) {
+  // Local servers are listed apart (renderLocal).
+  for (const profile of providers().filter((profile) => !isLocal(profile))) {
     const row = el('li', 'provider');
     row.dataset.provider = profile.id;
     const has = keyed.has(profile.id);
@@ -3803,8 +3961,126 @@ function renderProviders() {
     }
     box.append(row);
   }
+  renderFound();
   renderVault();
 }
+
+/** What Settings, Providers shows of what was found live: how many are ready, when the
+ * lists were asked, the local servers. */
+function renderFound() {
+  const saved = providers().filter((profile) => keyed.has(profile.id)).length;
+  const local = (engine?.found?.local ?? []).filter(serving).length;
+  $('providers-summary').textContent = engine?.vault?.locked ? 'Locked'
+    : [saved && `${saved} ready`, local && `${local} local`].filter(Boolean).join(', ') || 'None set up yet';
+  renderModelsState();
+  renderLocal();
+}
+
+/** Where model lists come from, when they were last asked for, and a way to ask now. */
+function renderModelsState() {
+  const box = $('models-state');
+  const set = [...keyed].filter((id) => profileOf(id) && !isLocal(profileOf(id)));
+  box.replaceChildren();
+  box.hidden = !set.length;
+  if (!set.length) return;
+  const lists = set.map((id) => [id, engine?.found?.models?.[id]]).filter(([, list]) => list?.at || list?.tried);
+  const latest = Math.max(0, ...lists.map(([, list]) => list.tried ?? list.at));
+  const failed = lists.filter(([, list]) => list.error);
+  const text = latest
+    ? `Models come from each provider's own list, asked ${ago(latest)}${failed.length ? ` (${failed.map(([id]) => nameOf(id)).join(', ')} gave no list)` : ''}. `
+    : "Models come from each provider's own list once it is set up. ";
+  box.append(document.createTextNode(text));
+  box.title = failed.map(([id, list]) => `${nameOf(id)}: ${list.error}`).join('\n');
+  const now = el('button', null, 'Ask now');
+  now.type = 'button';
+  now.onclick = async () => {
+    if (engine?.vault?.locked) {
+      toast('Your keys are locked: unlock them, then ask.');
+      return;
+    }
+    now.disabled = true;
+    try {
+      onFound(await ask('lookForModels', { providers: set }));
+      const after = set.map((id) => engine.found?.models?.[id]).filter(Boolean);
+      const missed = set.filter((id) => engine.found?.models?.[id]?.error);
+      toast(missed.length ? `${missed.map(nameOf).join(', ')} gave no model list; their built-in models stay.` : `Model lists asked for (${after.reduce((sum, list) => sum + list.count, 0)} models).`);
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      now.disabled = false;
+    }
+  };
+  box.append(now);
+}
+
+/** The local model servers, one row each: running (a filled square) with its models, or
+ * not running with how to start it; what it warns of beneath. */
+function renderLocal() {
+  const box = $('local-servers');
+  box.replaceChildren();
+  for (const server of engine?.found?.local ?? []) {
+    const row = el('li', 'provider');
+    row.dataset.server = server.id;
+    const running = server.running === true;
+    const looked = server.running !== null;
+    // Running as itself: it gave its model list (not refusing, not something else there).
+    const listing = running && !server.error;
+    row.classList.toggle('ready', listing);
+    const mark = el('span', 'provider-mark');
+    mark.setAttribute('aria-hidden', 'true');
+    let host = server.base;
+    try {
+      host = new URL(server.base).host;
+    } catch {}
+    const count = server.models.length;
+    const detail = el('span', 'provider-detail', listing ? `${host} · ${count} model${count === 1 ? '' : 's'}` : looked && !running ? `${host} · not running` : host);
+    detail.title = server.models.map((model) => model.id).join(', ') || host;
+    const state = el('span', 'provider-state', listing ? 'running' : !looked ? 'not looked for yet' : running ? 'gave no model list' : 'not running');
+    const actions = el('span', 'provider-actions');
+    if (!running && server.get) {
+      const get = iconButton('external', `Get ${server.name}`, () => chrome.tabs.create({ url: server.get }));
+      get.dataset.act = 'get';
+      actions.append(get);
+    }
+    row.append(mark, el('span', 'provider-label', server.name), detail, state, actions);
+    const notes = [];
+    if (server.error) notes.push([server.error, 'error']);
+    else if (looked && !running && server.start) notes.push([`${server.start}, then look again.`]);
+    if (listing && !count && !server.warnings?.length) notes.push(['No model yet: download one in it, then look again.']);
+    for (const warning of server.warnings ?? []) notes.push([warning.text]);
+    for (const [text, cls] of notes) {
+      // `like this` is a command to type: shown as code.
+      const note = el('p', `provider-warn${cls ? ` ${cls}` : ''}`);
+      text.split('`').forEach((part, at) => part && note.append(at % 2 ? el('code', null, part) : document.createTextNode(part)));
+      row.append(note);
+    }
+    box.append(row);
+  }
+}
+
+$('local-look').onclick = async () => {
+  const button = $('local-look');
+  // Asked in the click itself (Chrome needs the gesture).
+  const granted = mayReach(THIS_COMPUTER, 'this computer');
+  button.disabled = true;
+  try {
+    if (!(await granted)) {
+      toast(`Spindle needs ${BROWSER}'s leave to reach local servers (on this computer).`);
+      return;
+    }
+    // Ollama refuses an extension's origin: the rule taking it off is set before the look.
+    await originRuleKept();
+    onFound(await ask('lookForModels', { local: true, force: true }));
+    const up = (engine.found?.local ?? []).filter(serving);
+    toast(up.length
+      ? `Found ${up.map((server) => `${server.name} (${server.models.length} model${server.models.length === 1 ? '' : 's'})`).join(', ')}: choose a model in the model page.`
+      : 'No local model server is running: start one, then look again.');
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
 
 /** Forgets a provider's key or sign-in: a button with `label` (an icon, given `name`). */
 function forgetButton(profile, label, done, name = null) {
@@ -5691,7 +5967,7 @@ function banner(text, actions = []) {
 }
 
 // What tests read: the panel's own state, never a key.
-globalThis.spindlePanel = { get engine() { return engine; }, get current() { return current; }, get status() { return status; }, threads };
+globalThis.spindlePanel = { get engine() { return engine; }, get current() { return current; }, get status() { return status; }, get written() { return written; }, threads };
 
 // "5m ago" keeps up on the thread list.
 setInterval(() => { if (!current) renderThreads(); }, 60_000);
@@ -5711,11 +5987,17 @@ renderSend();
 new ResizeObserver(() => document.documentElement.style.setProperty('--dock-h', `${$('dock').offsetHeight}px`)).observe($('dock'));
 // Providers' keys only (the vault's own records, such as the host's token, start with `:`).
 const providerKeys = async () => new Set((await keysOf('keys')).filter((name) => !name.startsWith(':')));
-keyed = await providerKeys();
+// The engine is asked at once, while the keys' names are read: a panel opens as fast as
+// the slower of the two, not their sum.
+const connected = connect();
+const names = await providerKeys();
+// (Once the engine has answered, its own account of the keys is the newer one.)
+if (!engine) keyed = names;
 // Another window's panel may have saved a key.
 addEventListener('focus', async () => {
   keyed = await providerKeys();
   renderBar();
 });
 showHome();
-await connect();
+await connected;
+lookAround();

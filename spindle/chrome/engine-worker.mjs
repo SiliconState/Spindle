@@ -8,6 +8,12 @@ import { refusedAnswer } from './clients/common.mjs';
 import { RemoteClient, requestId, worthRepeating } from './clients/remote.mjs';
 import { BUNDLE_MOST, MOVE, STEP_TEXT, Waiting, hostMoves, said as sentence } from './host-moves.mjs';
 import { linuxRunner } from './linux-runner.mjs';
+// (Named here so they are fetched with the rest: the runner imports the first, which
+// imports the second, which imports the third, each found only once the one before it
+// had been fetched, and this worker starts when the last has.)
+import './linux-route.mjs';
+import './linux-workspace.mjs';
+import './linux-frames.mjs';
 import { storeRefusal } from './linux-net.mjs';
 import { openOpfsPool } from './clients/opfs.mjs';
 import { titleFrom } from './text.js';
@@ -15,6 +21,7 @@ import { ASKING_NAMES, BROWSER, PAGE_TOOLS, UPLOAD, actionText, confirmMode, sen
 import { kindOf, typeOf } from './page.mjs';
 import { CHANNEL, keepsSecrets, keysOf, read, remove, removeDurably, merge, shownPicture, update, valuesOf, write, writeDurably, writeTogether, REQUESTS, answersFor, has, keysWith } from './shared.mjs';
 import { endedText, exchange, flowOf, planSignIn, refreshed, revoke } from './signin.mjs';
+import { SERVERS, lookAt, notRunning as serverNotRunning, onThisComputer, readListing } from './models.mjs';
 import * as vault from './vault.mjs';
 
 /** Free pool slots kept before work that may add files (a thread holds a few, and each
@@ -68,6 +75,8 @@ let answering = 0;
  * locked vault need not be opened again). */
 let remote = null;
 let catalog = null;
+/** The catalog as the app gives it (built-in or imported), before what was found live. */
+let ownCatalog = null;
 /** Why the saved providers.json is not in use, when it is not. */
 let catalogNote = null;
 let broken = null;
@@ -172,7 +181,7 @@ async function operate(op, args) {
   // An answer to a waiting page action waits behind nothing slow either.
   // So does a connect to the user's host (it waits on the host).
   // A panel's `hello` (and `ping`) waits behind nothing slow (a host connect, an unlock).
-  if (!keys.length && !stopping) keys.push(['signIn', 'signInStart', 'signInDeclined', 'forget'].includes(op) ? 'signin' : op === 'approve' ? 'approve' : op === 'hostConnect' ? 'connect' : op === 'hello' || op === 'ping' ? 'hello' : 'settings');
+  if (!keys.length && !stopping) keys.push(['signIn', 'signInStart', 'signInDeclined', 'forget'].includes(op) ? 'signin' : op === 'approve' ? 'approve' : op === 'hostConnect' ? 'connect' : op === 'lookForModels' ? (Array.isArray(args?.local) ? 'local' : 'models') : op === 'hello' || op === 'ping' ? 'hello' : 'settings');
   const work = Promise.all(keys.map((key) => lanes.get(key))).then(() => ops[op](args));
   const settled = work.catch(() => {});
   for (const key of keys) lanes.set(key, settled);
@@ -688,12 +697,185 @@ async function newClient() {
     catalogNote = `your providers.json is not in use: ${error.message}`;
   }
   catalog = client.catalog();
+  ownCatalog = catalog;
+  foundGiven = false;
+  await applyFound();
   await client.ready;
   try {
     client.setHttpGrants(grantsFor(await sitesKept()));
   } catch (error) {
     console.error('Spindle: the sites scripts may reach are not in use:', error);
   }
+}
+
+// ---- Models found live ------------------------------------------------------------
+// Each provider's own model list (asked with the user's key or sign-in once a day, and
+// when one is saved) and the local model servers (Ollama, LM Studio, llama.cpp, the
+// servers of an imported providers.json): the engine adds them to the catalog
+// (models.mjs reads them, the package's found.rs adds them). Kept in `kv` `found`
+// ({models: {provider: {at, tried, list, error}}, local: {id: {running, models,
+// warnings, error}}}), so a server not running now keeps its models listed.
+
+const LIST_EVERY = 24 * 60 * 60 * 1000;
+/** A list that could not be had is asked for again after this long. */
+const RETRY_EVERY = 60 * 60 * 1000;
+const LOOK_EVERY = 30 * 1000;
+/** The most local servers the engine takes. */
+const MOST_SERVERS = 16;
+let found = null;
+/** Whether the client now in use was given something found (a new client has none). */
+let foundGiven = false;
+let lookedLocal = 0;
+/** The look under way (one at a time). */
+let looking = Promise.resolve();
+
+/** What was found, as kept (read once: every caller has the one object). */
+let foundRead = null;
+function foundKept() {
+  foundRead ??= read('kv', 'found').catch(() => null).then((kept) => {
+    found = kept ?? {};
+    found.models ??= {};
+    found.local ??= {};
+    return found;
+  });
+  return foundRead;
+}
+
+/** The servers looked for: Spindle's known ones (the catalog's llama.cpp at its own
+ * address) and every other provider of the catalog on this computer that takes no key
+ * (one that takes a key is a provider like any other: its list is asked with the key). */
+function servers() {
+  const own = ownCatalog?.providers ?? [];
+  const here = (profile) => profile.requires_api_key === false && onThisComputer(profile.base_url);
+  // A known server's id the catalog gives a provider elsewhere is that provider's.
+  const list = SERVERS.flatMap((server) => {
+    const mine = own.find((p) => p.id === server.id);
+    if (!mine) return [server];
+    return here(mine) ? [{ ...server, base: mine.base_url }] : [];
+  });
+  for (const profile of own) {
+    if (list.some((server) => server.id === profile.id) || !here(profile)) continue;
+    list.push({ id: profile.id, name: profile.display_name, base: profile.base_url, kind: 'openai', start: `Start ${profile.display_name}'s server` });
+  }
+  return list.slice(0, MOST_SERVERS);
+}
+
+/** Gives the engine what was found (over the app's own catalog). */
+async function applyFound() {
+  const kept = await foundKept();
+  const own = new Set((ownCatalog?.providers ?? []).map((p) => p.id));
+  const local = servers()
+    .filter((server) => kept.local[server.id]?.models?.length)
+    .map((server) => ({
+      id: server.id,
+      models: kept.local[server.id].models,
+      ...(!own.has(server.id) && { name: server.name, base_url: `${server.base.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1` }),
+    }));
+  const models = Object.fromEntries(Object.entries(kept.models)
+    .filter(([id, entry]) => own.has(id) && entry?.list?.length)
+    .map(([id, entry]) => [id, entry.list]));
+  // Nothing found, and nothing given to this client before: its catalog is the app's own.
+  const some = local.length > 0 || Object.keys(models).length > 0;
+  if (!some && !foundGiven) return;
+  try {
+    catalog = client.setFound({ models, local });
+    foundGiven = some;
+  } catch (error) {
+    console.error('Spindle: the models found are not in use:', error);
+    catalog = client.setFound({});
+    foundGiven = false;
+  }
+}
+
+/** What panels show of it: each provider's list (when, how many, why not) and each server
+ * on this computer (running, its models as found, warnings). Whatever of it changes the
+ * catalog is in it: a panel that has this has the catalog that goes with it. */
+function foundState() {
+  const kept = found ?? { models: {}, local: {} };
+  return {
+    models: Object.fromEntries(Object.entries(kept.models).map(([id, entry]) => [id, { at: entry.at ?? null, tried: entry.tried ?? null, count: entry.list?.length ?? 0, error: entry.error ?? null }])),
+    local: servers().map((server) => {
+      const seen = kept.local[server.id];
+      return {
+        id: server.id, name: server.name, base: server.base, start: server.start ?? null, get: server.get ?? null,
+        running: seen?.running ?? null, models: seen?.models ?? [], warnings: seen?.warnings ?? [], error: seen?.error ?? null, refused: Boolean(seen?.refused),
+      };
+    }),
+  };
+}
+
+/** What was found changed: kept, given to the engine, and told to every panel. */
+async function foundChanged() {
+  await write('kv', 'found', await foundKept());
+  await applyFound();
+  const state = { found: foundState(), catalog };
+  send({ type: 'found', ...state });
+  return state;
+}
+
+/** A provider's own list goes with its credential (`providers`; null: every one): the
+ * next account's is asked for anew, and the built-in models stay meanwhile. */
+async function forgetLists(providers = null) {
+  const kept = await foundKept();
+  const gone = (providers ?? Object.keys(kept.models)).filter((id) => kept.models[id]);
+  for (const id of gone) delete kept.models[id];
+  if (gone.length) await foundChanged();
+}
+
+/** Looks for models: on this computer (`local`: true for every server, or the ids of
+ * some; not more often than every 30 s unless `force`) and in the lists of `providers`
+ * ('stale': each with a credential not asked in a day; or ids, asked now). */
+async function lookForModels({ local = false, providers = [], force = false } = {}) {
+  const kept = await foundKept();
+  const was = JSON.stringify(kept);
+  const now = Date.now();
+  const work = [];
+  if (local && (force || Array.isArray(local) || now - lookedLocal > LOOK_EVERY)) {
+    if (local === true) lookedLocal = now;
+    const wanted = servers().filter((server) => local === true || local.includes(server.id));
+    work.push(...wanted.map(async (server) => {
+      const seen = await lookAt(server, fetch);
+      // Not running, or giving no model list: its models stay as they were last seen
+      // (threads on them keep their provider).
+      const listing = seen.running && !seen.error;
+      kept.local[server.id] = {
+        running: seen.running,
+        models: listing ? seen.models : kept.local[server.id]?.models ?? [],
+        warnings: listing ? seen.warnings : [],
+        error: seen.error,
+        ...(seen.refused && { refused: true }),
+      };
+    }));
+  }
+  if (providers === 'stale' || providers.length) {
+    // Lists are asked with the keys: none while they are locked, nor with a sign-in
+    // that has ended.
+    const keys = await vaultState();
+    const usable = (id) => !keys.locked && Boolean(keys.kinds?.[id]) && !keys.ended?.[id];
+    const stale = (entry) => (entry?.error || now - (entry?.at ?? 0) > LIST_EVERY) && now - (entry?.tried ?? 0) > RETRY_EVERY;
+    const own = ownCatalog?.providers ?? [];
+    const listed = own.filter((p) => usable(p.id) && (providers === 'stale' ? stale(kept.models[p.id]) : providers.includes(p.id)));
+    work.push(...listed.map(async (profile) => {
+      const { id } = profile;
+      try {
+        const { body, contract } = await client.listModels(id);
+        kept.models[id] = { at: now, tried: now, list: readListing(body, { contract, profile }) };
+      } catch (error) {
+        // The list had last (or the built-in one) stays; asked again in an hour.
+        kept.models[id] = { ...kept.models[id], tried: now, error: String(error?.message ?? error).slice(0, 300) };
+      }
+    }));
+  }
+  await Promise.all(work);
+  // Nothing new (the usual look): nothing written, given or told.
+  return JSON.stringify(kept) === was ? { found: foundState(), catalog } : foundChanged();
+}
+
+/** Looks after the look under way; panels hear of what it finds (`found`). */
+function lookSoon(what) {
+  const next = looking.then(() => lookForModels(what));
+  looking = next.catch((error) => console.warn('Spindle: looking for models:', error));
+  return next;
 }
 
 async function start() {
@@ -1040,6 +1222,9 @@ async function reach(url, init) {
     if (init?.signal?.aborted) throw error;
     const store = storeRefusal(url);
     if (store) throw new Error(store);
+    // A model server on this computer that is not running.
+    const local = onThisComputer(url) ? serverNotRunning(url, servers()) : null;
+    if (local) throw new Error(local);
     const { origin } = new URL(url);
     throw new Error(
       `the request to ${origin} did not go through (${error.message}); if Spindle may not reach ${origin} yet, ` +
@@ -1345,8 +1530,15 @@ function answerTool(call, answer) {
   toolCalls.delete(call);
 }
 
+/** The package's wasm as the engine's document compiled it while this worker's modules
+ * loaded (engine.mjs posts it when it is there, and again in answer to `wasm_wanted`;
+ * null when it could not: compiled here then). The first to come is taken. */
+let wasmGiven;
+const wasmBeside = new Promise((given) => { wasmGiven = given; });
+
 self.onmessage = ({ data }) => {
   if (data?.type === 'page_tool_answer') answerTool(data.call, data.answer);
+  else if (data?.type === 'wasm') wasmGiven(data.module ?? null);
 };
 
 let makingHeadroom = Promise.resolve();
@@ -1865,20 +2057,40 @@ function slug(title) {
   return (title || 'thread').replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'thread';
 }
 
+/** What the package says of itself (`info`: its version, its features). Asked once the
+ * engine has a moment (`knowEngine`), not by the first snapshot: the first call into
+ * the package's request handler makes the browser compile it, some 9 ms that no panel
+ * should wait for to open. Null until then; the same for every client of this build. */
+let engineInfo = null;
+
+/** Asks the package for its `info` (which also has the browser compile its request
+ * handler before a first message needs it) and tells the panels. */
+function knowEngine() {
+  if (engineInfo || !client) return;
+  client.info().then((info) => {
+    engineInfo = info;
+    send({ type: 'info', info });
+  }, () => {});
+}
+
 async function snapshot() {
-  const info = await client.info();
-  const catalogSaved = Boolean(await read('kv', 'catalog'));
-  const sites = await sitesKept();
-  const standing = (await read('kv', 'standing')) ?? '';
-  const resendChoice = await resendOn().then(
-    (resend) => ({ resend }),
-    (error) => ({ resend: null, resendError: String(error?.message ?? error) }),
-  );
-  const relay = (await read('kv', 'relay')) ?? null;
-  const vault = await vaultState();
+  // Read together (a panel waits for this answer to open): none depends on another.
+  const [catalogSaved, sites, standing, resendChoice, relay, vault, kept] = await Promise.all([
+    // (Whether one is saved, not the catalog itself.)
+    has('kv', 'catalog'),
+    sitesKept(),
+    read('kv', 'standing').then((text) => text ?? ''),
+    resendOn().then(
+      (resend) => ({ resend }),
+      (error) => ({ resend: null, resendError: String(error?.message ?? error) }),
+    ),
+    read('kv', 'relay').then((relay) => relay ?? null),
+    vaultState(),
+    read('kv', 'signin-registrations'),
+  ]);
   // Sign in with ChatGPT registrations kept (outliving a sign-out), by provider: the
   // account each is for (a client ID is no secret, but the panel needs only that).
-  const registrations = Object.fromEntries(Object.entries((await read('kv', 'signin-registrations')) ?? {})
+  const registrations = Object.fromEntries(Object.entries(kept ?? {})
     .map(([provider, registration]) => [provider, typeof registration?.account === 'string' ? registration.account : null]));
   // The thread list is read last, and nothing is awaited after it: a panel replaces its
   // whole list with this one, so a thread that changed (and was announced) while the
@@ -1886,10 +2098,11 @@ async function snapshot() {
   // after this answer goes, and the panel applies it on top.
   const list = await threads();
   return {
-    info,
+    info: engineInfo,
     catalog,
     catalogSaved,
     catalogNote,
+    found: foundState(),
     threads: list,
     running: [...running.keys()],
     free: pool?.free ?? null,
@@ -2161,7 +2374,11 @@ async function fitHere(dir, status) {
 }
 
 const ops = {
-  hello: () => snapshot(),
+  hello: () => {
+    // (Asked at the start; again here should that have failed.)
+    if (!engineInfo) setTimeout(knowEngine, 200);
+    return snapshot();
+  },
 
   /** That the engine answers (a file's tab times its start apart from what it reads). */
   ping: () => true,
@@ -2989,14 +3206,30 @@ const ops = {
 
   // ---- credentials: only the engine reads or writes them (vault.mjs) ----
 
-  /** Keeps an API key for a provider (sealed in the vault). */
+  /** Keeps an API key for a provider (sealed in the vault); its model list is asked for
+   * then (the panels hear of it). */
   async saveKey({ provider, key }) {
     const profile = catalog.providers.find((p) => p.id === provider);
     const text = typeof key === 'string' ? key.trim() : '';
     if (!profile || !text) throw failure('invalid', 'a key needs a provider from the list and some text');
     await vault.keep(provider, { kind: 'key', key: text, origin: originOf(profile.base_url) });
     announceVault();
+    lookSoon({ providers: [provider] }).catch(() => {});
     return snapshot();
+  },
+
+  /** Looks for models now (`lookForModels`): local servers (`local`: true, or server
+   * ids) and providers' own lists (`providers`: 'stale' or ids). With `wait` false it
+   * answers at once (with what is known), the panels told of what the look finds. */
+  async lookForModels({ local = false, providers = [], force = false, wait = true } = {}) {
+    const ids = (list) => Array.isArray(list) && list.every((id) => typeof id === 'string');
+    if (!(typeof local === 'boolean' || ids(local)) || !(providers === 'stale' || ids(providers))) throw failure('invalid', 'look for local models or in providers\' lists');
+    // A look at some servers (before sending to one) waits behind no provider's list.
+    if (Array.isArray(local) && !providers.length) return lookForModels({ local });
+    const look = lookSoon({ local, providers, force: force === true });
+    if (wait !== false) return look;
+    look.catch(() => {});
+    return { found: foundState(), catalog };
   },
 
   /** Forgets a provider's key or sign-in. A Sign in with ChatGPT session is ended at
@@ -3012,6 +3245,7 @@ const ops = {
     }
     await vault.forget(String(provider));
     announceVault();
+    await forgetLists([String(provider)]);
     return { ...(await snapshot()), ...(unconfirmed && { unconfirmed }) };
   },
 
@@ -3044,6 +3278,7 @@ const ops = {
     await vault.reset();
     await connectKeptHost().catch(() => {});
     announceVault();
+    await forgetLists();
     return snapshot();
   },
 
@@ -3084,6 +3319,7 @@ const ops = {
       if (planWelcome) await write('kv', 'plan-welcomed', true);
     }
     announceVault();
+    lookSoon({ providers: [provider] }).catch(() => {});
     return { ...(await snapshot()), ...(planWelcome && { planWelcome }) };
   },
 
@@ -4338,8 +4574,17 @@ async function relist(id) {
 
 const starting = (async () => {
   try {
-    // Compiled once (while the glue loads): a renewal instantiates it again.
-    runtime = await packageRuntime();
+    // Asked for at once, while the wasm comes and the runtime is made (a start waits for
+    // both further down, one after the other otherwise): the files' pool, the slowest
+    // thing it waits for, and what was found, which opens the database too.
+    openPool().catch(() => {});
+    foundKept().catch(() => {});
+    // Compiled once, by the document while this worker loaded (here, should none come):
+    // a renewal instantiates it again. It is usually waiting already; asked for too, now
+    // that this worker hears the answer, should the first have come before it listened.
+    self.postMessage({ type: 'wasm_wanted' });
+    const compiled = await Promise.race([wasmBeside, new Promise((none) => setTimeout(none, 5000, null))]);
+    runtime = await packageRuntime(compiled ?? undefined);
     await start();
     // Keys saved by a build that kept them as text are sealed now.
     await vault.sealPlain().catch((error) => console.error('Spindle: keys could not be sealed:', error));
@@ -4431,4 +4676,9 @@ channel.onmessage = ({ data }) => answerRequest(data, false);
 requests.onmessage = ({ data }) => answerRequest(data, true);
 
 await starting;
-send({ type: 'ready', broken });
+// Panels that opened while the engine started take its first snapshot with the news that
+// it runs (they need not ask again).
+const first = broken ? null : await snapshot().catch(() => null);
+send({ type: 'ready', broken, ...(first && { snapshot: first }) });
+// (A moment later: nothing a panel asks as it opens waits behind it.)
+if (!broken) setTimeout(knowEngine, 200);
