@@ -633,7 +633,7 @@ Request shaping ([`shape.rs`](../spindle/store/src/shape.rs)) is pure: no creden
 files or network, so the same settings and transcript always give the same bytes. It
 computes the route a provider profile gives for a model, the reasoning fields an effort
 level becomes, the tools and system prompt the session's settings offer, and the request
-body. After 0.1.13 a route also carries `rules`, the name every rule that reads a model's
+body. Since 0.1.14 a route also carries `rules`, the name every rule that reads a model's
 name goes by (the engine's `rules_model`): a model that follows another (`follows`, see
 [engine.md](engine.md#provider-catalog)) is asked for exactly as that one is, whichever the
 provider (which API, how reasoning is asked for, where the system text goes, which field
@@ -653,7 +653,7 @@ The driver only calls `Env::request` when no `prepare-r<N>` is admitted at the h
 request that was admitted before a crash is committed from the admission, not shaped
 again. Answers are capped at 32,768 tokens and effort levels add a reasoning allowance
 on top (`low` 2,048, `medium` 6,144, `high` 16,384, `xhigh` 32,768, `max` 65,536), both
-within the model's declared output limit (after 0.1.13, for a model that follows another
+within the model's declared output limit (since 0.1.14, for a model that follows another
 and declares none, the followed model's) or one learned from a refusal
 (`shape::output_tokens`). The *reply reserve* the driver checks before a request is 32
 bytes per allowed output token plus 4 MiB (`shape::reply_reserve`).

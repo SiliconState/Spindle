@@ -228,11 +228,11 @@ See [docs/host.md](docs/host.md).
 
 - Threads, credentials and files stay in the extension's storage. Requests go to the
   chosen provider, to sites a thread's network or scripts are granted, and to a relay or
-  Spindle host only if the user configures one. After 0.1.13 the engine also asks each
+  Spindle host only if the user configures one. Since 0.1.14 the engine also asks each
   provider that has a saved key or sign-in for its own model list (a `GET` beside its
   requests, with that credential), and, once the user allows it, looks at the model
   servers on this computer (Ollama, LM Studio, llama.cpp).
-- After 0.1.13, Spindle's own requests to `127.0.0.1` and `localhost` go without an
+- Since 0.1.14, Spindle's own requests to `127.0.0.1` and `localhost` go without an
   `Origin` header (a `declarativeNetRequest` session rule, there only while Chrome lets
   Spindle reach those addresses), because Ollama refuses an extension's origin. The rule
   matches only requests the extension itself makes (its id as the initiator): a web

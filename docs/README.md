@@ -22,7 +22,7 @@ implement what each page describes.
 | [API](API.md) | The versioned public API: JSON-RPC methods, HTTP `/v1` routes, events, data types, errors |
 | [Clients](clients.md) | The Node.js and Python clients, and the fetch-only `RemoteClient` |
 | [Testing](testing.md) | Test suites, how to run them, CI and dependency policy |
-| [Adding a model](MODELS.md) | For a person or an agent asked to add a model, whichever the provider: what to read in its release notes, then a catalog row, a built-in row, or rules of its own (after 0.1.13) |
+| [Adding a model](MODELS.md) | For a person or an agent asked to add a model, whichever the provider: what to read in its release notes, then a catalog row, a built-in row, or rules of its own |
 
 ## Components
 
@@ -33,7 +33,7 @@ implement what each page describes.
 | [Tools and execution](tools.md) | Built-in tools, sandboxed commands, background jobs, images, app tools, tasks, code mode | [`agent/`](../spindle/store/src/agent), [`code_mode.rs`](../spindle/store/src/code_mode.rs) |
 | [Web UI host](host.md) | `spindle serve`: listener, pairing and one-click connect, remote access, threads a browser brings, previews, self-edit, web UI | [`serve/`](../spindle/store/src/serve), [`ui/`](../spindle/store/ui) |
 | [Embedded package](embedded.md) | WebAssembly sessions in a JS app; the installable tarball and its runtime, Node/OPFS storage, budgets, background tasks, capabilities and moving sessions | [`embed/`](../spindle/embed), [`embedded/`](../spindle/store/src/embedded) |
-| [Browser extension](chrome.md) | Spindle for Browser 0.1.13 (0.1.7, 0.1.10, 0.1.12 and 0.1.13 additions marked so, and work after 0.1.13): panel, storage controls, file previews and preview choices, sealed credentials, models from each provider's own list and model servers on this computer (after 0.1.13), page tools and Before acting, threads on your host, build and tests | [`chrome/`](../spindle/chrome) |
+| [Browser extension](chrome.md) | Spindle for Browser 0.1.14 (0.1.7, 0.1.10, 0.1.12, 0.1.13 and 0.1.14 additions marked so): panel, storage controls, file previews and preview choices, sealed credentials, models from each provider's own list and model servers on this computer, page tools and Before acting, threads on your host, build and tests | [`chrome/`](../spindle/chrome) |
 | [Browser Linux](browser-linux.md) | The v86 and WebAssembly Linuxes that run commands in the browser | [`chrome/linux`](../spindle/chrome/linux), [`chrome/wasm-linux`](../spindle/chrome/wasm-linux) |
 | [Engine crates](engine.md) | `dext-core`, `dext-transcript`, `dext-native`, `dext-provider`; provider catalog and wire formats | [`dext-engine/`](../dext-engine) |
 

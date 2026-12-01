@@ -194,7 +194,7 @@ message, and API faults use the fault's kind.
 | `Embedded.exportSession(dir, keep, settings, whole)` / `importSession(dir, bytes)` | Session bundles; the JS client defaults to copy (see [Moving sessions](#moving-sessions)) |
 | `Embedded.checkBundle(bytes)` | Checks a bundle as an import would, writing nothing; returns JSON `{head, identity, files, sourceState}` |
 | `Embedded.catalog()` / `efforts(provider, model)` | The catalog in use (no credentials); the effort levels a route accepts |
-| `Embedded.setFound(json)` / `modelsRequest(provider)` | After 0.1.13: adds what the app found live over its catalog and returns the catalog now used; the `authorize` work that lists a provider's models (see [Models found live](#models-found-live)) |
+| `Embedded.setFound(json)` / `modelsRequest(provider)` | Since 0.1.14: adds what the app found live over its catalog and returns the catalog now used; the `authorize` work that lists a provider's models (see [Models found live](#models-found-live)) |
 | `installNodeFs(fs, platform)` | Gives the VFS its `fs` and registers it (see [Node storage](#node-and-electron-storage)) |
 | `nodeLockHolder(database)` | What a store's lock file says about its owner |
 | `probe`, `refusedOpen`, `ProbeStore` | Runtime self-checks used by tests and diagnostics |
@@ -320,7 +320,7 @@ overlap, and each returns a Promise of its result. `prompt`, `resume`, `retry`,
 | `setHttpGrants(grants)` | The sites script `http()` calls may reach |
 | `code(dir, request, { signal })` | One request from a script running in the app's runner (see [Script calls](#script-calls-code-mode-bridge)) |
 | `catalog()`, `efforts(provider, model)` | The catalog in use; the effort levels a route accepts |
-| `setFound(found)`, `listModels(provider, { signal })` | After 0.1.13: add what the app found live over its catalog (returns the catalog now used); ask a provider for its own model list with the app's credentials (see [Models found live](#models-found-live)) |
+| `setFound(found)`, `listModels(provider, { signal })` | Since 0.1.14: add what the app found live over its catalog (returns the catalog now used); ask a provider for its own model list with the app's credentials (see [Models found live](#models-found-live)) |
 | `call(method, params)` | Any method by name (for example `list`, which has no wrapper) |
 | `close()` | Ends every app tool handler's `call.signal` (outcome `closed`), cancels all outstanding work, rejects pending calls with kind `closed`, frees the `Embedded` instance (closing every store), and closes the OPFS pool |
 | `ready` | A Promise that settles once the runners given at construction are connected |
@@ -332,7 +332,7 @@ answers `info`, `providers`, `list`, `create`, `open`, `status`, `close`, `rest`
 `usage`, `capabilities`, `fit`, `tasks`, `task_wait`, `task_stop`, `compact`,
 `code_call` and `code_answer`. `doctor` and workspace `export` are not offered
 (`method_not_found`); session bundles use the methods above. `info.features`
-includes `usage`, `capabilities` and `tasks` for these additions, and after 0.1.13
+includes `usage`, `capabilities` and `tasks` for these additions, and since 0.1.14
 `found_models` for `setFound` and `listModels`. Status has stable
 `activity` codes shared with the native host, plus `waiting_tasks` and `background`,
 and a `background` count; `list` entries instead carry boolean `background`. See [API.md](API.md).
@@ -936,7 +936,7 @@ appears in no file under a session directory.
 
 ## Models found live
 
-After 0.1.13 (feature `found_models`). A catalog is a file, while providers add models by
+Since 0.1.14 (feature `found_models`). A catalog is a file, while providers add models by
 the week and a user's own model servers are in no file. `setFound({models, local})` adds
 what the app found over the catalog it gave, which stays as given: what an earlier call
 added and this one does not name goes, a document that is refused changes nothing, and the

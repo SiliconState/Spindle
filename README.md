@@ -146,14 +146,18 @@ Interrupted? `spindle --dir ../demo continue`. The web UI:
 [docs/host.md](docs/host.md#remote-access-through-a-reverse-proxy)). Full walkthrough:
 [docs/getting-started.md](docs/getting-started.md).
 
-**Spindle for Browser 0.1.13.** A model that takes images now sees the screenshots a
-thread takes and the pictures you attach to a message (through 0.1.12 they were files it
-was only told of). A link clicked in a page or document a thread made opens in a tab
-(before, Chrome's "This content is blocked" took the preview's place). There is a Dark
-theme beside Dim; a command's step says on hover which Linux runs it; and a thread can
-point at a part of a page without clicking, and finds controls that only a page's script
-makes clickable. The release also carries the embedded package as
-`spindle-embed-0.1.13.tgz`, which npm installs by its address
+**Spindle for Browser 0.1.14.** Once a provider has your key or sign-in, Spindle asks it
+for its own model list and adds the models its built-in list lacks: a model released
+later is there the day your provider offers it, asked for exactly as the model before it
+in its family is, whichever the provider ([docs/MODELS.md](docs/MODELS.md) is how a model
+is added for good). Settings finds the model servers on your computer, Ollama, LM Studio
+and llama.cpp, and each becomes a provider that takes no key and costs nothing; a server
+that is not running is said so before anything is sent
+([docs/chrome.md](docs/chrome.md#local-model-servers)). The panel opens faster. Since
+0.1.13 a model that takes images sees the screenshots a thread takes and the pictures you
+attach to a message, a link clicked in a page or document a thread made opens in a tab,
+and there is a Dark theme beside Dim. Each release also carries the embedded package as
+`spindle-embed-VERSION.tgz`, which npm installs by its address
 ([docs/embedded.md](docs/embedded.md#install-the-package)). Since 0.1.12, threads with
 network on run their commands in the wasm Linux
 too, whenever it can run them: only a command that may use the network, or a package or
@@ -167,8 +171,8 @@ pictures the pages it makes, and reads what their console said. The standard/Git
 includes OpenAI's Sign in with ChatGPT and keeps **ChatGPT (Codex)**; the store-edition
 zip omits the legacy Codex client.
 
-Download `spindle-browser-0.1.13.zip` from the
-[0.1.13 release](https://github.com/SiliconState/Spindle/releases/tag/browser-v0.1.13), unzip it, and load
+Download `spindle-browser-0.1.14.zip` from the
+[0.1.14 release](https://github.com/SiliconState/Spindle/releases/tag/browser-v0.1.14), unzip it, and load
 the folder with **Load unpacked** in `chrome://extensions`, `edge://extensions` or `brave://extensions`
 ([docs/chrome.md](docs/chrome.md#install-a-release)). Its single-box composer,
 grouped threads, compact steps and task cards share the web UI's design. Workspace

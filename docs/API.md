@@ -92,7 +92,7 @@ route, the `moved` state and browser tokens
 `attachments` on the `new` command (a thread that starts with files). `pictures`
 (since 0.1.13, on both transports and in the embedded package) is what a model that
 takes images is shown: `pictures` on stdio [`prompt`](#prompt) and on the HTTP `say`
-command, and `picture` on an [app tool answer](#app-tool-answer). `found_models` (after 0.1.13, the
+command, and `picture` on an [app tool answer](#app-tool-answer). `found_models` (since 0.1.14, the
 embedded package only) is `setFound` and `listModels`: models a provider's own list names,
 and model servers on the user's computer, over the app's catalog (see
 [embedded.md](embedded.md#models-found-live)).

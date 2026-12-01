@@ -206,7 +206,7 @@ and navigation through large trees; `linux_warm.mjs` checks lazy v86 starts and 
 Linux runs a command; `linux_route.mjs` checks how a command is routed and when it runs again;
 `vault_host.mjs` checks sealing and passphrase handling for the host token;
 `engine_renew.mjs` checks old wasm memory is released and fresh sessions work.
-After 0.1.13, `models_found.mjs` (Node only) reads providers' own model lists in each form
+Since 0.1.14, `models_found.mjs` (Node only) reads providers' own model lists in each form
 and looks at stand-in local servers, and `local_models.mjs` finds a scripted Ollama on
 127.0.0.1:11434 and talks to it (it is skipped when that port is taken). The Chrome suites
 look for model servers at their usual ports like any install does: on a machine that runs

@@ -752,15 +752,15 @@ JSON from the app (`Catalog::from_json` in spindle-store). Either way it passes 
 `ModelSpec` has `context_window`, `max_output_tokens`, `effort_levels`, `reasoning_modes`,
 `capabilities` (`tools`, `reasoning`, `image_input`, `prompt_cache`) and `pricing`
 (`input_usd_per_mtok`, `output_usd_per_mtok`, `cache_read_usd_per_mtok`,
-`cache_create_usd_per_mtok`; all four required, finite and non-negative), and after 0.1.13
+`cache_create_usd_per_mtok`; all four required, finite and non-negative), and since 0.1.14
 `follows`: the model of the same provider this one is asked for as.
 `resolve_model_spec` resolves a model in this order: the model's own spec, the per-model
-override maps, (after 0.1.13) the spec and overrides of each model it follows in turn, the
+override maps, (since 0.1.14) the spec and overrides of each model it follows in turn, the
 profile's `model_defaults`, the profile's `context_window`; missing capabilities default to
 tools and reasoning on, image input off, and prompt caching on only for the Responses
 contracts. A followed model's price is never taken.
 
-**A model follows a model** (after 0.1.13). A new model is usually asked for exactly as an
+**A model follows a model** (since 0.1.14). A new model is usually asked for exactly as an
 earlier one is. `rules_model(profile, model)` gives the name every rule that reads a
 model's name goes by: the model itself, or the model its `follows` names, as far as the
 names lead (four steps at most, never back to a name already passed).
@@ -780,11 +780,11 @@ provider is `glm`):
 | id | Display name | Contract | Default model | Credentials |
 |---|---|---|---|---|
 | `glm` | ZAI GLM | `anthropic-messages` | `glm-5.3` | API key, `ZAI_API_KEY` |
-| `chatgpt-plan` | ChatGPT | `chatgpt-plan` | `gpt-6.2-sol` (0.1.13: `gpt-6.1-sol`) | OpenAI's issued-client Sign in with ChatGPT; browser only, absent from native load/save |
+| `chatgpt-plan` | ChatGPT | `chatgpt-plan` | `gpt-6.2-sol` (through 0.1.13: `gpt-6.1-sol`) | OpenAI's issued-client Sign in with ChatGPT; browser only, absent from native load/save |
 | `chatgpt` | ChatGPT (Codex) | `chatgpt-responses` | `gpt-6.2-sol` | Legacy OAuth (PKCE), or `CHATGPT_ACCESS_TOKEN`; feature `codex-signin` |
-| `openai` | OpenAI API | `openai-chat-completions`; `openai-responses` for the gpt-5.6 and gpt-6 models on the official API host | `gpt-6.2-sol` (0.1.13: `gpt-5`) | API key, `OPENAI_API_KEY` |
-| `anthropic` | Anthropic | `anthropic-messages` | `claude-sonnet-5-5` (0.1.13: `claude-sonnet-4-6`) | API key (`ANTHROPIC_API_KEY`) or subscription OAuth |
-| `kimi` | Kimi Code | `anthropic-messages` | `k3.1-pro` (0.1.13: `k3`) | API key, `KIMI_API_KEY` (stored OAuth entries are ignored) |
+| `openai` | OpenAI API | `openai-chat-completions`; `openai-responses` for the gpt-5.6 and gpt-6 models on the official API host | `gpt-6.2-sol` (through 0.1.13: `gpt-5`) | API key, `OPENAI_API_KEY` |
+| `anthropic` | Anthropic | `anthropic-messages` | `claude-sonnet-5-5` (through 0.1.13: `claude-sonnet-4-6`) | API key (`ANTHROPIC_API_KEY`) or subscription OAuth |
+| `kimi` | Kimi Code | `anthropic-messages` | `k3.1-pro` (through 0.1.13: `k3`) | API key, `KIMI_API_KEY` (stored OAuth entries are ignored) |
 | `deepseek` | DeepSeek | `openai-chat-completions` | `deepseek-flash` | API key, `DEEPSEEK_API_KEY` |
 | `local` | Local llama.cpp | `openai-chat-completions` | `qwen3.6-35b-a3b-mtp-ud-q5_k_m` | None; base URL `http://127.0.0.1:8080` |
 
@@ -796,8 +796,8 @@ Platform, both have a 1.05M context and a 128K output limit. Tool-bearing calls 
 Responses; tool-free calls can still use a configured Chat Completions endpoint.
 Platform Responses puts stable developer instructions first for caching and requests
 encrypted reasoning on tool turns for replay. Codex migrates `gpt-5.4` to `gpt-6-sol`
-and `gpt-5.4-mini` to `gpt-6-luna`; these mappings do not apply to Platform. After
-0.1.13, Sign in with ChatGPT (`chatgpt-plan`) and Codex list the same models, newest first,
+and `gpt-5.4-mini` to `gpt-6-luna`; these mappings do not apply to Platform. Since
+0.1.14, Sign in with ChatGPT (`chatgpt-plan`) and Codex list the same models, newest first,
 as ChatGPT's Codex backend lists them for paid plans (2026-11-30): GPT-6.2 Sol and Astra
 and GPT-6.1 Terra joined the plan route, and Codex names each once. A catalog entry does
 not establish account entitlement.

@@ -1,7 +1,7 @@
 # Adding a model
 
-After 0.1.13: no release of Spindle for Browser has `follows` or the `ADDED_MODELS` table
-yet. It is how a model is added in this source.
+Since 0.1.14: `follows` and the `ADDED_MODELS` table are in Spindle and Spindle for
+Browser from that release on.
 
 For whoever is asked "add model X of provider Y" (a person, or an agent such as Claude
 Code or Codex). It holds for every provider alike: GLM, ChatGPT, OpenAI, Anthropic, Kimi,
