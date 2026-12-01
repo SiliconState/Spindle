@@ -47,7 +47,7 @@
           with you. Research across pages. Run Python and JavaScript. Build reports, datasets and small
           applications in a Linux environment inside your browser.</p>
         <div class="actions">
-          <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.13/spindle-browser-0.1.13.zip">Download <small>0.1.13 · 64.3 MiB zip</small></a>
+          <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.14/spindle-browser-0.1.14.zip">Download <small>0.1.14 · 64.3 MiB zip</small></a>
           <a class="button" href="#install">Install guide</a>
         </div>
         <p class="trust">Open source. Bring your own model. No required desktop app or backend.</p>
@@ -248,10 +248,15 @@
         <li>OpenAI API <small>key</small></li>
         <li>Anthropic <small>key</small></li>
         <li>ChatGPT <small>sign in</small></li>
-        <li>Local llama.cpp <small>no key</small></li>
+        <li>Ollama <small>no key</small></li>
+        <li>LM Studio <small>no key</small></li>
+        <li>llama.cpp <small>no key</small></li>
         <li>Your own <small>providers.json</small></li>
       </ul>
-      <p class="note" style="margin-top:16px">Version 0.1.13 offers OpenAI's Sign in with ChatGPT and, in the
+      <p class="note" style="margin-top:16px">Version 0.1.14 asks each provider you set up for its own model
+        list, so a model released later is there the day your provider offers it, and finds Ollama, LM Studio
+        and llama.cpp running on your computer: their models take no key and cost nothing, and what a thread
+        sends them stays on your computer, unless it is a model Ollama runs in its own cloud. It offers OpenAI's Sign in with ChatGPT and, in the
         source/GitHub edition, ChatGPT (Codex). The store edition omits the Codex client. Both use your plan;
         account eligibility and limits are set by OpenAI. Anthropic models take an
         API key; a Claude subscription sign-in is not offered. Any OpenAI-compatible endpoint can be added with a
@@ -265,11 +270,12 @@
         <span class="num">07 &mdash; INSTALL</span>
         <h2 id="install-h">Download, load, sign in.</h2>
         <p>Spindle for Browser is not in the Chrome Web Store yet. Each release is a zip built and
-          checked by the repository's own workflow; you load it as an unpacked extension. Version 0.1.13 carries
+          checked by the repository's own workflow; you load it as an unpacked extension. Version 0.1.14 carries
           both Linuxes and runs every command it can on the fast one, network on or off; it boots the emulated one
           in the background as it installs, and, with page actions on, lets a
           thread test the pages it makes; a model that takes images now sees the screenshots a thread takes and
-          the pictures you attach; this standard zip keeps ChatGPT (Codex) beside OpenAI's Sign in with ChatGPT.</p>
+          the pictures you attach; it adds the models each provider lists and finds the model servers on your
+          computer; this standard zip keeps ChatGPT (Codex) beside OpenAI's Sign in with ChatGPT.</p>
       </div>
       <ol class="steps">
         <li><div><h3>Download the zip.</h3>
@@ -286,7 +292,8 @@
             to the toolbar.</p></div></li>
         <li><div><h3>Open the panel and connect a model.</h3>
           <p>Click the toolbar button, open <strong>Settings</strong>, and add a key or <strong>Sign in</strong>.
-            The browser asks for access to that provider's site.</p></div></li>
+            The browser asks for access to that provider's site. For a model on your computer, start Ollama,
+            LM Studio or llama-server and click <strong>Look for local models</strong> instead.</p></div></li>
         <li><div><h3>Update in place.</h3>
           <p>Unzip the next version over the same folder, replacing its files, and click <strong>Reload</strong>
             on Spindle's card. Windows' Extract All suggests a new folder named after the zip: change it to the one
@@ -372,7 +379,8 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
           choose.</p></div></details>
       <details class="qa"><summary>What does it cost?</summary>
         <div><p>Spindle is free and open source (MIT), with no account and nothing in between: you pay your model
-          provider directly, on your own API key, or within your plan if you sign in with ChatGPT.</p>
+          provider directly, on your own API key, or within your plan if you sign in with ChatGPT; a model
+          running on your own computer costs nothing.</p>
           <p>To cap a thread, give it a spending limit in US dollars on its model page; its tasks and its scripts'
           model calls count too. Before each request, Spindle adds what the thread has spent to the most that
           request could cost, and sends nothing that would go over. A model with no price in the provider list is not
@@ -391,10 +399,10 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
 
   <section class="block closing" aria-labelledby="get-h">
     <div class="wrap">
-      <p class="eyebrow">Spindle for Browser 0.1.13</p>
+      <p class="eyebrow">Spindle for Browser 0.1.14</p>
       <h2 id="get-h">Put it beside your next tab.</h2>
       <div class="actions">
-        <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.13/spindle-browser-0.1.13.zip">Download <small>0.1.13 · 64.3 MiB zip</small></a>
+        <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.14/spindle-browser-0.1.14.zip">Download <small>0.1.14 · 64.3 MiB zip</small></a>
         <a class="button" href="#install">Install guide</a>
         <a class="button" href="https://github.com/SiliconState/Spindle">Source on GitHub</a>
       </div>

@@ -50,6 +50,14 @@
           (scaled down) goes to that thread's model provider with the result when its model takes images, as a
           picture you attach to a message does; before 0.1.13, and for any other model, a model sees a picture only
           if a script sends it to one.</li>
+        <li><strong>Model lists</strong>: since version 0.1.14, Spindle asks each provider you saved a key or sign-in
+          for which models it offers (when you save it, then once a day, or when you ask), with that key or sign-in
+          and nothing else, so its new models can be chosen.</li>
+        <li><strong>Models on this computer</strong>, only once you click <strong>Look for local models</strong>
+          (since version 0.1.14): Spindle asks the model servers at this computer's own addresses (Ollama, LM
+          Studio, llama.cpp) which models they have, and a thread that uses one of them sends its requests there,
+          not to any provider. They stay on this computer unless that server sends them on: a model Ollama runs in
+          its own cloud (its row in Settings says so) sends what the thread sends to Ollama.</li>
         <li><strong>Your keys and sign-ins</strong> are encrypted (AES-GCM) in your browser's storage, with an optional
           passphrase, and sent only to the provider they were saved for (and to OpenAI's sign-in service, if you sign in
           with ChatGPT). OpenAI's Sign in with ChatGPT also receives a random ID for this browser installation

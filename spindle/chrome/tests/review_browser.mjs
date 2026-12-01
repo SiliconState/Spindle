@@ -969,6 +969,10 @@ try {
     // A page that runs nothing has its links opened the same way.
     const still = await open(browser, `chrome-extension://${extension}/view.html?thread=${reportThread.id}&path=sources.html`);
     await still.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'sources.html shown' });
+    // In front, and a moment for its frame to take a pointer (a press before the frame has
+    // drawn is lost; seen once in the 0.1.14 release run).
+    await still.activate();
+    await new Promise((done) => setTimeout(done, 1000));
     await still.click('iframe#view');
     await page.until(`chrome.tabs.query({}).then((tabs) => tabs.some((tab) => (tab.pendingUrl || tab.url || '').endsWith('/page?sourced')))`, { what: "a script-less page's link in a tab of its own" });
     // A page whose scripts hear its clicks first: a click stopped on its way still
