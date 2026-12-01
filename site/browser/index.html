@@ -47,7 +47,7 @@
           with you. Research across pages. Run Python and JavaScript. Build reports, datasets and small
           applications in a Linux environment inside your browser.</p>
         <div class="actions">
-          <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.12/spindle-browser-0.1.12.zip">Download <small>0.1.12 · 64.2 MiB zip</small></a>
+          <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.13/spindle-browser-0.1.13.zip">Download <small>0.1.13 · 64.3 MiB zip</small></a>
           <a class="button" href="#install">Install guide</a>
         </div>
         <p class="trust">Open source. Bring your own model. No required desktop app or backend.</p>
@@ -89,16 +89,17 @@
           <p>bash, coreutils, Python 3 with pip and Pillow, Node with npm, git, curl, jq and ripgrep in Alpine Linux.
             Each command runs in namespaces of its own, over a copy of the thread's workspace.</p></div>
         <div class="card"><span class="tag">Tabs</span><h3>Reads and works your pages.</h3>
-          <p>With page reading on: list, read and outline tabs. With page actions on: click, type, select,
-            scroll, navigate, answer dialogs and record a tab's network.</p></div>
+          <p>With page reading on: list, read and outline tabs. With page actions on: click, point at a menu, type,
+            select, scroll, navigate, answer dialogs, picture a tab and record its network.</p></div>
         <div class="card"><span class="tag">Code mode</span><h3>Scripts that call the agent.</h3>
           <p>From a command, <code>spindle model</code>, <code>spindle tool</code> and <code>spindle http</code>;
             from Python <code>import spindle</code>; from Node <code>require('spindle')</code>. Every call is
             journaled like any other step.</p></div>
         <div class="card"><span class="tag">Files</span><h3>Files in, files out.</h3>
-          <p>Drop files on the panel or picture a tab. Get files back as cards, HTML as a sandboxed preview
+          <p>Drop files on the panel or picture a tab; a model that takes images sees the pictures. Get files back as
+            cards, HTML as a sandboxed preview
             that reaches no site until you allow it (where the browser cannot hold it offline, its scripts wait
-            for you too), Word, Excel and PowerPoint files drawn in place with nothing in them running, PDFs
+            for you too) and whose links open in a tab when you click them, Word, Excel and PowerPoint files drawn in place with nothing in them running, PDFs
             in the browser's own viewer, audio and video to play, and everything as one <code>.zip</code>.</p></div>
         <div class="card"><span class="tag">Keys</span><h3>Sealed, never sent elsewhere.</h3>
           <p>Keys and sign-ins are sealed with AES-GCM in the extension's storage, under an optional passphrase,
@@ -198,7 +199,7 @@
         <div class="card"><span class="tag">Before acting</span><h3>You choose when it asks.</h3>
           <p>Auto is the current source's new-install default; older installs keep Full, which works without asking.
             Auto asks before Enter or Return, uploads, a submit, accepting a dialog, or a button that posts, pays or
-            deletes. Its English labels are a heuristic, not a guarantee. Ask asks before every
+            deletes (clicked, or pressed with Space). Its English labels are a heuristic, not a guarantee. Ask asks before every
             click, key, choice, dialog answer, page it opens and tab it closes. A No means it is not done.</p></div>
         <div class="card"><span class="tag">Steer</span><h3>Stop, then say what to do.</h3>
           <p>Stop ends a running command. It is kept as stopped, with what it printed, and never runs again. Your
@@ -250,7 +251,7 @@
         <li>Local llama.cpp <small>no key</small></li>
         <li>Your own <small>providers.json</small></li>
       </ul>
-      <p class="note" style="margin-top:16px">Version 0.1.12 offers OpenAI's Sign in with ChatGPT and, in the
+      <p class="note" style="margin-top:16px">Version 0.1.13 offers OpenAI's Sign in with ChatGPT and, in the
         source/GitHub edition, ChatGPT (Codex). The store edition omits the Codex client. Both use your plan;
         account eligibility and limits are set by OpenAI. Anthropic models take an
         API key; a Claude subscription sign-in is not offered. Any OpenAI-compatible endpoint can be added with a
@@ -264,10 +265,11 @@
         <span class="num">07 &mdash; INSTALL</span>
         <h2 id="install-h">Download, load, sign in.</h2>
         <p>Spindle for Browser is not in the Chrome Web Store yet. Each release is a zip built and
-          checked by the repository's own workflow; you load it as an unpacked extension. Version 0.1.12 carries
+          checked by the repository's own workflow; you load it as an unpacked extension. Version 0.1.13 carries
           both Linuxes and runs every command it can on the fast one, network on or off; it boots the emulated one
           in the background as it installs, and, with page actions on, lets a
-          thread test the pages it makes; this standard zip keeps ChatGPT (Codex) beside OpenAI's Sign in with ChatGPT.</p>
+          thread test the pages it makes; a model that takes images now sees the screenshots a thread takes and
+          the pictures you attach; this standard zip keeps ChatGPT (Codex) beside OpenAI's Sign in with ChatGPT.</p>
       </div>
       <ol class="steps">
         <li><div><h3>Download the zip.</h3>
@@ -362,7 +364,8 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
           request is refused. Exported threads carry no keys.</p></div></details>
       <details class="qa"><summary>Can it see my other tabs?</summary>
         <div><p>Only with page reading on, which a new install has off. Page actions are a second switch on top
-          of that. Take the browser's site access back and both go off.</p></div></details>
+          of that. Take the browser's site access back and both go off. What a thread reads of a page, and a
+          picture it takes of one, goes to the model provider you chose for that thread.</p></div></details>
       <details class="qa"><summary>What happens if the browser closes in the middle of a turn?</summary>
         <div><p>When it starts again, the thread says it was interrupted, with every committed step kept.
           Continue goes on and never resends a request whose fate is unknown; Retry sends it once more if you
@@ -388,10 +391,10 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
 
   <section class="block closing" aria-labelledby="get-h">
     <div class="wrap">
-      <p class="eyebrow">Spindle for Browser 0.1.12</p>
+      <p class="eyebrow">Spindle for Browser 0.1.13</p>
       <h2 id="get-h">Put it beside your next tab.</h2>
       <div class="actions">
-        <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.12/spindle-browser-0.1.12.zip">Download <small>0.1.12 · 64.2 MiB zip</small></a>
+        <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.13/spindle-browser-0.1.13.zip">Download <small>0.1.13 · 64.3 MiB zip</small></a>
         <a class="button" href="#install">Install guide</a>
         <a class="button" href="https://github.com/SiliconState/Spindle">Source on GitHub</a>
       </div>

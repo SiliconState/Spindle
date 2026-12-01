@@ -190,7 +190,8 @@
         <div class="card"><span class="tag">Server</span><h3>Your agent, on your phone.</h3><p><code>spindle serve</code>
           runs a mobile web UI and an HTTP API on loopback, paired per device, behind your own HTTPS proxy.</p></div>
         <div class="card"><span class="tag">App</span><h3>Durability as a library.</h3><p>Drive sessions over
-          JSON-RPC or HTTP, or run the WebAssembly package in Node or a browser worker, with app tools whose calls
+          JSON-RPC or HTTP, or run the WebAssembly package in Node or a browser worker (each release carries it as a
+          tarball npm installs), with app tools whose calls
           keep stable ids across crashes. Its TypeScript declarations cover resting sessions, status with history,
           and compaction events, checked by the package tests.</p></div>
       </div>
@@ -244,7 +245,7 @@ cargo build --release --locked -p spindle-store --features cli --bin spindle
         <a class="button" href="atlas/">Atlas</a>
         <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/docs/API.md">API</a>
       </div>
-      <p class="callout warn"><strong>Experimental, single-operator software.</strong> Spindle cannot unsend a
+      <p class="callout warn"><strong>Experimental software.</strong> Its formats and APIs can still change between releases. Spindle cannot unsend a
         request, refund a charge, or undo what a command did outside its workspace. Read
         <a href="https://github.com/SiliconState/Spindle/blob/main/SECURITY.md">the security notes</a> before giving it
         real work.</p>
