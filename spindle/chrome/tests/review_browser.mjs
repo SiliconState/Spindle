@@ -972,6 +972,10 @@ try {
     // one it opens unasked does not, and a middle click opens behind the tab in view.
     const stops = await open(browser, `chrome-extension://${extension}/view.html?thread=${reportThread.id}&path=stops.html`);
     await stops.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'stops.html shown' });
+    // In front, and a moment for its frame to take a pointer (the tab the last link
+    // opened may still be coming to the front; a press before the frame has drawn is lost).
+    await stops.activate();
+    await new Promise((done) => setTimeout(done, 1000));
     const at = await stops.eval(`(() => { const r = document.querySelector('iframe#view').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y, height: r.height }; })()`);
     const press = async (n, button = 'left') => {
       for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y + at.height * (n * 0.2 + 0.1), button, clickCount: 1 }, stops.sessionId);
