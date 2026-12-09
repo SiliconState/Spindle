@@ -1,15 +1,28 @@
-name: browser release
+name: release
 
-# Publishes Spindle for Browser as a zip on a GitHub release. Push a tag browser-vVERSION,
-# where VERSION is spindle/chrome/manifest.json's version; the job builds the extension
-# from that commit (the browser Linux included, and the wasm Linux image that
-# spindle/chrome/wasm-linux/image.json pins, made by the wasm Linux workflow; the engine
-# wasm optimized by a pinned Binaryen), checks the unpacked zip in Chrome
-# against a scripted provider, attests where it was built, and attaches it to the
-# tag's release, beside the Chrome Web Store's build of the same commit (ChatGPT signs in
-# there only with OpenAI's Sign in with ChatGPT) and the embedded package as a tarball npm
-# installs (spindle-embed-VERSION.tgz: the kit, packed, installed and run before it is
-# attached). Running it by hand on an existing tag builds and replaces them.
+# Publishes a Spindle release. Push a tag browser-vVERSION, where VERSION is
+# spindle/chrome/manifest.json's version (the native binary and the embedded package say
+# the same: spindle/store/tests/cli.rs holds them to it) and CHANGELOG.md has a section
+# for it. Three jobs:
+#
+# - release builds Spindle for Browser from that commit (the browser Linux included, and
+#   the wasm Linux image that spindle/chrome/wasm-linux/image.json pins, made by the wasm
+#   Linux workflow; the engine wasm optimized by a pinned Binaryen), checks the unpacked
+#   zip in Chrome against a scripted provider, attests where it was built, and makes the
+#   tag's release as a draft with spindle-browser.zip, the Chrome Web Store's build of
+#   the same commit (spindle-browser-store.zip: ChatGPT signs in there only with OpenAI's
+#   Sign in with ChatGPT), the embedded package as a tarball npm installs
+#   (spindle-embed-VERSION.tgz: the kit, packed, installed and run before it is attached)
+#   and install.sh. Its notes are CHANGELOG.md's section for the version, under how to
+#   get the files.
+# - native builds the `spindle` binary for Linux on x86-64 and arm64, runs it, installs
+#   it with install.sh from the very archive it attaches, and attests it.
+# - publish makes the draft public once all of it is attached, so a release is never
+#   seen with files missing.
+#
+# The files carry no version in their names (the embedded package apart, as npm names
+# it), so releases/latest/download/NAME is always the newest. Running the workflow by
+# hand on an existing tag builds and replaces that release's files.
 on:
   push:
     tags: ["browser-v*"]
@@ -53,9 +66,13 @@ jobs:
             exit 1
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "ASSET=spindle-browser-$version.zip" >> "$GITHUB_ENV"
-          echo "STORE_ASSET=spindle-browser-store-$version.zip" >> "$GITHUB_ENV"
+          echo "ASSET=spindle-browser.zip" >> "$GITHUB_ENV"
+          echo "STORE_ASSET=spindle-browser-store.zip" >> "$GITHUB_ENV"
           echo "PACKAGE=spindle-embed-$version.tgz" >> "$GITHUB_ENV"
+          # What the release says is new: the changelog's section for this version. One
+          # without it stops here, before anything is built.
+          awk -v version="$version" '$0 == "## " version { on = 1; next } on && /^## / { exit } on' CHANGELOG.md > "$RUNNER_TEMP/changes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/changes.md" || { echo "CHANGELOG.md has no section \"## $version\"" >&2; exit 1; }
           echo "MINIMUM=$(node -p "require('./spindle/chrome/manifest.json').minimum_chrome_version")" >> "$GITHUB_ENV"
       - name: Tools
         run: |
@@ -156,43 +173,143 @@ jobs:
             ${{ runner.temp }}/${{ env.ASSET }}
             ${{ runner.temp }}/${{ env.STORE_ASSET }}
             ${{ runner.temp }}/${{ env.PACKAGE }}
-      - name: Publish
+      - name: The release, as a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          at="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
           cat > "$RUNNER_TEMP/notes.md" <<EOF
-          Spindle for Browser $VERSION, for Chrome, Edge and Brave, built from this tag by the browser release workflow.
+          Spindle $VERSION: Spindle for Browser, the native \`spindle\` binary for Linux and the embedded package, built from this tag by the release workflow.
 
-          **New in 0.1.14**
+          ## Get it
 
-          - **Models from each provider's own list.** Once a provider has your key or sign-in, Spindle asks it for its model list (when you save the key or sign in, then once a day; Settings, Providers, **Ask now** asks again), with that key and nothing else, and adds the models its built-in list lacks: a model released after this version is there the day your provider offers it. A new model is asked for exactly as the model before it in its family is, whichever the provider (which API, how reasoning is asked for), with that model's efforts, limits and what it accepts, but never its price: its cost is not counted, and a thread with a spending limit refuses it, until a catalog states one. A model name you type in the model page follows the same way. Signed in with ChatGPT, the list is what your plan offers.
-          - **Models on your computer.** Settings, Providers, Local, **Look for local models** finds Ollama, LM Studio and llama.cpp's llama-server, at their usual addresses. Each becomes a provider that takes no key and costs nothing, with its models, what each can do and the context it runs with; with no key or sign-in set up, new threads use it. A server that is not running, or that refuses Spindle, is said so before anything is sent, with what to do; a model given too little context is warned of; an Ollama model that cannot call tools is not offered. Nothing needs setting in Ollama: Spindle's own requests to this computer go without an \`Origin\` header, through a session rule of the new \`declarativeNetRequestWithHostAccess\` permission (no prompt at install; it acts only while Spindle may reach this computer, and only on Spindle's own requests).
-          - **A faster panel.** Reopening it takes about 34 ms (0.1.13: 38), and opening it after the browser starts about 98 ms (151), measured in Chrome against a model that answers at once. A panel opened while the engine starts no longer says Spindle is busy.
-          - **Newer defaults.** New threads use GPT-6.2 Sol with Sign in with ChatGPT and an OpenAI API key, Claude Sonnet 5.5 with an Anthropic key and K3.1 Pro with Kimi Code; Sign in with ChatGPT also lists GPT-6.2 Sol and Astra and GPT-6.1 Terra. Threads you have keep their model.
-          - **For developers.** The embedded package (\`$PACKAGE\`, \`npm install https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/$PACKAGE\`, [guide](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/embedded.md#install-the-package)) adds \`setFound\` and \`listModels\` (feature \`found_models\`): models a provider's own list names, and model servers on the user's computer, over the app's catalog. A catalog entry may name the model it \`follows\` ([adding a model](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/MODELS.md)). It is on no registry, and its API may change between versions.
+          | To | Take |
+          | --- | --- |
+          | Use Spindle in Chrome, Edge or Brave | [\`$ASSET\`]($at/$ASSET), then the three steps below |
+          | Run Spindle on Linux (x86-64 or arm64) | \`curl -fsSL $at/install.sh \\| SPINDLE_VERSION=$VERSION sh\`, then \`spindle init\` |
+          | Build Spindle into your own app | \`npm install $at/$PACKAGE\` ([guide](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/embedded.md#install-the-package)) |
 
-          **Compatibility:** as since 0.1.8, stores stay schema 20 until a step needs more than eight intents, when they widen to schema 21 (up to 256), which 0.1.7 and older refuse. Models found live change no store format: 0.1.13 opens a thread made with one, but cannot send to a model it does not know. The browser Linux boots once more, in the background, after an update only if its image changed. Keep a verified backup before updating if rollback matters.
+          **In the browser** (Chromium $MINIMUM or later, on desktop):
 
-          **Verify** it before you unzip it: \`sha256sum -c $ASSET.sha256\` (on macOS, \`shasum -a 256 -c $ASSET.sha256\`; on Windows, compare \`Get-FileHash $ASSET\` with the \`.sha256\` file), or \`gh attestation verify $ASSET -R $GITHUB_REPOSITORY\`.
-
-          **Install** (Chrome, Edge or Brave, Chromium $MINIMUM or later, on desktop):
-
-          1. Download \`$ASSET\` and unzip it into a folder you will keep, one without the version in its name.
+          1. Download \`$ASSET\` and unzip it into a folder you will keep.
           2. Open \`chrome://extensions\` (in Edge, \`edge://extensions\`; in Brave, \`brave://extensions\`), turn on **Developer mode**, click **Load unpacked** and choose that folder.
-          3. Pin Spindle, open its panel, and in **Settings** add a key or **Sign in**.
+          3. Pin Spindle, open its panel, and sign in, add a key, or use a model on your computer.
 
-          **Update:** unzip the new version over the same folder, replacing its files (Windows' Extract All suggests a new folder named after the zip: change it to the one you loaded; on macOS or Linux, \`unzip -o $ASSET -d FOLDER\`), then click **Reload** on Spindle's card in the extensions page. Reload stops the turns running in the browser; they show as interrupted, and Continue goes on. The browser derives an unpacked extension's id from its folder's path, so another folder, or this one moved or renamed, is a separate install with its own threads and keys.
+          **To update,** unzip the new \`$ASSET\` over the same folder, replacing its files (on macOS or Linux, \`unzip -o $ASSET -d FOLDER\`), then click **Reload** on Spindle's card at \`chrome://extensions\`. Reload stops the turns running in that browser; they show as interrupted, and Continue goes on. Threads and keys stay with the folder: another folder is a separate install (Settings, Storage, **Back up…** and **Restore…** move everything between two).
 
-          Commands run in the wasm Linux when it can run them (plain \`sh\`, Python and ripgrep, at the machine's own speed) and in the browser Linux on v86 otherwise (bash, Node, git, pip, the network). Both are built in ([how they are made](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/browser-linux.md#building-the-images)).
+          **Verify** a file before you use it: \`sha256sum -c FILE.sha256\` (on macOS, \`shasum -a 256 -c FILE.sha256\`; on Windows, compare \`Get-FileHash FILE\` with the \`.sha256\` file), or \`gh attestation verify FILE -R $GITHUB_REPOSITORY\` to see that this workflow built it. install.sh checks the archive it downloads against its \`.sha256\` before unpacking it.
 
-          \`$STORE_ASSET\` is the Chrome Web Store's build of this tag: the same extension, with ChatGPT signing in only through OpenAI's Sign in with ChatGPT (the other zip and builds from source also offer ChatGPT through the Codex CLI's sign-in).
+          ## What's new
 
-          The zip's THIRD-PARTY.md lists the other software it carries, with licenses and sources; the GNU licenses it names are in the zip's \`licenses/\` folder.
           EOF
+          # The heredoc's lines are indented as this script is.
+          sed -i 's/^          //' "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/changes.md" >> "$RUNNER_TEMP/notes.md"
+          cat >> "$RUNNER_TEMP/notes.md" <<EOF
+
+          ## About the files
+
+          Commands run in the wasm Linux when it can run them (plain \`sh\`, Python and ripgrep, at the machine's own speed) and in the browser Linux on v86 otherwise (bash, Node, git, pip, the network). Both are built in ([how they are made](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/browser-linux.md)).
+
+          \`$STORE_ASSET\` is the Chrome Web Store's build of this tag: the same extension, with ChatGPT signing in only through OpenAI's Sign in with ChatGPT (\`$ASSET\` and builds from source also offer ChatGPT through the Codex CLI's sign-in).
+
+          Each zip's THIRD-PARTY.md lists the other software it carries, with licenses and sources (the GNU licenses it names are in its \`licenses/\` folder); the native archive has its own.
+          EOF
+          sed -i 's/^          //' "$RUNNER_TEMP/notes.md"
+          cp spindle/install.sh "$RUNNER_TEMP/install.sh"
           cd "$RUNNER_TEMP"
+          files=("$ASSET" "$ASSET.sha256" "$STORE_ASSET" "$STORE_ASSET.sha256" "$PACKAGE" "$PACKAGE.sha256" install.sh)
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$ASSET" "$ASSET.sha256" "$STORE_ASSET" "$STORE_ASSET.sha256" "$PACKAGE" "$PACKAGE.sha256" -R "$GITHUB_REPOSITORY" --clobber
+            # A release that exists (this run was started by hand on its tag) keeps its
+            # notes and takes the files again.
+            gh release upload "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --clobber
           else
-            gh release create "$TAG" "$ASSET" "$ASSET.sha256" "$STORE_ASSET" "$STORE_ASSET.sha256" "$PACKAGE" "$PACKAGE.sha256" -R "$GITHUB_REPOSITORY" --verify-tag \
-              --title "Spindle for Browser $VERSION" --notes-file notes.md
+            gh release create "$TAG" "${files[@]}" -R "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "Spindle $VERSION" --notes-file notes.md
           fi
+
+  native:
+    # Spindle's native binary for Linux, built from the same tag on the oldest runner
+    # image there is (so it asks for no newer C library than Ubuntu 22.04 has), run once,
+    # installed by install.sh from the very archive it attaches, and attested.
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-22.04 }
+          - { arch: aarch64, runner: ubuntu-22.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      ASSET: spindle-linux-${{ matrix.arch }}.tar.gz
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/${{ env.TAG }}
+          persist-credentials: false
+      - name: Build
+        working-directory: spindle
+        run: cargo build --release --locked -p spindle-store --features cli --bin spindle
+      - name: Check what was built
+        working-directory: spindle
+        run: |
+          bin=target/release/spindle
+          # It says the version the tag names, on a machine of the kind it is for.
+          said=$("$bin" --json version)
+          echo "$said"
+          [ "$(printf '%s' "$said" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p')" = "${TAG#browser-v}" ] || { echo "the binary does not say version ${TAG#browser-v}" >&2; exit 1; }
+          [ "$(uname -m)" = "${{ matrix.arch }}" ] || { echo "this runner is $(uname -m)" >&2; exit 1; }
+          "$bin" help > /dev/null
+          # It asks for no newer C library than this runner's (Ubuntu 22.04: glibc 2.35).
+          newest=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          echo "newest C library symbols: $newest"
+          [ "$(printf '%s\n' "$newest" GLIBC_2.35 | sort -V | tail -n 1)" = GLIBC_2.35 ] || { echo "the binary needs $newest" >&2; exit 1; }
+          # A new install, in an empty home: what it is told, and the unit it would be given.
+          home=$(mktemp -d)
+          HOME=$home XDG_CONFIG_HOME=$home/config "$bin" --dir "$home/host" init --service --port 8790
+          grep -q "^ExecStart=.*spindle --dir $home/host serve --port 8790$" "$home/config/systemd/user/spindle.service"
+      - name: Pack, and install from the pack
+        run: |
+          mkdir pack
+          cp spindle/target/release/spindle LICENSE pack/
+          cp spindle/THIRD-PARTY-NATIVE.md pack/THIRD-PARTY.md
+          tar -czf "$RUNNER_TEMP/$ASSET" --owner=0 --group=0 --numeric-owner -C pack spindle LICENSE THIRD-PARTY.md
+          (cd "$RUNNER_TEMP" && sha256sum "$ASSET" > "$ASSET.sha256")
+          # The installer, run against these very files before they are attached.
+          mkdir -p "$RUNNER_TEMP/served/download/$TAG"
+          cp "$RUNNER_TEMP/$ASSET" "$RUNNER_TEMP/$ASSET.sha256" "$RUNNER_TEMP/served/download/$TAG/"
+          SPINDLE_RELEASES="file://$RUNNER_TEMP/served" SPINDLE_VERSION="${TAG#browser-v}" SPINDLE_BIN_DIR="$RUNNER_TEMP/bin" sh spindle/install.sh
+          "$RUNNER_TEMP/bin/spindle" version
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ runner.temp }}/${{ env.ASSET }}
+      - name: Attach
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release upload "$TAG" "$ASSET" "$ASSET.sha256" -R "$GITHUB_REPOSITORY" --clobber
+
+  publish:
+    # Public once everything is attached. A release that already is (the workflow run
+    # again on its tag) is left as it stands.
+    needs: [release, native]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - run: |
+          if [ "$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
+            gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
+          fi
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json name,isDraft,isLatest,assets --jq '{name, isDraft, isLatest, assets: [.assets[] | "\(.name) \(.size)"]}'

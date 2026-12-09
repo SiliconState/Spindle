@@ -303,10 +303,14 @@ mod tests {
                 &here.join("src").display().to_string()
             ]
         );
-        assert_eq!(
-            placed(&["--dev-source".into(), "/opt/spindle".into()]).unwrap(),
-            ["--dev-source", "/opt/spindle"]
-        );
+        // One that is whole already stays as written (where units are written: on
+        // Windows a path with no drive is not whole, and is given this one's).
+        if cfg!(unix) {
+            assert_eq!(
+                placed(&["--dev-source".into(), "/opt/spindle".into()]).unwrap(),
+                ["--dev-source", "/opt/spindle"]
+            );
+        }
         assert_eq!(shell_word("/home/me/my host's"), "'/home/me/my host'\\''s'");
     }
 }

@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "spindle-embed"
-version = "0.1.0"
+version = "0.1.15"
 dependencies = [
  "getrandom 0.4.3",
  "js-sys",
@@ -1272,7 +1272,7 @@ version = "0.0.0"
 
 [[package]]
 name = "spindle-store"
-version = "0.1.0"
+version = "0.1.15"
 dependencies = [
  "dext-core",
  "dext-native",

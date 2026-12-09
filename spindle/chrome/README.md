@@ -1007,7 +1007,7 @@ always removed; `SPINDLE_SHOTS=DIR` keeps only screenshots, in DIR.
 
 - Chromium browsers on the desktop only (Chrome, Edge, Brave; the side panel API,
   version 116 or later). Not in the Chrome Web Store yet: unzip a release's
-  `spindle-browser-VERSION.zip` (or build it) and load it unpacked.
+  `spindle-browser.zip` (or build it) and load it unpacked.
 - The browser Linux is emulated: commands are slower than native (Python starts in about
   half a second; `pip install` of one small package takes over a minute), and it is
   32-bit x86, so packages with native code need a 32-bit musl build. Its network through

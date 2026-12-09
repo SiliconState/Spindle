@@ -57,7 +57,7 @@ main() {
     *[!0-9.]* | '' | .* | *.) fail "not a version: $version" ;;
   esac
   tag=browser-v$version
-  asset=spindle-native-$version-$arch-linux.tar.gz
+  asset=spindle-linux-$arch.tar.gz
 
   work=$(mktemp -d)
   new=$bin/.spindle.new.$$

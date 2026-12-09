@@ -1067,10 +1067,7 @@ fn stand_in_release(releases: &Path, version: &str, runs: bool) -> PathBuf {
     }
     std::fs::write(pack.join("LICENSE"), "MIT\n").unwrap();
     std::fs::write(pack.join("THIRD-PARTY.md"), "notices\n").unwrap();
-    let name = format!(
-        "spindle-native-{version}-{}-linux.tar.gz",
-        std::env::consts::ARCH
-    );
+    let name = format!("spindle-linux-{}.tar.gz", std::env::consts::ARCH);
     let archive = folder.join(&name);
     let packed = Command::new("tar")
         .arg("-czf")
@@ -1091,6 +1088,36 @@ fn stand_in_release(releases: &Path, version: &str, runs: bool) -> PathBuf {
     )
     .unwrap();
     archive
+}
+
+/// One version names a release: the extension's manifest says it, the embedded package
+/// takes it from there (embed/kit.sh), and the native binary says the same, so a release
+/// cannot carry a binary that names another.
+#[test]
+fn the_binary_says_the_version_the_extension_does() {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../chrome/manifest.json");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(manifest).unwrap()).unwrap();
+    let version = manifest["version"].as_str().unwrap();
+    let said = Command::new(env!("CARGO_BIN_EXE_spindle"))
+        .args(["--json", "version"])
+        .output()
+        .unwrap();
+    assert!(said.status.success());
+    let said: serde_json::Value = serde_json::from_slice(&said.stdout).unwrap();
+    assert_eq!(
+        said["version"], version,
+        "store/Cargo.toml's version and chrome/manifest.json's differ"
+    );
+    let embed =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../embed/Cargo.toml"))
+            .unwrap();
+    assert!(
+        embed.contains(&format!(
+            "name = \"spindle-embed\"\nversion = \"{version}\""
+        )),
+        "embed/Cargo.toml's version and chrome/manifest.json's differ"
+    );
 }
 
 #[test]
