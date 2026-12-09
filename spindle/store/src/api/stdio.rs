@@ -1521,8 +1521,9 @@ mod tests {
     }
 
     /// Every frame of a fixed request set, byte for byte as recorded before the
-    /// protocol moved to `crate::protocol` (the build fingerprint aside): malformed
-    /// requests, and each method's param checks that need no session.
+    /// protocol moved to `crate::protocol` (the build fingerprint and the release's
+    /// version aside, which each build and each release change): malformed requests,
+    /// and each method's param checks that need no session.
     #[cfg(unix)]
     #[test]
     fn frames_match_the_recorded_protocol_bytes() {
@@ -1531,8 +1532,11 @@ mod tests {
         serve(input.as_bytes(), Box::new(capture.clone())).unwrap();
         let written = String::from_utf8(lock(&capture.0).clone()).unwrap();
         let build = format!("\"build\":{}", info()["build"]);
+        let version = format!("\"version\":{}", info()["version"]);
         assert_eq!(
-            written.replace(&build, "\"build\":\"BUILD\""),
+            written
+                .replace(&build, "\"build\":\"BUILD\"")
+                .replace(&version, "\"version\":\"VERSION\""),
             include_str!("../../tests/fixtures/protocol/frames.ndjson")
         );
     }

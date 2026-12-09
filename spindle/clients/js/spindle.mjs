@@ -337,10 +337,12 @@ export class HttpClient {
     const headers = { Authorization: `Bearer ${this.token}` };
     const binary = body instanceof Uint8Array;
     if (body !== undefined) headers['Content-Type'] = binary ? 'application/octet-stream' : 'application/json';
+    // A redirect is an error, never followed: the token goes to the host's address alone.
     const response = await fetch(this.base + path, {
       method,
       headers,
       body: body === undefined || binary ? body : JSON.stringify(body),
+      redirect: 'error',
     });
     if (!response.ok) throw await refusal(response);
     return raw ? Buffer.from(await response.arrayBuffer()) : response.json();
@@ -382,7 +384,7 @@ export class HttpClient {
   async *events(id, { lastEventId, signal } = {}) {
     const headers = { Authorization: `Bearer ${this.token}` };
     if (lastEventId) headers['Last-Event-ID'] = lastEventId;
-    const response = await fetch(`${this.base}/v1/sessions/${id}/events`, { headers, signal });
+    const response = await fetch(`${this.base}/v1/sessions/${id}/events`, { headers, signal, redirect: 'error' });
     if (!response.ok) throw await refusal(response);
     const decoder = new TextDecoder();
     let buffer = '';
