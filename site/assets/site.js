@@ -27,3 +27,24 @@ if (links.size) {
   addEventListener('resize', mark);
   mark();
 }
+
+// A Copy button on each command (.cmd), where the clipboard can be written.
+if (navigator.clipboard?.writeText) {
+  for (const block of document.querySelectorAll('.cmd')) {
+    const text = block.dataset.copy ?? block.querySelector('pre')?.textContent ?? '';
+    if (!text.trim()) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(text.trim());
+        button.textContent = 'Copied';
+      } catch {
+        button.textContent = 'Select it';
+      }
+      setTimeout(() => { button.textContent = 'Copy'; }, 1600);
+    });
+    block.append(button);
+  }
+}

@@ -25,7 +25,7 @@
 <main id="main">
   <section class="hero">
     <div class="wrap">
-      <p class="eyebrow">Privacy policy · updated 1 December 2026</p>
+      <p class="eyebrow">Privacy policy · updated 10 December 2026</p>
       <h1>Your work stays yours.</h1>
       <p class="lead">Spindle for Browser is open-source software (MIT) for <strong>Google Chrome</strong> and the
         browsers that install from its Web Store (Microsoft Edge, Brave and others). This policy covers it however
@@ -41,7 +41,9 @@
         <li><strong>Your threads</strong> (your messages, the model's replies, the files you attach and the files a
           thread makes) are kept in the extension's own storage on this device. As a thread works, what it sends goes
           to the model provider you chose for it; its scripts may also call another provider you saved a key or
-          sign-in for.</li>
+          sign-in for. A model's thinking is kept with a thread only as far as its provider must be sent it back,
+          unless you turn on <strong>Show thinking</strong> for that thread (since version 0.1.15): then what a
+          model server on this computer reasons is kept with the thread too, on this device, to be shown to you.</li>
         <li><strong>Pages</strong>, only once you turn on page reading (Settings, Pages; off when installed): the
           addresses and titles of your open tabs, and the text, parts and HTML of the tabs a thread reads, go to that
           thread's model provider. With page actions also on, a thread clicks, types and navigates in your tabs as you,
@@ -53,8 +55,8 @@
         <li><strong>Model lists</strong>: since version 0.1.14, Spindle asks each provider you saved a key or sign-in
           for which models it offers (when you save it, then once a day, or when you ask), with that key or sign-in
           and nothing else, so its new models can be chosen.</li>
-        <li><strong>Models on this computer</strong>, only once you click <strong>Look for local models</strong>
-          (since version 0.1.14): Spindle asks the model servers at this computer's own addresses (Ollama, LM
+        <li><strong>Models on this computer</strong>, only once you choose <strong>Use a model on this
+          computer</strong> or click <strong>Look for local models</strong> (since version 0.1.14): Spindle asks the model servers at this computer's own addresses (Ollama, LM
           Studio, llama.cpp) which models they have, and a thread that uses one of them sends its requests there,
           not to any provider. They stay on this computer unless that server sends them on: a model Ollama runs in
           its own cloud (its row in Settings says so) sends what the thread sends to Ollama.</li>
@@ -70,7 +72,13 @@
           Cloudflare DNS-over-HTTPS: the browser gateway checks public names for local addresses first, and a relay
           resolves its command's names there. Cloudflare receives those names only while networked commands run.</li>
         <li><strong>Sites scripts may call</strong>: requests go only to the sites you list, with what the script
-          sends.</li>
+          sends. With a thread's network on (see above), its scripts' requests reach the other public websites
+          they ask for too (since version 0.1.15), without your cookies and without any secret you saved.</li>
+        <li><strong>Backups and transcripts</strong> (since version 0.1.15), only when you make one: a backup is a
+          folder you choose, holding a file for each thread and one for your settings, and your keys and sign-ins
+          only if you type a passphrase, encrypted under it; a transcript is one thread saved as a file to your
+          downloads. Spindle sends neither anywhere: they are files of yours, and whoever can read them can read
+          those threads.</li>
         <li><strong>Pages a thread makes</strong> show in a sandboxed preview that connects nowhere. If you choose
           <strong>Load from the web</strong> for one, it loads from websites over HTTPS, and they see those requests. If
           you choose <strong>Run them</strong> where the browser cannot hold a preview offline, the page's scripts could

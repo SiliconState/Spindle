@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spindle for Browser: an agent that lives in your browser</title>
-<meta name="description" content="An open-source agent for Chrome, Edge and Brave: it researches across pages, runs Python and JavaScript in a Linux inside your browser, and keeps going with the panel closed.">
+<meta name="description" content="A free, open-source AI agent for Chrome, Edge and Brave. It reads the tabs you point it at, fills in forms, and runs Python, Node and shell in a real Linux inside your browser, on your own model, with no server in between.">
 <meta property="og:title" content="Spindle for Browser: an agent that lives in your browser">
-<meta property="og:description" content="From open tabs to finished work, with a workspace you can rewind and take with you. Open source, MIT.">
+<meta property="og:description" content="From open tabs to finished work, on your own model, with a Linux inside the browser. Free and open source.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Spindle">
 <meta property="og:url" content="https://siliconstate.github.io/Spindle/browser/">
@@ -27,83 +27,153 @@
   <div class="wrap">
     <a class="mark" href="../" aria-label="Spindle home"><span class="glyph" aria-hidden="true">s</span>Spindle <span class="crumb">/ for Browser</span></a>
     <nav aria-label="Product">
-      <a href="#what">Features</a>
-      <a href="#durable">Durable</a>
+      <a href="#tour">Tour</a>
+      <a href="#features">Features</a>
       <a href="#control">Safety</a>
+      <a href="#install">Install</a>
       <a href="#faq">FAQ</a>
       <a href="https://github.com/SiliconState/Spindle">GitHub</a>
     </nav>
-    <a class="cta" href="#install">Install</a>
+    <a class="cta fill" href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip">Download</a>
   </div>
 </header>
 
 <main id="main">
   <section class="hero">
-    <div class="wrap split">
-      <div>
-        <p class="eyebrow">Spindle for Browser · built on Spindle and the Dext engine</p>
-        <h1>An agent that lives in your browser.</h1>
-        <p class="lead"><strong>From open tabs to finished work</strong>, with a workspace you can rewind and take
-          with you. Research across pages. Run Python and JavaScript. Build reports, datasets and small
-          applications in a Linux environment inside your browser.</p>
-        <div class="actions">
-          <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.14/spindle-browser-0.1.14.zip">Download <small>0.1.14 · 64.3 MiB zip</small></a>
-          <a class="button" href="#install">Install guide</a>
-        </div>
-        <p class="trust">Open source. Bring your own model. No required desktop app or backend.</p>
-        <p class="note">Tested on Chrome, Edge and Brave (Chromium 116 or later), on desktop. Not in the Chrome
-          Web Store yet.</p>
+    <div class="wrap">
+      <p class="eyebrow">Spindle for Browser · free and open source</p>
+      <h1>An agent that lives <em>in your browser</em>.</h1>
+      <p class="lead">It reads the tabs you point it at, fills in forms, and runs Python, Node and shell in a
+        real Linux inside the browser. <strong>Your model, your keys, and no server of ours in between.</strong>
+        Close the panel and it keeps working.</p>
+      <div class="actions">
+        <a class="button primary big" href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip">Download for Chrome, Edge and Brave</a>
+        <a class="button big" href="#tour">See it work</a>
       </div>
-      <div class="panel" role="img" aria-label="A sketch of the Spindle side panel: a request, three steps, a folded workspace card, then the answer.">
-        <div class="bar-top">
-          <span class="mark" aria-hidden="true"><span class="glyph">s</span></span>
-          <div><b>Spindle</b><small>DeepSeek · commands in this browser</small></div>
+      <p class="note" style="margin-top:16px">Free, MIT licensed. The latest release, a zip of about 70 MB,
+        loaded in <a href="#install">three steps</a>. <a href="https://github.com/SiliconState/Spindle/blob/main/CHANGELOG.md">What is new</a>.</p>
+
+      <figure class="shot">
+        <img src="../assets/shots/research.webp" width="1152" height="700"
+          alt="A browser with three tent pages open and Spindle's side panel beside them. Asked which tent to buy for a two-person trip where weight matters, Spindle read the three tabs and answered with a table of weight, price and doors.">
+        <figcaption>Asked which tent to buy, Spindle read the three open tabs and answered with a table.
+          The real extension, on made-up shops.</figcaption>
+      </figure>
+
+      <ul class="facts" aria-label="In short">
+        <li><b>No account, no backend</b><span>Requests go from your browser straight to the model you chose.</span></li>
+        <li><b>Any model</b><span>OpenAI, Anthropic, DeepSeek and more by key, ChatGPT by sign-in, or one on your computer.</span></li>
+        <li><b>A Linux inside</b><span>bash, Python, Node and git, with nothing to install on your machine.</span></li>
+        <li><b>Work that survives</b><span>Every step is saved before the next. Close the browser; it is still there.</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="block" id="tour" aria-labelledby="tour-h">
+    <div class="wrap">
+      <div class="head">
+        <span class="num">01 &mdash; SEE IT WORK</span>
+        <h2 id="tour-h">From open tabs to finished work.</h2>
+        <p>Switch page reading on and Spindle lists, reads and outlines the tabs you have open. Then it does
+          something with what it read. These are the real extension, on made-up sites.</p>
+      </div>
+      <div class="tour">
+        <div class="tour-row">
+          <figure class="shot"><img loading="lazy" src="../assets/shots/linux.webp" width="1152" height="700"
+            alt="A one-page report with a bar chart, made by Spindle from a table on a web page, shown in a tab beside the panel."></figure>
+          <div>
+            <h3>A real Linux, right in the browser.</h3>
+            <p>Each thread has a workspace and a shell: bash, Python with pip, Node with npm, git, curl, jq and
+              ripgrep. Here a table on a page became a report with a chart, and the script that makes it again.</p>
+            <ul class="ticks">
+              <li>Nothing installed on your computer</li>
+              <li>Files come back as previews, charts, PDFs or one zip</li>
+              <li>Plain shell and Python run at close to native speed</li>
+            </ul>
+          </div>
         </div>
-        <div class="body">
-          <div class="you"><span class="role">YOU</span>Compare the prices on these three tabs and chart them.</div>
-          <div class="step"><span>Read 3 tabs</span><span>page reading</span></div>
-          <div class="step"><span>bash · python3 chart.py</span><span>exit 0</span></div>
-          <div class="step"><span>Wrote prices.csv, chart.svg</span><span>2 files</span></div>
-          <div class="ws">Workspace · 3 files · 2 new</div>
-          <div class="ans"><span class="role">SPINDLE</span><p>The second shop is cheapest on four of five items.
-            <code>prices.csv</code> and <code>chart.svg</code> are in the workspace.</p></div>
+        <div class="tour-row">
+          <figure class="shot"><img loading="lazy" src="../assets/shots/act.webp" width="1152" height="700"
+            alt="A restaurant's booking form filled in by Spindle. Before clicking Confirm reservation, the panel asks: Deny or Allow."></figure>
+          <div>
+            <h3>It clicks and types for you, and asks first.</h3>
+            <p>With page actions on, Spindle fills in forms and walks through pages, one action at a time, on the
+              page in front of you. You choose how often it asks.</p>
+            <ul class="ticks">
+              <li><strong>Auto</strong> asks before anything that sends, pays or deletes</li>
+              <li><strong>Ask</strong> asks before every click and key</li>
+              <li>An action you allow is done only on what you were shown</li>
+            </ul>
+          </div>
         </div>
-        <div class="box"><span>Message Spindle&hellip;</span><span>Send</span></div>
+        <div class="tour-row">
+          <figure class="shot"><img loading="lazy" src="../assets/shots/threads.webp" width="1152" height="700"
+            alt="Spindle's thread list in a dark theme: one thread running a script, one waiting for an answer, three finished."></figure>
+          <div>
+            <h3>Many threads, working while you do something else.</h3>
+            <p>Threads run in the background, not in the panel. Close it, switch tabs, come back to the answer.
+              One that needs you says so at the top of the list.</p>
+            <ul class="ticks">
+              <li>Keeps going with the panel closed</li>
+              <li>Stops to ask when it needs you</li>
+              <li>Paper, Light, Dim and Dark themes</li>
+            </ul>
+          </div>
+        </div>
       </div>
     </div>
   </section>
 
-  <section class="block" id="what" aria-labelledby="what-h">
+  <section class="block" id="features" aria-labelledby="features-h">
     <div class="wrap">
       <div class="head">
-        <span class="num">01 &mdash; WHAT IT DOES</span>
-        <h2 id="what-h">A whole agent, carried into the browser.</h2>
-        <p>Not a chat box that talks to someone's server: the Spindle engine itself, compiled to
-          WebAssembly and running in your browser, with a Linux beside it.</p>
+        <span class="num">02 &mdash; YOURS TO SEE AND KEEP</span>
+        <h2 id="features-h">Nothing hidden. Nothing you cannot take with you.</h2>
+        <p>A whole agent, carried into the browser: the Spindle engine itself, compiled to WebAssembly, with
+          its record of every step.</p>
       </div>
-      <div class="grid three">
-        <div class="card"><span class="tag">Background</span><h3>Keeps going with the panel closed.</h3>
-          <p>Threads run in an offscreen worker, not in the panel. Close it, switch tabs, and come back to
-            the answer.</p></div>
-        <div class="card"><span class="tag">Linux</span><h3>A real shell, inside the browser.</h3>
-          <p>bash, coreutils, Python 3 with pip and Pillow, Node with npm, git, curl, jq and ripgrep in Alpine Linux.
-            Each command runs in namespaces of its own, over a copy of the thread's workspace.</p></div>
-        <div class="card"><span class="tag">Tabs</span><h3>Reads and works your pages.</h3>
-          <p>With page reading on: list, read and outline tabs. With page actions on: click, point at a menu, type,
-            select, scroll, navigate, answer dialogs, picture a tab and record its network.</p></div>
+      <div class="panels">
+        <figure>
+          <div class="shot"><img loading="lazy" src="../assets/shots/panel-welcome.webp" width="400" height="588"
+            alt="Spindle's first screen: Work that keeps going, and three ways to give it a model: sign in with ChatGPT, use a model on this computer, or add a provider's key."></div>
+          <h3>Set up in a minute.</h3>
+          <p>Three ways in: sign in with ChatGPT, use a model already running on your computer, or paste a
+            provider's key. Then three things to try.</p>
+        </figure>
+        <figure>
+          <div class="shot"><img loading="lazy" src="../assets/shots/panel-thinking.webp" width="400" height="588"
+            alt="A reply in Spindle with a Thought line opened above it, showing the model's reasoning before its answer."></div>
+          <h3>See the thinking, when you ask.</h3>
+          <p>Turn on <strong>Show thinking</strong> for a thread and each reply carries the thought behind it. Off,
+            nothing changes on screen and nothing more is stored.</p>
+        </figure>
+        <figure>
+          <div class="shot"><img loading="lazy" src="../assets/shots/panel-backup.webp" width="400" height="588"
+            alt="Settings, Storage: Back up and Restore, with an optional passphrase for keys."></div>
+          <h3>Back up everything.</h3>
+          <p>One folder holds every thread and your settings. Keys go in only under a passphrase you type.
+            Restore it in any install, on any computer.</p>
+        </figure>
+      </div>
+      <div class="grid three" style="margin-top:clamp(36px,5vw,56px)">
+        <div class="card"><span class="tag">Every step</span><h3>Open any step.</h3>
+          <p>Each command, page read and file write is a card you can open: what was run, what came back, how
+            long it took.</p></div>
+        <div class="card"><span class="tag">Transcript</span><h3>The whole thread as one file.</h3>
+          <p><strong>Save the transcript</strong> writes everything asked, thought, said, run and read as Markdown.
+            Its last line is a checksum native Spindle can verify against the thread.</p></div>
+        <div class="card"><span class="tag">Context</span><h3>Know how full it is.</h3>
+          <p>A small gauge beside the model shows how much of its window the thread uses. It compacts by itself
+            when full, or when you click. Every message stays in the thread.</p></div>
+        <div class="card"><span class="tag">Files</span><h3>Files in, files out.</h3>
+          <p>Drop files on the panel or picture a tab. Get back HTML as a sandboxed preview, Word, Excel and
+            PowerPoint drawn in place, PDFs, audio, video, and everything as one <code>.zip</code>.</p></div>
         <div class="card"><span class="tag">Code mode</span><h3>Scripts that call the agent.</h3>
           <p>From a command, <code>spindle model</code>, <code>spindle tool</code> and <code>spindle http</code>;
-            from Python <code>import spindle</code>; from Node <code>require('spindle')</code>. Every call is
-            journaled like any other step.</p></div>
-        <div class="card"><span class="tag">Files</span><h3>Files in, files out.</h3>
-          <p>Drop files on the panel or picture a tab; a model that takes images sees the pictures. Get files back as
-            cards, HTML as a sandboxed preview
-            that reaches no site until you allow it (where the browser cannot hold it offline, its scripts wait
-            for you too) and whose links open in a tab when you click them, Word, Excel and PowerPoint files drawn in place with nothing in them running, PDFs
-            in the browser's own viewer, audio and video to play, and everything as one <code>.zip</code>.</p></div>
-        <div class="card"><span class="tag">Keys</span><h3>Sealed, never sent elsewhere.</h3>
-          <p>Keys and sign-ins are sealed with AES-GCM in the extension's storage, under an optional passphrase,
-            and go only to the provider they were saved for. Or sign in with ChatGPT.</p></div>
+            from Python <code>import spindle</code>. Every call is journaled like any other step.</p></div>
+        <div class="card"><span class="tag">Move</span><h3>Take a thread with you.</h3>
+          <p>Move it to a <code>.spindle</code> file, or to your own Spindle host, and go on in a terminal with
+            its full tools. Then bring it back.</p></div>
       </div>
     </div>
   </section>
@@ -111,21 +181,22 @@
   <section class="block" id="durable" aria-labelledby="durable-h">
     <div class="wrap">
       <div class="head">
-        <span class="num">02 &mdash; DURABLE, BECAUSE IT IS SPINDLE</span>
+        <span class="num">03 &mdash; DURABLE, BECAUSE IT IS SPINDLE</span>
         <h2 id="durable-h">Interrupt it. It keeps its word.</h2>
-        <p>A browser is a hard place for long work: tabs close, workers rest, the browser quits. Every thread here
-          is a Spindle session, so each step is committed before the next begins.</p>
+        <p>A browser is a hard place for long work: tabs close, workers rest, the browser quits. Every thread
+          here is a Spindle session, so each step is committed before the next begins.</p>
       </div>
       <ol class="principles four">
-        <li><h3>The browser closes mid-turn.</h3><p>When it starts again, the thread is there, marked interrupted,
-          with every committed step kept. Continue takes it on from there.</p></li>
-        <li><h3>Nothing is sent twice by itself.</h3><p>A model request whose fate is unknown is shown as unknown.
-          Continue never resends it; Retry sends it once more, on your word.</p></li>
+        <li><h3>The browser closes mid-turn.</h3><p>When it starts again the thread is there, marked interrupted,
+          with every committed step kept. Continue takes it on, or let threads go on by themselves after a
+          restart.</p></li>
+        <li><h3>You always know what was sent.</h3><p>A request cut off mid-reply may have reached your provider.
+          Spindle records that and says so. It is sent again as your setting says: by itself, up to three
+          times, or only on your Retry.</p></li>
         <li><h3>Go back to before a message.</h3><p>The conversation and the workspace's files return together,
-          so no file from the undone future is left in the workspace.</p></li>
-        <li><h3>Take a thread with you.</h3><p>Move it to your connected Spindle host from its menu, or to a
-          <code>.spindle</code> file, and go on with native Spindle on your machine, in its sandbox with its full
-          tools. Then bring it back.</p></li>
+          so no file from the undone future is left behind.</p></li>
+        <li><h3>Storage that holds through a crash.</h3><p>Every file write is recorded first and finished or
+          undone whole. A thread that fails its checks is never opened as if it were sound.</p></li>
       </ol>
     </div>
   </section>
@@ -133,7 +204,7 @@
   <section class="block" id="uses" aria-labelledby="uses-h">
     <div class="wrap">
       <div class="head">
-        <span class="num">03 &mdash; USE IT FOR</span>
+        <span class="num">04 &mdash; USE IT FOR</span>
         <h2 id="uses-h">Work that starts on a web page.</h2>
       </div>
       <div class="grid three">
@@ -142,8 +213,7 @@
         <div class="card"><h3>Do the clicking for you.</h3><p>Fill in a long form or walk a settings page, one action
           at a time, on the page you are looking at.</p></div>
         <div class="card"><h3>Build a small app and test it.</h3><p>Write HTML and JavaScript, open it in a preview,
-          click through it, read its console, picture it at a phone's width, and download the folder when it
-          works.</p></div>
+          click through it, read its console, picture it at a phone's width, and download the folder.</p></div>
         <div class="card"><h3>Make sense of a file.</h3><p>Drop in a log, a spreadsheet export or a JSON dump and ask
           what is in it. Python does the counting; you get the answer and the script.</p></div>
         <div class="card"><h3>See what a page loads.</h3><p>Record a tab's requests and read the responses, to find
@@ -154,66 +224,32 @@
     </div>
   </section>
 
-  <section class="block" id="which" aria-labelledby="which-h">
-    <div class="wrap">
-      <div class="head">
-        <span class="num">04 &mdash; WHICH SPINDLE</span>
-        <h2 id="which-h">In your browser, or wherever you work.</h2>
-        <p>The same sessions run in both. Start in the browser, move the thread to your machine for the heavy
-          part, and bring it back.</p>
-      </div>
-      <div class="table-scroll">
-        <table>
-          <thead><tr><th scope="col" aria-label="Compared"></th><th scope="col">Spindle for Browser</th><th scope="col">Spindle on your machine</th></tr></thead>
-          <tbody>
-            <tr><td>Runs</td><td>In Chrome, Edge or Brave: a side panel and a worker that outlives it</td><td>A native binary: your terminal, <code>spindle serve</code> for your phone, or inside your app</td></tr>
-            <tr><td>Commands</td><td>A Linux inside the browser, or a Spindle host you connect</td><td>A bubblewrap sandbox on Linux, with your Rust toolchain read-only if you ask</td></tr>
-            <tr><td>Your tabs</td><td>Reads and acts on them, once you switch that on</td><td>No</td></tr>
-            <tr><td>Spending limit</td><td>An optional dollar limit per thread, its tasks included, on its model page</td><td><code>--max-usd</code> per thread</td></tr>
-            <tr><td>Setup</td><td>Load the extension, add a key or sign in</td><td>Build one binary, <code>spindle login</code></td></tr>
-            <tr><td>Best for</td><td>Work that starts on a page, or a machine with nothing installed</td><td>Real repositories, long builds, servers</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p class="note" style="margin-top:14px">Spindle on your machine: see <a href="../">the Spindle home page</a>.</p>
-    </div>
-  </section>
-
   <section class="block" id="control" aria-labelledby="control-h">
     <div class="wrap">
       <div class="head">
         <span class="num">05 &mdash; STAY IN CONTROL</span>
         <h2 id="control-h">It acts only as far as you allow.</h2>
       </div>
-      <div class="grid two">
+      <div class="grid three">
         <div class="card"><span class="tag">Off until you turn it on</span><h3>Your tabs are yours.</h3>
           <p>A new install reads no page and acts on none. Page actions need page reading, and both need the
             browser's site access, which you can take back in one click.</p></div>
-        <div class="card"><span class="tag">Visible</span><h3>The browser shows when it clicks and types.</h3>
-          <p>Clicks, typing, key presses and dialog answers go through the browser's debugger, so its debugging
-            bar is up while Spindle makes them. Close the bar and Spindle does nothing more on that tab (no input,
-            choosing, scrolling, moving or closing it) until you turn page actions off and on.</p></div>
-        <div class="card"><span class="tag">Precise</span><h3>Clicks land where they aim.</h3>
-          <p>If something covers the target, such as a banner or a dialog, nothing is clicked or typed, and the
-            agent is told what is in the way. Two threads never type into one tab at once.</p></div>
         <div class="card"><span class="tag">Before acting</span><h3>You choose when it asks.</h3>
-          <p>Auto is the current source's new-install default; older installs keep Full, which works without asking.
-            Auto asks before Enter or Return, uploads, a submit, accepting a dialog, or a button that posts, pays or
-            deletes (clicked, or pressed with Space). Its English labels are a heuristic, not a guarantee. Ask asks before every
-            click, key, choice, dialog answer, page it opens and tab it closes. A No means it is not done.</p></div>
-        <div class="card"><span class="tag">Steer</span><h3>Stop, then say what to do.</h3>
-          <p>Stop ends a running command. It is kept as stopped, with what it printed, and never runs again. Your
-            reply goes on with the turn: the agent reads that you stopped it, then what you want instead.</p></div>
-        <div class="card"><span class="tag">Never by itself</span><h3>No repeat clicks.</h3>
-          <p>Spindle never repeats a click, a keystroke or a navigation on its own after an interruption. Tools
-            that only look (reading, screenshots, waiting for text) may rerun; tools that change a page never do.</p></div>
+          <p>Auto, the default, asks before Enter, uploads, a submit, accepting a dialog, or a button that
+            posts, pays or deletes, and on a page in another language before any button. Ask asks before
+            every action. A No means it is not done.</p></div>
+        <div class="card"><span class="tag">Visible</span><h3>The browser shows when it acts.</h3>
+          <p>Clicks and typing go through the browser's debugger, so its debugging bar is up while Spindle
+            makes them. Close the bar and Spindle does nothing more on that tab.</p></div>
         <div class="card"><span class="tag">Contained</span><h3>Commands stay in their Linux.</h3>
-          <p>Network for commands is off for each thread until you turn it on (scripts can still call the sites
-            you list for them). Through the browser, it reaches public sites only: local and private addresses are refused, and requests carry no cookies.</p></div>
+          <p>Network for commands is off for each thread until you turn it on. Through the browser it reaches
+            public sites only: local and private addresses are refused, and requests carry no cookies.</p></div>
         <div class="card"><span class="tag">Sealed</span><h3>Keys never sit as text.</h3>
-          <p>Every key is sealed, and so is a site's API token: scripts that call that site never see it. Set a
-            passphrase, and what is sealed from then on is useless in a copy of your browser profile without
-            it.</p></div>
+          <p>Every key and sign-in is sealed with AES-GCM and goes only to the provider it was saved for. Set a
+            passphrase, and a copy of your browser profile is useless without it.</p></div>
+        <div class="card"><span class="tag">Limits</span><h3>Spend and steps, capped by you.</h3>
+          <p>Give a thread a spending limit in dollars and nothing is sent that would pass it. A turn pauses
+            after 1,000 model requests, or the number you set, and waits for your Continue.</p></div>
       </div>
       <div class="callout warn">
         <strong>What it cannot promise.</strong>
@@ -222,6 +258,8 @@
             read what the agent proposes before it acts on anything that matters.</li>
           <li>A click, a submitted form or a sent request cannot be taken back. Spindle tells you when one may
             have happened; it cannot undo it.</li>
+          <li>Auto reads a button's words to decide when to ask. It is a heuristic, not a guarantee that every
+            action that sends will ask.</li>
           <li>The browser gateway checks public names over Cloudflare DNS-over-HTTPS first, but failed or slow
             checks pass and Chrome resolves names again, so DNS rebinding is not caught. A relay you set up
             reaches whatever it can reach.</li>
@@ -238,29 +276,42 @@
     <div class="wrap">
       <div class="head">
         <span class="num">06 &mdash; YOUR MODEL</span>
-        <h2 id="providers-h">Bring the model you already pay for.</h2>
-        <p>Requests go from your browser straight to the provider. No Spindle server sits in between.</p>
+        <h2 id="providers-h">Bring the model you already pay for. Or pay nothing.</h2>
+        <p>Requests go from your browser straight to the provider. No Spindle server sits in between, and
+          there is no Spindle account.</p>
+      </div>
+      <div class="tour-row" style="margin-bottom:28px">
+        <figure class="shot"><img loading="lazy" src="../assets/shots/models.webp" width="1152" height="700"
+          alt="Spindle's Settings, Providers: ChatGPT, OpenAI API, Anthropic, DeepSeek, ZAI GLM and Kimi Code, two with keys saved, and local model servers below."></figure>
+        <div>
+          <h3>Keys stay in this browser, sealed.</h3>
+          <p>Each key or sign-in is encrypted in the extension's own storage and goes only to its provider.
+            Switch model or provider per thread, even in the middle of one.</p>
+          <ul class="ticks">
+            <li>New models appear the day your provider lists them</li>
+            <li>Local models: no key, no cost, nothing leaves your computer</li>
+            <li>A spending limit per thread, if you want one</li>
+          </ul>
+        </div>
       </div>
       <ul class="chips" aria-label="Built-in providers">
+        <li>ChatGPT <small>sign in</small></li>
+        <li>OpenAI API <small>key</small></li>
+        <li>Anthropic <small>key</small></li>
         <li>DeepSeek <small>key</small></li>
         <li>ZAI GLM <small>key</small></li>
         <li>Kimi Code <small>key</small></li>
-        <li>OpenAI API <small>key</small></li>
-        <li>Anthropic <small>key</small></li>
-        <li>ChatGPT <small>sign in</small></li>
-        <li>Ollama <small>no key</small></li>
-        <li>LM Studio <small>no key</small></li>
-        <li>llama.cpp <small>no key</small></li>
+        <li>Ollama <small>free, local</small></li>
+        <li>LM Studio <small>free, local</small></li>
+        <li>llama.cpp <small>free, local</small></li>
         <li>Your own <small>providers.json</small></li>
       </ul>
-      <p class="note" style="margin-top:16px">Version 0.1.14 asks each provider you set up for its own model
-        list, so a model released later is there the day your provider offers it, and finds Ollama, LM Studio
-        and llama.cpp running on your computer: their models take no key and cost nothing, and what a thread
-        sends them stays on your computer, unless it is a model Ollama runs in its own cloud. It offers OpenAI's Sign in with ChatGPT and, in the
-        source/GitHub edition, ChatGPT (Codex). The store edition omits the Codex client. Both use your plan;
-        account eligibility and limits are set by OpenAI. Anthropic models take an
-        API key; a Claude subscription sign-in is not offered. Any OpenAI-compatible endpoint can be added with a
-        <code>providers.json</code>.</p>
+      <p class="note" style="margin-top:16px">Spindle asks each provider you set up for its own model list, so a
+        model released later is there the day your provider offers it. It finds Ollama, LM Studio and llama.cpp
+        running on your computer: their models cost nothing, and what a thread sends them stays on your
+        computer (unless it is a model Ollama runs in its own cloud). ChatGPT uses your plan, within the
+        limits OpenAI sets. Anthropic models take an API key; a Claude subscription sign-in is not offered.
+        Any OpenAI-compatible endpoint can be added with a <code>providers.json</code>.</p>
     </div>
   </section>
 
@@ -268,56 +319,52 @@
     <div class="wrap">
       <div class="head">
         <span class="num">07 &mdash; INSTALL</span>
-        <h2 id="install-h">Download, load, sign in.</h2>
-        <p>Spindle for Browser is not in the Chrome Web Store yet. Each release is a zip built and
-          checked by the repository's own workflow; you load it as an unpacked extension. Version 0.1.14 carries
-          both Linuxes and runs every command it can on the fast one, network on or off; it boots the emulated one
-          in the background as it installs, and, with page actions on, lets a
-          thread test the pages it makes; a model that takes images now sees the screenshots a thread takes and
-          the pictures you attach; it adds the models each provider lists and finds the model servers on your
-          computer; this standard zip keeps ChatGPT (Codex) beside OpenAI's Sign in with ChatGPT.</p>
+        <h2 id="install-h">Download, load, pick a model.</h2>
+        <p>Spindle for Browser is not in the Chrome Web Store yet, so you load the release yourself. It takes
+          about a minute, and updates are the same three clicks.</p>
       </div>
-      <ol class="steps">
-        <li><div><h3>Download the zip.</h3>
-          <p>Use the Download button, or take <code>spindle-browser-VERSION.zip</code> from the
-            <a href="https://github.com/SiliconState/Spindle/releases/latest">latest release</a>. To check it first,
-            use the <code>.sha256</code> file beside it on the release (<code>sha256sum -c</code> with that file; on
-            macOS, <code>shasum -a 256 -c</code>; on Windows, compare <code>Get-FileHash</code> with it), or
-            <code>gh attestation verify</code> with the zip and <code>-R SiliconState/Spindle</code>. Then unzip it
-            into a folder you will keep, one without the version in its name.</p></div></li>
+      <ol class="steps three">
+        <li><div><h3>Download and unzip.</h3>
+          <p>Get <a href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip"><code>spindle-browser.zip</code></a>
+            and unzip it into a folder you will keep.</p></div></li>
         <li><div><h3>Load it.</h3>
-          <p>Open <code>chrome://extensions</code> (in Edge, <code>edge://extensions</code>; in Brave,
-            <code>brave://extensions</code>), turn on
-            <strong>Developer mode</strong>, click <strong>Load unpacked</strong> and choose the folder. Pin Spindle
-            to the toolbar.</p></div></li>
-        <li><div><h3>Open the panel and connect a model.</h3>
-          <p>Click the toolbar button, open <strong>Settings</strong>, and add a key or <strong>Sign in</strong>.
-            The browser asks for access to that provider's site. For a model on your computer, start Ollama,
-            LM Studio or llama-server and click <strong>Look for local models</strong> instead.</p></div></li>
-        <li><div><h3>Update in place.</h3>
-          <p>Unzip the next version over the same folder, replacing its files, and click <strong>Reload</strong>
-            on Spindle's card. Windows' Extract All suggests a new folder named after the zip: change it to the one
-            you loaded. On macOS or Linux, <code class="long">unzip -o spindle-browser-VERSION.zip -d FOLDER</code>
-            does it. Reload stops the turns running in this browser; they show as interrupted, and Continue goes on.
-            The browser derives an unpacked extension's id from its folder's path, and its threads and keys live
-            under that id, so another folder, or this one moved or renamed, is a separate install.</p></div></li>
+          <p>Open <code>chrome://extensions</code>, turn on <strong>Developer mode</strong>, click
+            <strong>Load unpacked</strong> and choose the folder. Pin Spindle to the toolbar.</p></div></li>
+        <li><div><h3>Pick a model.</h3>
+          <p>Open the panel. Sign in with ChatGPT, use a model running on your computer, or add a provider's
+            key. Then ask it something.</p></div></li>
       </ol>
-      <h3 class="subhead">Or build it yourself</h3>
-      <p class="note">On Linux, or in WSL on Windows (copy <code>chrome/dist</code> to a Windows folder to load it).
-        It needs Rust, clang, curl, npm, python3 and user namespaces; Ubuntu 23.10 and later allow them only after
-        <code class="long">sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0</code>.</p>
+      <details class="more"><summary>Edge and Brave <small>the same, at their own address</small></summary>
+        <div><p>In Edge open <code>edge://extensions</code>; in Brave, <code>brave://extensions</code>. Chromium
+          116 or later, on desktop. Other Chromium browsers are untested. The panel opens from the toolbar
+          button or with Alt+Shift+S (Control+Shift+S on a Mac).</p></div></details>
+      <details class="more"><summary>Update <small>unzip over the same folder, then Reload</small></summary>
+        <div><p>Unzip the new <code>spindle-browser.zip</code> over the same folder, replacing its files, and
+          click <strong>Reload</strong> on Spindle's card at <code>chrome://extensions</code>. On macOS or Linux,
+          <code class="long">unzip -o spindle-browser.zip -d FOLDER</code> does it. Reload stops the turns
+          running in that browser; they show as interrupted, and Continue goes on.</p>
+          <p>The browser ties an unpacked extension's threads and keys to its folder's path, so another
+            folder, or this one moved or renamed, is a separate install. To move everything between two,
+            use Settings, Storage, <strong>Back up…</strong> in the one and <strong>Restore…</strong> in the other.</p></div></details>
+      <details class="more"><summary>Check the download <small>checksum and build attestation</small></summary>
+        <div><p>Each release file has a <code>.sha256</code> beside it on
+          <a href="https://github.com/SiliconState/Spindle/releases/latest">the release</a>:
+          <code>sha256sum -c spindle-browser.zip.sha256</code> (on macOS, <code>shasum -a 256 -c</code>; on
+          Windows, compare <code>Get-FileHash</code> with it). To see that the repository's own workflow
+          built it: <code class="long">gh attestation verify spindle-browser.zip -R SiliconState/Spindle</code>.</p></div></details>
+      <details class="more"><summary>Build it yourself <small>on Linux, or in WSL on Windows</small></summary>
+        <div><p>It needs Rust, clang, curl, npm, python3 and user namespaces; Ubuntu 23.10 and later allow them
+          only after <code class="long">sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0</code>.</p>
 <pre><code>rustup target add wasm32-unknown-unknown i686-unknown-linux-musl
 cargo install wasm-bindgen-cli --version 0.2.129 --locked
 git clone https://github.com/SiliconState/Spindle.git
 cd Spindle/spindle
 chrome/linux/build.sh   <span class="c"># the browser Linux, into chrome/linux/dist</span>
 chrome/build.sh         <span class="c"># the extension, into chrome/dist</span></code></pre>
-      <p class="note">That build runs every command on the v86 Linux. To carry the faster wasm Linux as releases
-        do (<a href="#speed">below</a>), fetch the image the source pins with
-        <code class="long">chrome/wasm-linux/fetch-image.sh ../wasm-linux</code> and build with
-        <code class="long">SPINDLE_WASM_LINUX=../wasm-linux chrome/build.sh</code>, or build the image from source
-        (<a href="https://github.com/SiliconState/Spindle/blob/main/docs/browser-linux.md#building-the-images">how</a>).
-        <a href="https://github.com/SiliconState/Spindle/blob/main/docs/chrome.md">How it is built</a>.</p>
+          <p>That build runs every command on the emulated Linux. To carry the faster wasm Linux as releases
+            do, fetch the image the source pins with <code class="long">chrome/wasm-linux/fetch-image.sh ../wasm-linux</code>
+            and build with <code class="long">SPINDLE_WASM_LINUX=../wasm-linux chrome/build.sh</code>.
+            <a href="https://github.com/SiliconState/Spindle/blob/main/docs/chrome.md#build-and-load">How it is built</a>.</p></div></details>
     </div>
   </section>
 
@@ -326,11 +373,9 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
       <div class="head">
         <span class="num">08 &mdash; SPEED</span>
         <h2 id="speed-h">Two Linuxes, the fast one first.</h2>
-        <p>Every release carries both. Commands the wasm Linux can run (plain <code>sh</code>, Python, ripgrep)
-          run there at close to the machine's own speed, with no emulator in between: shell commands 1.9 to 9.2
-          times faster than on the v86 Linux, an emulated PC, and Python up to 25 times. The rest (bash itself,
-          Node, git, pip, the network) runs on v86, whose one boot happens in the background as the extension
-          installs. Since 0.1.12 a thread with network on also runs its other commands on the wasm Linux.</p>
+        <p>Commands the wasm Linux can run (plain <code>sh</code>, Python, ripgrep) run there at close to the
+          machine's own speed, with no emulator in between. The rest (bash itself, Node, git, pip, the network)
+          runs on v86, an emulated PC that boots once, in the background, as the extension installs.</p>
       </div>
       <figure class="diagram">
         <ul class="bars" aria-label="How many times faster each command ran on the wasm Linux than on the v86 Linux">
@@ -346,37 +391,43 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
             <span class="scale"><span class="fill" style="--x:.096"></span><b>2.4&times;</b></span></li>
         </ul>
         <figcaption>Times faster on the wasm Linux than on the v86 Linux, with both times under each name: the
-          median of five runs of the 0.1.10 release in headless Chrome 153, the same commands on both
-          Linuxes (<a href="https://github.com/SiliconState/Spindle/blob/main/docs/browser-linux.md#measured-speed">the full table</a>).
-          v86 boots once per image, in the background, and resumes its saved state after that.</figcaption>
+          median of five runs in headless Chrome 153, the same commands on both Linuxes, measured on release
+          0.1.10 (<a href="https://github.com/SiliconState/Spindle/blob/main/docs/browser-linux.md#measured-speed">the full table</a>).</figcaption>
       </figure>
+    </div>
+  </section>
+
+  <section class="block" id="which" aria-labelledby="which-h">
+    <div class="wrap">
+      <div class="head">
+        <span class="num">09 &mdash; WHICH SPINDLE</span>
+        <h2 id="which-h">In your browser, or wherever you work.</h2>
+        <p>The same sessions run in both. Start in the browser, move the thread to your machine for the heavy
+          part, and bring it back.</p>
+      </div>
+      <div class="table-scroll">
+        <table>
+          <thead><tr><th scope="col" aria-label="Compared"></th><th scope="col">Spindle for Browser</th><th scope="col">Spindle on your machine</th></tr></thead>
+          <tbody>
+            <tr><td>Runs</td><td>In Chrome, Edge or Brave: a side panel and a worker that outlives it</td><td>A native binary: your terminal, <code>spindle serve</code> for your phone, or inside your app</td></tr>
+            <tr><td>Commands</td><td>A Linux inside the browser, or a Spindle host you connect</td><td>A bubblewrap sandbox on Linux, with your Rust toolchain read-only if you ask</td></tr>
+            <tr><td>Your tabs</td><td>Reads and acts on them, once you switch that on</td><td>No</td></tr>
+            <tr><td>Spending limit</td><td>An optional dollar limit per thread, its tasks included, on its model page</td><td><code>--max-usd</code> per thread</td></tr>
+            <tr><td>Setup</td><td>Unzip, load, pick a model</td><td>One line on Linux, then <code>spindle login</code></td></tr>
+            <tr><td>Best for</td><td>Work that starts on a page, or a machine with nothing installed</td><td>Real repositories, long builds, servers</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note" style="margin-top:14px">Spindle on your machine: see <a href="../">the Spindle home page</a>.</p>
     </div>
   </section>
 
   <section class="block" id="faq" aria-labelledby="faq-h">
     <div class="wrap">
       <div class="head">
-        <span class="num">09 &mdash; QUESTIONS</span>
+        <span class="num">10 &mdash; QUESTIONS</span>
         <h2 id="faq-h">Asked before installing.</h2>
       </div>
-      <details class="qa"><summary>Which browsers does it work in?</summary>
-        <div><p>Chrome, Edge and Brave (Chromium 116 or later), on desktop; all three are tested. It is a Manifest
-          V3 extension with a side panel. Other Chromium browsers are untested.</p></div></details>
-      <details class="qa"><summary>Do I need Spindle on my computer too?</summary>
-        <div><p>No. Connecting a native Spindle host is optional. It adds a second place for commands to run, and
-          a thread can move there to keep going on your machine (Run on my host), then come back.</p></div></details>
-      <details class="qa"><summary>Where do my keys go?</summary>
-        <div><p>They are sealed in the extension's IndexedDB and opened only by its engine, for a request to the
-          provider they were saved for. If a provider list later points that provider at another address, the
-          request is refused. Exported threads carry no keys.</p></div></details>
-      <details class="qa"><summary>Can it see my other tabs?</summary>
-        <div><p>Only with page reading on, which a new install has off. Page actions are a second switch on top
-          of that. Take the browser's site access back and both go off. What a thread reads of a page, and a
-          picture it takes of one, goes to the model provider you chose for that thread.</p></div></details>
-      <details class="qa"><summary>What happens if the browser closes in the middle of a turn?</summary>
-        <div><p>When it starts again, the thread says it was interrupted, with every committed step kept.
-          Continue goes on and never resends a request whose fate is unknown; Retry sends it once more if you
-          choose.</p></div></details>
       <details class="qa"><summary>What does it cost?</summary>
         <div><p>Spindle is free and open source (MIT), with no account and nothing in between: you pay your model
           provider directly, on your own API key, or within your plan if you sign in with ChatGPT; a model
@@ -387,27 +438,66 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
           used under a limit (nothing is sent), and a ChatGPT sign-in counts as no spend. It is Spindle's own
           safeguard, not a cap your provider enforces. Leave the field empty for no limit. Native Spindle has the
           same, as <code>--max-usd</code>.</p></div></details>
+      <details class="qa"><summary>Which browsers does it work in?</summary>
+        <div><p>Chrome, Edge and Brave (Chromium 116 or later), on desktop; all three are tested. It is a Manifest
+          V3 extension with a side panel. Other Chromium browsers are untested, and Firefox and Safari are not
+          supported.</p></div></details>
+      <details class="qa"><summary>Why is it not in the Chrome Web Store?</summary>
+        <div><p>Not yet. Until it is, each release is a zip built, checked and attested by the repository's own
+          workflow, which you load as an unpacked extension. When you later move to the store's build, a backup
+          carries your threads and settings over.</p></div></details>
+      <details class="qa"><summary>Can it see my other tabs?</summary>
+        <div><p>Only with page reading on, which a new install has off. Page actions are a second switch on top
+          of that. Take the browser's site access back and both go off. What a thread reads of a page, and a
+          picture it takes of one, goes to the model provider you chose for that thread.</p></div></details>
+      <details class="qa"><summary>Where do my keys go?</summary>
+        <div><p>They are sealed in the extension's own storage and opened only by its engine, for a request to the
+          provider they were saved for. If a provider list later points that provider at another address, the
+          request is refused. Exported threads carry no keys, and a backup carries them only under a passphrase
+          you type.</p></div></details>
+      <details class="qa"><summary>What happens if the browser closes in the middle of a turn?</summary>
+        <div><p>When it starts again, the thread says it was interrupted, with every committed step kept, and
+          Continue goes on. Turn on <strong>Go on after a restart</strong> and it goes on by itself. A request that
+          was cut off may have been billed; whether it is sent again by itself is a setting of its own, and
+          Retry always sends it once more if you choose.</p></div></details>
+      <details class="qa"><summary>Can I use a model on my own computer?</summary>
+        <div><p>Yes. Start Ollama, LM Studio or llama.cpp's llama-server and choose <strong>Use a model on this
+          computer</strong>. It takes no key (unless your server asks for one), costs nothing, and what a thread
+          sends stays on your computer. The model has to be one that can call tools.</p></div></details>
       <details class="qa"><summary>Can I use my ChatGPT or Claude subscription?</summary>
-        <div><p>ChatGPT, yes: use <strong>Sign in</strong> under Settings. Claude, through an Anthropic API key; signing in
+        <div><p>ChatGPT, yes: use <strong>Sign in</strong>. Claude, through an Anthropic API key; signing in
           with a Claude subscription is not offered.</p></div></details>
-      <details class="qa"><summary>Where are my threads kept?</summary>
-        <div><p>In the extension's own storage on this computer. Removing the extension removes them; move a thread
-          to a <code>.spindle</code> file first to keep it. A thread you run on your Spindle host lives there until
-          you bring it back.</p></div></details>
+      <details class="qa"><summary>Can I see what the model was thinking?</summary>
+        <div><p>Yes, when you ask: a thread's menu has <strong>Show thinking</strong>, off until you turn it on.
+          <strong>Save the transcript</strong>, in the same menu, writes the whole thread as one file, thinking
+          included.</p></div></details>
+      <details class="qa"><summary>Where are my threads kept, and how do I back them up?</summary>
+        <div><p>In the extension's own storage on this computer. Removing the extension removes them. Settings,
+          Storage, <strong>Back up…</strong> writes every thread and your settings into a folder you choose, and
+          <strong>Restore…</strong> brings them back in any install. One thread moves by itself as a
+          <code>.spindle</code> file.</p></div></details>
+      <details class="qa"><summary>Do I need Spindle on my computer too?</summary>
+        <div><p>No. Connecting a native Spindle host is optional. It adds a second place for commands to run, and
+          a thread can move there to keep going on your machine (Run on my host), then come back.</p></div></details>
+      <details class="qa"><summary>Can my organisation restrict it?</summary>
+        <div><p>Yes. Chrome's managed policy can turn page reading or page actions off for good, and set the
+          least Spindle asks before acting. What a policy sets shows as set in Settings and cannot be changed
+          there.</p></div></details>
     </div>
   </section>
 
   <section class="block closing" aria-labelledby="get-h">
     <div class="wrap">
-      <p class="eyebrow">Spindle for Browser 0.1.14</p>
-      <h2 id="get-h">Put it beside your next tab.</h2>
+      <p class="eyebrow">Spindle for Browser · free and open source</p>
+      <h2 id="get-h">Put it beside <em>your next tab</em>.</h2>
       <div class="actions">
-        <a class="button primary" href="https://github.com/SiliconState/Spindle/releases/download/browser-v0.1.14/spindle-browser-0.1.14.zip">Download <small>0.1.14 · 64.3 MiB zip</small></a>
-        <a class="button" href="#install">Install guide</a>
-        <a class="button" href="https://github.com/SiliconState/Spindle">Source on GitHub</a>
+        <a class="button primary big" href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip">Download for Chrome, Edge and Brave</a>
+        <a class="button big" href="#install">Install guide</a>
+        <a class="button big" href="https://github.com/SiliconState/Spindle">Source on GitHub</a>
       </div>
-      <p class="note">For Chrome, Edge and Brave (Chromium 116 or later), on desktop. Release notes, checksums and earlier versions are
-        on <a href="https://github.com/SiliconState/Spindle/releases">the releases page</a>.</p>
+      <p class="note">Chromium 116 or later, on desktop. Release notes, checksums and earlier versions are
+        on <a href="https://github.com/SiliconState/Spindle/releases">the releases page</a>; what each release
+        changed is in <a href="https://github.com/SiliconState/Spindle/blob/main/CHANGELOG.md">the changelog</a>.</p>
     </div>
   </section>
 </main>
@@ -419,6 +509,7 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
       <a href="../">Spindle</a>
       <a href="../atlas/#browser">Atlas</a>
       <a href="https://github.com/SiliconState/Spindle/blob/main/docs/chrome.md">Documentation</a>
+      <a href="https://github.com/SiliconState/Spindle/blob/main/CHANGELOG.md">Changelog</a>
       <a href="https://github.com/SiliconState/Spindle/blob/main/SECURITY.md">Security</a>
       <a href="../privacy/">Privacy</a>
       <a href="https://github.com/SiliconState/Spindle">GitHub</a>

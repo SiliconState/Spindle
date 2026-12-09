@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spindle: an agent that lives wherever you work</title>
-<meta name="description" content="Spindle is an open-source, durable coding agent. Every step is a committed revision of the conversation, the files and the app state; a model request is never sent twice by accident; and the same engine runs in a terminal, on your server, inside your app or in your browser.">
+<meta name="description" content="Spindle is an open-source, durable agent engine. Every step is a committed revision of the conversation, the files and the app state; a model request is never sent twice by accident; and the same engine runs in your browser, in a terminal, on your server or inside your app.">
 <meta property="og:title" content="Spindle: an agent that lives wherever you work">
 <meta property="og:description" content="A durable, embeddable coding agent. Open source, MIT.">
 <meta property="og:type" content="website">
@@ -29,26 +29,41 @@
     <nav aria-label="Site">
       <a href="#principles">Principles</a>
       <a href="#everywhere">Everywhere</a>
+      <a href="#start">Install</a>
       <a href="https://github.com/SiliconState/Spindle/tree/main/docs">Docs</a>
       <a href="https://github.com/SiliconState/Spindle">GitHub</a>
     </nav>
-    <a class="cta" href="browser/">Spindle for Browser</a>
+    <a class="cta fill" href="browser/">Spindle for Browser</a>
   </div>
 </header>
 
 <main id="main">
   <section class="hero">
     <div class="wrap">
-      <p class="eyebrow">Open source · MIT · Spindle everywhere</p>
-      <h1>An agent that lives wherever you work.</h1>
-      <p class="lead">Spindle is a durable coding agent. <strong>Every step is a committed revision</strong> of
+      <p class="eyebrow">Open source · MIT · one engine, any host</p>
+      <h1>An agent that lives <em>wherever you work</em>.</h1>
+      <p class="lead">Spindle is a durable agent engine. <strong>Every step is a committed revision</strong> of
         the conversation, the files and the app state, so a run that is killed resumes where it stopped,
-        a model request is never sent twice by accident, and going back restores all three at once.
-        The same engine runs in your terminal, on your server, inside your app, and in your browser.</p>
+        a model request is never sent twice by accident, and going back restores all three at once.</p>
       <div class="actions">
-        <a class="button primary" href="https://github.com/SiliconState/Spindle/blob/main/docs/getting-started.md">Get started</a>
-        <a class="button" href="browser/">Spindle for Browser &rarr;</a>
-        <a class="button" href="https://github.com/SiliconState/Spindle">View on GitHub</a>
+        <a class="button primary big" href="browser/">Spindle for Browser &rarr;</a>
+        <a class="button big" href="#start">Install on Linux</a>
+        <a class="button big" href="https://github.com/SiliconState/Spindle">View on GitHub</a>
+      </div>
+
+      <div class="ways">
+        <div class="card"><span class="tag">In your browser</span><h3>Spindle for Browser.</h3>
+          <p>An extension for Chrome, Edge and Brave: it reads your tabs, fills in forms and runs code in a
+            Linux inside the browser, on your own model. Nothing else to install.</p>
+          <a class="button primary" href="browser/">See it and download</a></div>
+        <div class="card"><span class="tag">In your terminal, on your server</span><h3>The <code>spindle</code> binary.</h3>
+          <p>A CLI that survives you, sandboxed commands, and <code>spindle serve</code> for a phone-friendly
+            web UI behind your own proxy. One line installs it on Linux.</p>
+          <a class="button" href="#start">Install it</a></div>
+        <div class="card"><span class="tag">Inside your app</span><h3>Durability as a library.</h3>
+          <p>Drive sessions over JSON-RPC or HTTP from Node.js or Python, or run the engine as WebAssembly
+            inside your own JavaScript app. Each release carries the package.</p>
+          <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/docs/embedded.md">Embed it</a></div>
       </div>
     </div>
   </section>
@@ -108,10 +123,12 @@
       <ol class="principles">
         <li><h3>One revision holds everything.</h3><p>Conversation, workspace and app state commit together.
           Go back, and all three come back: no files left over from a future that was undone.</p></li>
-        <li><h3>Reserved before send.</h3><p>A crash, a kill or a dropped connection leaves uncertainty recorded.
-          Repeating an uncertain model request needs Retry or explicit resend consent; each resend can bill.</p></li>
+        <li><h3>Reserved before send.</h3><p>Every model request, command and tool call is written down before
+          it is made, and its result before it is used. A crash, a kill or a dropped connection leaves a
+          record, not a guess.</p></li>
         <li><h3>Unknown is said, not guessed.</h3><p>When a request's fate cannot be known, Spindle tells you
-          so. Continue reports it by default; Retry or an explicit resend setting consents to sending it again.</p></li>
+          so. It is sent again only on your Retry, or where you set it to resend by itself; each resend can
+          bill.</p></li>
         <li><h3>The store decides; hosts act.</h3><p>A portable decision driver, with no network and no
           clock, says what a turn needs next. Whatever hosts it performs the effect and hands the answer back.</p></li>
         <li><h3>Sessions move.</h3><p>A session is a directory, or one file. Export it from one host and go
@@ -183,17 +200,13 @@
         <div class="card"><span class="tag">Terminal</span><h3>A CLI that survives you.</h3><p><code>spindle new</code>,
           <code>say</code>, <code>continue</code>, <code>retry</code>, <code>rewind</code>. Steer or stop a running turn
           from another shell, read it while it works, and take its changes as a patch with <code>spindle diff</code>.
-          Sessions are directories you can inspect, export and move. Inbox tests wait for actual
-          delivery, not just the listener claiming a message. Task-panic tests separate startup
-          from cleanup deadlines, and the v86 Node gate pins its tested Node runtime and bounds
-          compiler concurrency.</p></div>
+          Sessions are directories you can inspect, export and move.</p></div>
         <div class="card"><span class="tag">Server</span><h3>Your agent, on your phone.</h3><p><code>spindle serve</code>
-          runs a mobile web UI and an HTTP API on loopback, paired per device, behind your own HTTPS proxy.</p></div>
+          runs a mobile web UI and an HTTP API on loopback, paired per device, behind your own HTTPS proxy.
+          <code>spindle init --service</code> writes the unit that keeps it running.</p></div>
         <div class="card"><span class="tag">App</span><h3>Durability as a library.</h3><p>Drive sessions over
           JSON-RPC or HTTP, or run the WebAssembly package in Node or a browser worker (each release carries it as a
-          tarball npm installs), with app tools whose calls
-          keep stable ids across crashes. Its TypeScript declarations cover resting sessions, status with history,
-          and compaction events, checked by the package tests.</p></div>
+          tarball npm installs), with app tools whose calls keep stable ids across crashes.</p></div>
       </div>
     </div>
   </section>
@@ -207,20 +220,24 @@
           required: threads, a Linux, your keys and your files, all inside the browser. Tested on Chrome,
           Edge and Brave.</p>
       </div>
-      <a class="card link" href="browser/">
-        <span class="tag">Spindle for Browser</span>
-        <h3>An agent that lives in your browser.</h3>
-        <p>Spindle keeps your conversation and workspace together, helps recover saved progress after
-          interruptions, and lets you export the session when you want to move. In the browser, threads keep going
-          with the panel closed and read your tabs once you switch that on.
-          The browser's automatic resend setting is checked before a message, Retry or Continue; an unreadable
-          or malformed preference stops before sending, with Settings still available to repair it.
-          A new thread's unsent first message and files survive preparation failures or Stop;
-          recovery merges stay atomic, ordered and idempotent.
-          One-hour Anthropic cache writes are counted at their higher rate, including partial usage updates.
-          The package's OPFS browser tests wait for their own page before attaching to Chrome.</p>
-        <span class="more">See Spindle for Browser &rarr;</span>
-      </a>
+      <div class="tour-row">
+        <a href="browser/" class="shot" style="display:block"><img loading="lazy" src="assets/shots/linux.webp" width="1152" height="700"
+          alt="Spindle for Browser beside a report with a bar chart that it made from a table on a web page, using Python in the Linux inside the browser."></a>
+        <div>
+          <h3>An agent that lives in your browser.</h3>
+          <p>It researches across your open tabs, fills in forms, and runs Python, Node and shell in a real
+            Linux inside the browser. Threads keep going with the panel closed, survive a closed browser,
+            rewind with their files, and move to your own machine and back.</p>
+          <ul class="ticks">
+            <li>Your model: by key, by ChatGPT sign-in, or one on your computer</li>
+            <li>No account and no backend</li>
+            <li>Free and open source</li>
+          </ul>
+          <div class="actions" style="margin-top:22px">
+            <a class="button primary" href="browser/">See Spindle for Browser &rarr;</a>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -228,22 +245,35 @@
     <div class="wrap">
       <div class="head">
         <span class="num">05 &mdash; GET STARTED</span>
-        <h2 id="start-h">From source, in a minute of typing.</h2>
-        <p>Rust 1.89 or newer and a C compiler; on Linux, <code>bubblewrap</code> for sandboxed commands.</p>
+        <h2 id="start-h">On Linux, one line.</h2>
+        <p>Each release carries the <code>spindle</code> binary for x86-64 and arm64 (glibc 2.35 or later).
+          The installer checks the download against its SHA-256, puts <code>spindle</code> in
+          <code>~/.local/bin</code>, and changes nothing else.</p>
       </div>
+      <div class="cmd" data-copy="curl -fsSL https://github.com/SiliconState/Spindle/releases/latest/download/install.sh | sh">
+<pre><code>curl -fsSL https://github.com/SiliconState/Spindle/releases/latest/download/install.sh | sh</code></pre>
+      </div>
+<pre><code>spindle init                      <span class="c"># what this machine has, and what to run next</span>
+spindle login deepseek            <span class="c"># or any provider: spindle providers</span>
+spindle --dir demo new --provider deepseek --isolation required \
+  "Create a small command-line calculator with tests"
+spindle --dir demo continue       <span class="c"># after any interruption</span></code></pre>
+      <details class="more"><summary>From source <small>any platform: Rust 1.89 or newer and a C compiler</small></summary>
+        <div><p>On Linux, <code>bubblewrap</code> gives commands their sandbox. On macOS and Windows commands run
+          with weaker limits, and Spindle says so.</p>
 <pre><code>git clone https://github.com/SiliconState/Spindle.git
 cd Spindle/spindle
 cargo build --release --locked -p spindle-store --features cli --bin spindle
-
-./target/release/spindle login deepseek          <span class="c"># or any provider: spindle providers</span>
-./target/release/spindle --dir ../demo new --provider deepseek --isolation required \
-  "Create a small command-line calculator with tests"
-./target/release/spindle --dir ../demo continue  <span class="c"># after any interruption</span></code></pre>
-      <div class="actions">
+./target/release/spindle init</code></pre></div></details>
+      <details class="more"><summary>In your browser instead <small>nothing to install but the extension</small></summary>
+        <div><p><a href="browser/">Spindle for Browser</a> needs no binary: download a zip, load it in Chrome,
+          Edge or Brave, and pick a model.</p></div></details>
+      <div class="actions" style="margin-top:22px">
         <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/docs/getting-started.md">Getting started</a>
         <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/docs/architecture.md">Architecture</a>
         <a class="button" href="atlas/">Atlas</a>
         <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/docs/API.md">API</a>
+        <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/CHANGELOG.md">Changelog</a>
       </div>
       <p class="callout warn"><strong>Experimental software.</strong> Its formats and APIs can still change between releases. Spindle cannot unsend a
         request, refund a charge, or undo what a command did outside its workspace. Read
@@ -260,6 +290,7 @@ cargo build --release --locked -p spindle-store --features cli --bin spindle
       <a href="browser/">Spindle for Browser</a>
       <a href="atlas/">Atlas</a>
       <a href="https://github.com/SiliconState/Spindle/tree/main/docs">Documentation</a>
+      <a href="https://github.com/SiliconState/Spindle/blob/main/CHANGELOG.md">Changelog</a>
       <a href="https://github.com/SiliconState/Spindle/blob/main/SECURITY.md">Security</a>
       <a href="privacy/">Privacy</a>
       <a href="https://github.com/SiliconState/Spindle">GitHub</a>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A few claims the site once made that the code outgrew, the download's version, and the
+# A few claims the site once made that the code outgrew, the download's link, and the
 # site's own rules. pages.yml runs it before the site is published (only when site/ or
 # this script changes); run it by hand from the repository root too. It greps the site's
 # wording and reads no code, so it catches only what is listed here: copy that rewords one
@@ -22,14 +22,15 @@ if grep -qiE '(has|have) no (spending|dollar|spend) limit|Spending limit</td>[[:
     fail "$page says browser threads have no spending limit; they have an optional one per thread"
 fi
 
-# The download buttons and the closing version line name one release: the tag and the zip
-# in each link, and the version shown, all the same.
-versions=$(grep -oE 'releases/download/browser-v[0-9]+\.[0-9]+\.[0-9]+/spindle-browser-[0-9]+\.[0-9]+\.[0-9]+\.zip|<small>[0-9]+\.[0-9]+\.[0-9]+ ·|Spindle for Browser [0-9]+\.[0-9]+\.[0-9]+' "$page" \
-    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -u || true)
-if [ -z "$versions" ]; then
-    fail "$page names no version to download"
-elif [ "$(wc -l <<<"$versions")" != 1 ]; then
-    fail "$page names more than one version for its download: $(tr '\n' ' ' <<<"$versions")"
+# The download is always the latest release's: its files carry no version in their names,
+# so the page links releases/latest/download/spindle-browser.zip and names no version of
+# its own (it would go stale with the next release).
+if ! grep -q 'releases/latest/download/spindle-browser\.zip' "$page"; then
+    fail "$page does not link releases/latest/download/spindle-browser.zip"
+fi
+stale=$(grep -oE 'releases/download/browser-v[0-9][^"]*|spindle-browser-[0-9]+\.[0-9]+\.[0-9]+\.zip|Spindle for Browser [0-9]+\.[0-9]+\.[0-9]+' "$page" | sort -u || true)
+if [ -n "$stale" ]; then
+    fail "$page names one release where it should offer the latest: $(tr '\n' ' ' <<<"$stale")"
 fi
 
 # The FAQ's cost answer: what follows its question, up to the end of its <details>.
@@ -42,13 +43,16 @@ else
     grep -qiE 'optional|empty|no limit|blank' <<<"$cost" || fail "the cost answer does not say the limit is optional"
 fi
 
-# The atlas says which browser release it was drawn after: the one the site offers, so a
-# new release flags the atlas for a look (what it says may have changed).
+# The atlas says which browser release it was drawn after: the one the source is at
+# (the manifest's version), so a new release flags the atlas for a look (what it says may
+# have changed).
 atlas=site/atlas/index.html
-if [ -s "$atlas" ] && [ -n "$versions" ]; then
+manifest=spindle/chrome/manifest.json
+if [ -s "$atlas" ] && [ -s "$manifest" ]; then
+    version=$(sed -n 's/^ *"version": "\(.*\)",$/\1/p' "$manifest" | head -n 1)
     drawn=$(grep -oE 'Spindle for Browser [0-9]+\.[0-9]+\.[0-9]+' "$atlas" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | sort -u || true)
-    if [ "$drawn" != "$versions" ]; then
-        fail "$atlas names Spindle for Browser $(tr '\n' ' ' <<<"$drawn"), the download $(tr '\n' ' ' <<<"$versions"): look the atlas over for the release and update it"
+    if [ "$drawn" != "$version" ]; then
+        fail "$atlas names Spindle for Browser $(tr '\n' ' ' <<<"$drawn"), the source is at $version: look the atlas over for the release and update it"
     fi
 fi
 # The Chrome Web Store needs a privacy policy at a working address.
