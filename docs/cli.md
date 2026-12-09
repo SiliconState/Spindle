@@ -18,14 +18,15 @@ turn in [`cli_control.rs`](../spindle/store/src/cli_control.rs), patches in
 - [Global options and environment](#global-options-and-environment)
 - [Argument parsing, output and exit status](#argument-parsing-output-and-exit-status)
 - [Command overview](#command-overview)
-- [Running a session](#running-a-session): `new`, `say`, `continue`, `retry`
+- [Installing](#installing): the release binary, `init`
+- [Running a session](#running-a-session): `new`, `say`, `continue`, `retry`, `compact`
 - [Reaching a running turn](#reaching-a-running-turn): `steer`, `stop`, Ctrl-C
 - [Inspecting a session](#inspecting-a-session): `status`, `usage`, `log`, `targets`, `files`, `cat`, `diff`
 - [Rewinding](#rewinding): `rewind`
 - [Moving work out](#moving-work-out): `export`, `export-session`, `import-session`
 - [Checking and repairing](#checking-and-repairing): `doctor`
 - [Providers and sign-in](#providers-and-sign-in): `providers`, `login`, `logout`, `auth`
-- [Web UI host and HTTP tokens](#web-ui-host-and-http-tokens): `serve`, `token`
+- [Web UI host and HTTP tokens](#web-ui-host-and-http-tokens): `serve`, `init --service`, `token`
 - [JSON-RPC over stdio](#json-rpc-over-stdio): `api`
 - [Code-mode inspection](#code-mode-inspection): `code-packs`, `code-receipts`
 - [The binary itself](#the-binary-itself): `version`, `upgrade`, `rollback`
@@ -38,8 +39,9 @@ spindle [--dir DIR] [--json] <command> [options] [arguments]
 spindle help [COMMAND] | COMMAND --help | --help | -h
 ```
 
-The binary is built from the `spindle/` workspace with the `cli` feature of the
-`spindle-store` crate (`cargo build --release -p spindle-store --features cli --bin spindle`).
+On Linux a release carries the binary ([Installing](#installing)); anywhere, it is built
+from the `spindle/` workspace with the `cli` feature of the `spindle-store` crate
+(`cargo build --release -p spindle-store --features cli --bin spindle`).
 See [getting-started.md](getting-started.md) for a first session.
 
 ## Global options and environment
@@ -129,6 +131,7 @@ asked by session packs go to standard error ([What a run prints](#what-a-run-pri
 | `say` | Send the next prompt, optionally changing settings. |
 | `continue` | Resume an interrupted run. |
 | `retry` | Re-run an interrupted model call from the point before it. |
+| `compact` | Compact the history now, between turns. |
 | `steer` | Give the turn another process runs a message. |
 | `stop` | Stop the turn another process runs. |
 | `status` | Where the session stands. |
@@ -143,6 +146,7 @@ asked by session packs go to standard error ([What a run prints](#what-a-run-pri
 | `export-session` | Move (or copy) the whole session into a bundle file. |
 | `import-session` | Continue a bundled session in `DIR`. |
 | `doctor` | Check a session and safely repair what can be repaired. |
+| `init` | What a new install has and needs; with `--service`, a systemd user unit for `serve`. |
 | `providers` | Providers in Dext's catalog and whether each can send. |
 | `login`, `logout`, `auth` | Dext's sign-in commands. |
 | `serve` | The web UI host on loopback. |
@@ -178,6 +182,55 @@ flowchart LR
     imp --> idle
 ```
 
+## Installing
+
+Each release carries the binary for Linux on x86-64 and arm64 (glibc 2.35 or later:
+Ubuntu 22.04, Debian 12, Fedora 36 and newer), so no compiler is needed there:
+
+```sh
+curl -fsSL https://github.com/SiliconState/Spindle/releases/latest/download/install.sh | sh
+spindle init
+```
+
+[`install.sh`](../spindle/install.sh) downloads the archive for the machine
+(`spindle-linux-x86_64.tar.gz` or `spindle-linux-aarch64.tar.gz`) and its `.sha256`,
+refuses one that does not match before unpacking it, runs the binary once (one that
+does not start here is not installed), and moves it into `~/.local/bin` in one step. It
+changes nothing else, and says so when that directory is not on your `PATH`.
+
+| Variable | Meaning |
+| --- | --- |
+| `SPINDLE_VERSION` | Install that version (`0.1.15`) instead of the latest release. |
+| `SPINDLE_BIN_DIR` | Where `spindle` goes; default `~/.local/bin`. |
+| `SPINDLE_KEEP=1` | Keep the downloaded archive and its checksum beside the binary, for `gh attestation verify FILE -R SiliconState/Spindle`. |
+
+To update, run it again: the binary is replaced in one step, so a running `spindle`
+keeps the file it started from. On macOS and Windows, and on older Linux, build from
+source ([getting-started.md](getting-started.md)); Spindle for Browser needs neither.
+
+### `init`
+
+```text
+spindle [--dir DIR] init [--service [SERVE OPTIONS]] [--force]
+```
+
+Says what this machine has, with `ok`, `warn` or `FAIL` beside each, and what to run
+next. It creates nothing.
+
+- `sandbox`: whether commands run in a bubblewrap sandbox here, proven by a trivial
+  run, and what to install where they cannot.
+- `memory`: whether a run's memory is bounded (a delegated cgroup; see
+  [tools.md](tools.md)).
+- `providers`: which providers are ready, and how to add one.
+
+`--service` also writes a systemd user unit, `~/.config/systemd/user/spindle.service`,
+that runs `serve` for `DIR` with the `serve` options given after it (checked as `serve`
+checks them). The unit names this binary and the host directory by their absolute paths,
+starts `serve` again if it fails, and gives it a cgroup of its own (`Delegate=yes`), so
+every run's memory and task count are bounded. `init` runs no `systemctl`: it prints the
+commands that start the unit and keep it running while you are logged out, and where the
+pairing key for the first screen is. A unit that exists is left as it is unless `--force`.
+
 ## Running a session
 
 ### `new`
@@ -204,6 +257,8 @@ created, so a provider that cannot send refuses the command with its reason.
 | `--effort LEVEL` | `default` | Reasoning effort: `default` (Spindle's per-provider default), `off`, `low`, `medium`, `high`, `xhigh`, `max`. The levels from `low` add 2K, 6K, 16K, 32K and 64K reasoning tokens on top of the answer cap; GLM on Z.ai's endpoint takes no token budget: it sends the effort and, at high and max, asks GLM-5.2 to 5.4 for their whole 131,072-token output. A level the model does not take is refused. |
 | `--compaction model\|digest` | `model` | How older history is compacted: `model` asks the session's model for a summary (one extra request; the digest stands in if it fails); `digest` builds a deterministic digest with no extra request. |
 | `--max-usd USD\|none` | `none` | Dollar budget for the thread. Accepts `5`, `0.50` or `$5`; `none`, `off` and `unlimited` clear it. A model request whose worst case would pass the budget is not sent; `continue` sends it once the budget is raised. |
+| `--max-steps N\|none` | 1,000 | The model requests one turn makes before it pauses, to be continued ([driver.md](driver.md#turn-phases)); `none` for no pause. Nothing has failed at a pause: it is a check on a turn going in circles. |
+| `--show-thinking` | off | Keep and show the model's thinking where a reply carries some: `log --full` prints it. Off, none is kept beyond what a provider must be sent back. |
 | `--prompt-file FILE` | none | Read the prompt from a file instead of the command line (or give `-` as the prompt to read standard input). |
 
 The session's first prompt ends with a list of the files its workspace starts with (each
@@ -219,7 +274,7 @@ spindle [--dir DIR] say [options] PROMPT
 ```
 
 Sends the next prompt to the session in `DIR`. It accepts the same options as `new`
-except `--import`, plus `--no-network` and `--no-toolchain`. While another process runs
+except `--import`, plus `--no-network`, `--no-toolchain` and `--no-show-thinking`. While another process runs
 the session, `say` (like `targets` and `rewind`) refuses and says what can be done
 meanwhile: read it, or `steer` and `stop` it. Settings change only
 between turns: `say` works only when the last turn finished. If it stopped early,
@@ -245,7 +300,7 @@ again.
 ### `continue`
 
 ```text
-spindle [--dir DIR] continue [--max-usd USD|none] [--until unknown]
+spindle [--dir DIR] continue [--max-usd USD|none] [--max-steps N|none] [--until unknown]
 ```
 
 Resumes an interrupted run from its committed head. A step whose response was already
@@ -253,6 +308,10 @@ recorded is reused, not sent again. If the last turn finished, it says
 `Nothing to continue`. `--max-usd` sets the budget first (this is how a request held
 back by the budget is sent). `--until unknown` resumes but stops with an error at the
 first pending step whose earlier attempt has an unknown outcome, instead of resolving it.
+
+A turn paused at its step limit goes on with as many model requests again as the session
+says by then, so `--max-steps` sets that first: `continue --max-steps none` goes on
+without pausing again.
 
 ### `retry`
 
@@ -264,7 +323,26 @@ Re-runs an interrupted model request from the point before it; the new request m
 billed again. When the interrupted request was the session's very first one, there is
 no earlier point: the old store is kept aside (its path is printed) and the same prompt
 restarts in a fresh store over the same files. `status` and a refused `say` name
-`retry`, not `continue`, when the model request in flight has an unknown outcome.
+`retry`, not `continue`, when the model request in flight has an unknown outcome. A turn
+whose replies were cut off unfinished four times in a row, or stopped by the provider's
+content filter, has nothing for `continue` to go on from: `retry` asks again from before
+the first of those replies. A provider whose address no request may go to (anything but
+HTTPS, or HTTP to this computer) is refused before the request is reserved; with the
+address corrected, `retry` prepares the request again.
+
+### `compact`
+
+```text
+spindle [--dir DIR] compact
+```
+
+Compacts the history now, between turns, as a turn does by itself when the history
+outgrows its room ([driver.md](driver.md)): long results of earlier tool calls are
+cleared where that alone makes room, and otherwise the earlier messages are folded into
+a summary the session's model writes (one request). The model goes on from what is left;
+every message stays in the session, and `log --full` still reads them all. It is refused
+while a turn is under way or stopped part way, and a session with too little to fold is
+told so and left as it was.
 
 ## Reaching a running turn
 
@@ -305,7 +383,7 @@ session's lock, so they also work while another process runs a turn; `targets` d
 | --- | --- |
 | `status` | Session directory, provider and model, revision and owner epoch, prompts in the current history, state, workspace file count, isolation mode, reasoning level, token usage, cost, budget, and counts of uncertain (possibly billed), unresolved, refused and abandoned requests when there are any. A session another process holds is marked running there, with what it waits on. With `--json` it also carries `held` (another process holds the session), `running` (its turn is under way), and `next` and `why` (the command that goes on). |
 | `usage` | A per-turn table (revision, cost, calls, input, cached, output tokens, prompt), a per-model table and a total line that splits parent, nested and compaction spend and counts subscription, unpriced and refused calls. `--json` prints the same report as JSON. |
-| `log [--last] [--revision N]` | The conversation: prompts prefixed `> ` (messages sent while a turn ran are marked `(while running)`), model text, one line per tool call and the first lines of each result. `--last` prints only the model's last reply (a finished turn's answer); `--revision N` the conversation as revision `N` held it. |
+| `log [--last] [--revision N] [--full] [--check FILE]` | The conversation: prompts prefixed `> ` (messages sent while a turn ran are marked `(while running)`), model text, one line per tool call and the first lines of each result. `--last` prints only the model's last reply (a finished turn's answer); `--revision N` the conversation as revision `N` held it. `--full` prints the thread whole, as Markdown: every message, the thinking a reply kept, each step's input and its result in full, and what compactions folded away (read from just before each). Its last line is its record: the revision it is of and the SHA-256 of every line above it. `--check FILE` says whether a saved transcript is this session's, line for line, at the revision it names. |
 | `targets` | One line per rewind target: its revision, its kind (`after a finished turn` or `before a model request`) and what came last. |
 | `files [--revision N]` | Size and path of every file in the head workspace (or revision `N`'s). |
 | `cat [--revision N] PATH` | The raw bytes of one workspace file, at the head or as revision `N` held it, on standard output. |
@@ -316,7 +394,10 @@ deleted files, mode changes, symbolic links (mode `120000`) and missing final ne
 git writes them, so `spindle diff 1 > work.patch && git -C PROJECT apply work.patch`
 carries a session's work into a checkout. It leaves out `.git/`, binary files and names
 a patch cannot hold, naming each on standard error (`spindle cat PATH > FILE` copies a
-binary one).
+binary one). Shown on a terminal, a patch has its control characters written out
+(`\u{1b}`), as every command shows model-written text: an escape sequence among a
+file's bytes could otherwise take lines off the screen that `git apply` would then
+apply unread. Piped or redirected, the patch is exact.
 
 ## Rewinding
 
@@ -414,7 +495,9 @@ directory and the commands work while the host runs.
 
 Only the token's SHA-256 is stored. Tokens are listed beside paired browsers in the
 host's Settings and can be revoked there too; new pairings never evict them. A name
-can hold only one token, of any kind.
+can hold only one token, of any kind. A credential that is not used lapses as if
+revoked: a token of any kind after 90 days, a paired screen after 30. A request is
+use, and so is an event stream that stays open; make the token again, or pair again.
 
 `--runner` grants only `GET /v1`, `/v1/runner`, `/v1/run` and a named run's status
 and stop routes. Other API routes return `403 forbidden`; putting it in a cookie
@@ -458,9 +541,10 @@ Prints one line:
 spindle VERSION schema N engine ENGINE build FINGERPRINT
 ```
 
-`schema` is the store schema this build reads, `engine` the turn engine identifier, and
-`build` the first 12 hex digits of the SHA-256 of the running binary (`unknown` if it
-cannot be read).
+`VERSION` is the release's, the same as Spindle for Browser's and the embedded package's
+(a test holds the three to one number). `schema` is the store schema this build reads,
+`engine` the turn engine identifier, and `build` the first 12 hex digits of the SHA-256
+of the running binary (`unknown` if it cannot be read).
 
 ### `upgrade`
 

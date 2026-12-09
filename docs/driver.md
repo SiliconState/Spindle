@@ -90,9 +90,11 @@ The driver may read the store, commit steps, and call three host traits:
 | `start(store, prompt, start, state)` | Starts a turn: may compact the prior history first (returning `Need::Summarize`), then admits and commits the prompt with its first model request. |
 | `next(store)` | Decides and commits the next local transition, or returns an owned need. |
 | `deliver(store, answer)` | Takes the host's answer to a need. The host calls it only after emitting the need's preview events and retaining its receipt. Returns the next need. |
-| `resume(store)` | Continues the committed head. A turn stopped at the step limit gets a fresh step count (`Extend`); a turn already stopped, with no task report or pack follow-up waiting, emits `NothingToContinue`. |
+| `resume(store)` | Continues the committed head. A turn paused at its step limit gets its steps again: as many as the session's `max_steps` says by then (`Extend`, or `ExtendTo` when that number is another than the turn had); a turn already stopped, with no task report or pack follow-up waiting, emits `NothingToContinue`. |
 | `resume_until_unknown(store)` | As `resume`, but stops with an error at the first unknown outcome instead of acting on it (see [Unknown outcomes](#unknown-outcomes)). |
 | `retry(store)` | Re-runs an unresolved model request, or the last step of a turn the user stopped between its steps (back to the point before the request whose reply made it). Returns `Retry::InPlace(need)`, or `Retry::FreshStore { prompt }` when it was the session's first request and the host must replace the store. |
+| `compact(store)` | Compacts the history now, between turns, because the user asked: exactly as a turn's own [compaction](#compaction) does, returning `Need::Summarize` or the session's next step at rest. An error while a turn is under way or stopped part way, and when nothing can be folded. |
+| `history_fill(store)` | The history as the next request would carry it, and the room it has before its older turns are compacted, in bytes: what a client shows as how near a compaction is. None before the first turn. |
 | `say(store, text)` | A message for a turn stopped part way: it is committed as the turn's next user message and the turn goes on. A turn that rests between steps reads it after the stopped result; one stopped in a model request whose reply was not saved goes back to the point before that request and makes it again with the message read first. |
 | `takes_message(store)` | Whether the head's turn takes `say`: it rests between steps, or waits on a model request with no saved reply that is not the session's first. |
 | `report_stop(store)` | Emits `Stopped` for the committed stop, after the host has applied its between-turn settings. |
@@ -194,18 +196,27 @@ Stop codes (`protocol::stop_code`) and their sentences (`stop_text`):
 | Code | Sentence |
 | --- | --- |
 | `complete` | done |
-| `step_limit` | stopped: step limit reached (500 model requests in this turn; continuing it gives 500 more) |
+| `step_limit` | stopped: step limit reached (where the turn's own number is at hand, `stop_words` adds it: "(the turn pauses every N model requests; nothing failed, and continuing it goes on)") |
 | `budget` | stopped: budget reached (not committed by Spindle: a budget refusal leaves the request prepared and fails the operation with the API error `budget`) |
 | `tool_policy` | stopped by tool policy |
 | `content_filter` | stopped by the provider's content filter |
 | `recovery_budget` | stopped: too many incomplete responses |
 | `cancelled` | cancelled |
 
-New turns stop after 500 model requests (`TURN_STEPS`; a request may call several tools) at
-`step_limit`, so a turn looping on the same few steps, or running on far past what was asked,
-stops rather than spending without end; `resume` continues it with as many again, committing
-`Extend`. Turns that began before the limit keep none. A new prompt is accepted only after a
-`complete` stop; any other stop needs a rewind first.
+A turn pauses at `step_limit` after as many model requests as its session's `max_steps`
+says: 1,000 where the session never said (`TURN_STEPS`; a request may call several tools),
+its own number, or never. A turn looping on the same few steps, or running on far past
+what was asked, pauses there rather than spending without end. Nothing failed: hosts show
+it as a pause, not an error. A turn takes the number as it begins and each time it is
+continued past its pause, so the setting may change while a turn is paused: `resume`
+reads it then and commits `Extend` (as many again), or `ExtendTo { limit }` when the
+number is another than the turn had (a session whose number never changes holds nothing
+a build from before `max_steps` cannot read; one that used `ExtendTo` is not read by
+such a build). Turns begun under an earlier build keep the limit they began with until
+they are continued. A new prompt is accepted only after a `complete` stop; any other stop
+needs a rewind first, except a turn its replies halted (cut off unfinished four times in
+a row, or stopped by the provider's content filter), which `retry` asks again from
+before the first of those replies.
 
 ## Steps and their names
 
@@ -227,7 +238,7 @@ intents; pending ones are never re-published.
 | `guard-r<N>` | `Guard { effect }` | `commit-guard-r<N>` | The engine's repeat guard skips a tool call. |
 | `refuse-r<N>` | `Refuse { effect, reason }` | `commit-refuse-r<N>` | A tool call the session does not offer, or whose input fails its checks, gets an error result without running. |
 | `finish-r<N>` | `Finish` | `commit-finish-r<N>` | A tool-free reply ends the turn. |
-| `extend-r<N>` | `Extend` | `commit-extend-r<N>` | Continue after the step limit. |
+| `extend-r<N>` | `Extend`, or `ExtendTo { limit }` | `commit-extend-r<N>` | Continue after the step limit: with as many steps again, or with the session's new number (none: no pause). |
 | `state-r<N>-<digest>` | `State { patch }` | `commit-state-r<N>-<digest>` | An app-state merge patch. |
 | `task-report-<task>` | `TaskReport { task, text }` | `commit-task-report-<task>` | A background task's retained answer or stopped report joins the turn. |
 | (none) | (receipt) | `adopt-r<N>` | A model reply or tool result is adopted. |
@@ -254,8 +265,12 @@ request prepared again after a rewind is a new effect with a new identity.
    `dext-model-v1` whose input is the waiting request.
 3. **Need.** `next` returns `Need::Send(ModelNeed)`. If no attempt is reserved for the
    effect, this is a fresh send: the driver resolves the route, refuses if the
-   provider's endpoint changed since the request was prepared, checks the budget, and
-   emits `ModelStep`; `ModelNeed.route` is set. If an attempt already exists,
+   provider's endpoint changed since the request was prepared, asks the host whether a
+   request may go to that address at all (`Env::endpoint_allowed`: HTTPS, or HTTP to
+   this computer alone, a loopback address or `localhost`), checks the budget, and
+   emits `ModelStep`; `ModelNeed.route` is set. A request refused here was never
+   reserved, so nothing is recorded as sent; with the address corrected, `retry`
+   prepares it again. If an attempt already exists,
    `route` is `None`: its outcome is settled from the store and it is never sent again.
 4. **Reservation.** The host resolves credentials first (so a missing login never
    strands a reserved request), then calls `Store::reserve_turn_model`. In one immediate
@@ -591,6 +606,17 @@ start of top-level NOTES.md/notes.md alongside what the model wrote.
 | The prepared step would not fit in one stored value (forced) | As forced. |
 | Before a new prompt, the prior turn's history exceeds the budget | As the first row; the compaction commits before the prompt. |
 | Before a new prompt, the provider said the input did not fit, or twice the history plus the reply reserve exceeds the stored-value limit (forced) | As forced; the compaction commits before the prompt. |
+| The provider's own count says the window is full (forced): the last request and the largest reply the next one allows would not fit the model's window together, or a reply was cut off with the window full | As forced. Only where the model's window is known. |
+| The user asked (`compact`, between turns) | As forced. |
+
+The provider's count is the one its last reply reported, read back from the store by a
+session opened since (a browser's are, between turns), and it is of the history that
+reply saw: a compaction drops it, so a compaction asked for is not followed by another
+on the next message. A reply cut off with the window full when nothing more can be
+compacted stops the turn, saying so, rather than asking the same again. A model whose
+window is less than twice the largest reply (no catalog model's is; a model on the
+user's own computer can be) gets replies within half its window, and its history keeps
+the other half.
 
 Before a summary is asked for, the long tool results (2 KiB or more) of the part it would
 fold are cleared, each to a line saying how long it was and how it began (`[Cleared to make
@@ -613,7 +639,9 @@ on `Settings::compaction`:
 
 - `model` (default): the host sends one summary
   request (a fixed system prompt and instruction, up to 768 KiB of source with the
-  newest kept, at most 8,192 output tokens; the summary is clipped to 48 KiB). The
+  newest kept, at most 8,192 output tokens, fewer where the window is small; the summary
+  is clipped to 48 KiB). A `compacting` event says so while it is written, which can
+  take as long as a reply. The
   request is journaled in stage `summary-<command>`: reserved before it is sent and its
   reply kept, so it is counted once, reused if the compaction commits after a crash, and
   never sent twice. A failure, an empty reply or a reservation without a reply falls back

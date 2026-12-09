@@ -80,7 +80,7 @@ error rather than having the option silently dropped.
 
 | stdio `info.features` | HTTP `GET /v1` `features` |
 | --- | --- |
-| `events`, `expected_head`, `steering`, `attachments`, `import`, `revisions`, `export`, `doctor`, `usage`, `display`, `steer_now`, `app_tools`, `state`, `recover`, `tasks`, `session_transfer`, `capabilities`, `pictures` | `commands`, `receipts`, `expected_head`, `events`, `steering`, `attachments`, `pictures`, `revisions`, `archive`, `targets`, `providers`, `bearer_tokens`, `usage`, `preview`, `preview_github`, `models`, `self_edit`, `display`, `steer_now`, `app_tools`, `state`, `recover`, `tasks`, `runner`, `run_stop`, `targeted_stop`, `runner_tokens`, `threads`, `connect`, `preview_scripts`, `preview_contained`, `new_attachments` |
+| `events`, `expected_head`, `steering`, `attachments`, `import`, `revisions`, `export`, `doctor`, `usage`, `display`, `steer_now`, `app_tools`, `state`, `recover`, `tasks`, `session_transfer`, `capabilities`, `pictures` | `commands`, `receipts`, `expected_head`, `events`, `steering`, `attachments`, `pictures`, `revisions`, `archive`, `targets`, `providers`, `bearer_tokens`, `usage`, `preview`, `preview_github`, `models`, `self_edit`, `display`, `steer_now`, `app_tools`, `state`, `recover`, `tasks`, `runner`, `run_stop`, `targeted_stop`, `runner_tokens`, `threads`, `connect`, `preview_scripts`, `preview_contained`, `new_attachments`, `max_steps`, `show_thinking`, `transcript`, `compact_history`, `request_retirement` |
 
 Some HTTP features name a group of additions: `runner` is `/v1/runner` and `/v1/run`;
 `run_stop` is a named run's status and stop routes; `runner_tokens` is
@@ -89,7 +89,14 @@ Some HTTP features name a group of additions: `runner` is `/v1/runner` and `/v1/
 route, the `moved` state and browser tokens
 ([Bringing threads to the host](#bringing-threads-to-the-host)); `connect` is
 [one-click connect](#one-click-connect); `new_attachments` is `POST /v1/uploads` and
-`attachments` on the `new` command (a thread that starts with files). `pictures`
+`attachments` on the `new` command (a thread that starts with files); `max_steps` and
+`show_thinking` are those two [settings](#settings-input), the second with the
+`model_thought` event and a reasoning block's `text`; `transcript` is
+`GET /v1/sessions/:id/transcript`; `compact_history` is the `compact` command;
+`request_retirement` is `issued_at` on a command, with `now` and
+`limits.request_ids_kept_ms` in the discovery answer
+([Commands and receipts](#commands-and-receipts)). The embedded package names the first
+four too. `pictures`
 (since 0.1.13, on both transports and in the embedded package) is what a model that
 takes images is shown: `pictures` on stdio [`prompt`](#prompt) and on the HTTP `say`
 command, and `picture` on an [app tool answer](#app-tool-answer). `found_models` (since 0.1.14, the
@@ -160,6 +167,12 @@ also may not start with `-`). A name is one token of any kind: minting an API or
 token under a name that is taken is refused, and `token revoke NAME` revokes the token
 of that name, whatever its kind. At most 16 named tokens exist, of all three kinds
 together.
+
+A credential that is not used lapses, as if revoked: a named token of any kind after 90
+days, a paired screen after 30 (as long as its cookie lasts over HTTPS). A request is
+use, and so is an event stream that stays open. A lapsed credential answers `401`: make
+the token again, or connect or pair again (a browser connection's threads stay under its
+name and come back with it).
 
 Minting a browser token under its name again (by a connect, or by the command)
 replaces it in one transaction: the old token stops working at once, and the sessions
@@ -277,6 +290,7 @@ equivalent route or command kind (see [HTTP API](#http-api)).
 | [`continue`](#continue) | turn | idle | command `continue` |
 | [`retry`](#retry) | turn | idle | command `retry` |
 | [`rewind`](#rewind) | turn | idle | command `rewind` |
+| [`compact_history`](#compact_history) | turn | idle | command `compact` |
 | [`task_start`](#task_start) | turn | idle | command `task_start` |
 | [`stop`](#stop) | control | running here | command `stop` |
 | [`steer`](#steer) | control | running a prompt, continue or retry here | `POST /v1/sessions/:id/steer` |
@@ -284,6 +298,7 @@ equivalent route or command kind (see [HTTP API](#http-api)).
 | [`state`](#state) | read | existing | `GET /v1/sessions/:id/state` |
 | [`state_set`](#state_set) | write | existing | command `state`, or `POST /v1/sessions/:id/state` while running |
 | [`history`](#history) | read | existing | `GET /v1/sessions/:id/messages` |
+| [`transcript`](#transcript) | read | existing | `GET /v1/sessions/:id/transcript` |
 | [`files`](#files) | read | existing | `GET /v1/sessions/:id/files` |
 | [`read`](#read) | read | existing | `GET /v1/sessions/:id/file` |
 | [`targets`](#targets) | read | idle | `GET /v1/sessions/:id/targets` |
@@ -391,7 +406,7 @@ credentials and reads any import before the session is created.
 | `model` | string | no | Defaults to the provider's default model. |
 | `files` | array | no | Initial workspace files ([file params](#file-params)). |
 | `import` | string | no | A host directory whose files become the initial workspace. Files in `files` replace imported files of the same path. |
-| other [settings](#settings-input) | | no | `network`, `toolchain`, `sources`, `isolation`, `effort`, `compaction`, `max_usd`, `tools`, `builtin_tools`, `instructions`, `resend_unknown`, `tasks`. |
+| other [settings](#settings-input) | | no | `network`, `toolchain`, `sources`, `isolation`, `effort`, `compaction`, `compact_tokens`, `max_usd`, `max_steps`, `show_thinking`, `tools`, `builtin_tools`, `instructions`, `resend_unknown`, `tasks`. |
 
 Result: the [status object](#status-object) plus `imported`: null, or `{files,
 skipped}` when `import` was given.
@@ -483,8 +498,9 @@ the `prompt` event, in the prompt `targets` gives for a turn, and in `usage`
 
 Resumes an interrupted or stopped turn: adopts recorded replies and results without
 sending them again, asks the app again for unanswered app tool calls, records a tool
-call an earlier owner left running as not completed, and gives a turn stopped at its
-step limit a fresh step budget (`extended`). A model request whose outcome is unknown
+call an earlier owner left running as not completed, and gives a turn paused at its
+step limit its steps again (`extended`): as many as the session's `max_steps` says by
+then. A model request whose outcome is unknown
 is sent again only when the session has `resend_unknown`; otherwise `continue` fails and
 says to run `retry`. When the turn has already stopped for another reason, it emits
 `nothing_to_continue`. After a stop in a tool call, `continue` sends the next model
@@ -535,6 +551,23 @@ a new revision. The rewind re-checks its target in full.
 Result: the [turn result](#turn-result) with `rewound` set. Events: `rewound`, and
 `app_calls_rewound` when app tool calls were taken back (what they did inside the
 session is undone; anything they did elsewhere is the app's to undo).
+
+### `compact_history`
+
+Compacts the session's history now, between turns, as a turn's own compaction does
+when the history outgrows its room ([driver.md](driver.md#compaction)): a summary asked
+of the session's model, or the long results of earlier tool calls cleared where that
+alone makes room. The model goes on from what is left; every message stays in the
+session ([`transcript`](#transcript) still reads them all).
+
+| Param | Type | Required |
+| --- | --- | --- |
+| `dir` | string | yes |
+| `expected_head` | integer | no |
+
+Result: the [turn result](#turn-result), after the `compacting`, `compacted` and
+`stopped` events. It fails (`failed`) when a turn is under way or stopped part way, and
+when too little can be folded: the session is left as it was.
 
 ### `task_start`
 
@@ -729,6 +762,22 @@ private `details` of app tool answers as `[{call, effect, details}]`. `show` res
 carry `display`, steering messages carry `steer`, and task reports carry
 `report: {task, state}` (see [Messages](#messages)).
 
+### `transcript`
+
+The whole conversation as one Markdown text: what was asked, the thinking a reply kept,
+what was said, and each step with its input and its result in full. What compactions
+folded away is read from just before each, so nothing is missing from it.
+
+| Param | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `dir` | string | yes | |
+| `title` | string | no | Heads the text. |
+| `revision` | integer | no | The head when absent. |
+
+Result: `{text}`. Its last line is its record: the revision it is of and the SHA-256 of
+every line above it. `spindle log --check FILE` says whether a saved copy is still that
+session's, line for line ([cli.md](cli.md#inspecting-a-session)).
+
 ### `files`
 
 The workspace committed at a revision.
@@ -784,6 +833,15 @@ budget checks. The embedded package counts during a turn only with `max_usd`
 are undated and the report excludes child tasks; budget checks share open-tree
 spend and recursively count retained child stores after reopen. Freed tasks retain
 counted spend in the parent ledger. See [embedded.md](embedded.md#settings-and-limits).
+
+The embedded package's result adds `context`, how full the history is:
+`{tokens, window, history, room}`. `tokens` is what the provider counted for the
+session's last reply with its request (null before one, where the provider counts none,
+and once the history was compacted after that reply, until the next reply counts it as
+it is; after a rewind it is the count of the newest reply the history still holds);
+`window` the model's context window (null where the catalog does not say); `history` and
+`room` the history's bytes as its next request would carry them, beside the bytes it may
+reach before its older turns are compacted (null before the first turn).
 
 ### `recover`
 
@@ -970,10 +1028,12 @@ history is what `history` returns.
 | `type` | Fields | Meaning |
 | --- | --- | --- |
 | `prompt` | `text` | A prompt was committed and starts the next turn. |
+| `compacting` | `before` (bytes) | Older history is being compacted: the session's model is asked for its summary (a request of its own, which can take as long as a reply). `compacted` follows, with a digest in the summary's place when none comes. |
 | `compacted` | `before`, `after`, `cleared` | Older history was compacted; sizes are checkpoint bytes. `cleared`: only the long tool results of its older part were cleared, the conversation kept (no summary). |
 | `model_step` | `provider`, `model`, `step` | A model request is about to be sent. |
 | `model_delta` | `text` | A streamed text preview delta. |
 | `model_text_withdrawn` | none | The provider withdrew the text preview it streamed. |
+| `model_thought` | `text` | The thinking a recorded step kept to read, before its `model_text`; none for a step that kept none (see `show_thinking`). |
 | `model_text` | `text` | The recorded model text of a step; empty text ends streamed text. |
 | `usage` | `input`, `output` | Token usage of a recorded model response. |
 | `cost` | `usd`, `turn`, `total`, `billing` | What a recorded call (or a script's nested calls, or a compaction summary) cost at its record-time price, the turn so far and the session in total; `billing` is `priced`, `subscription`, `unpriced` or `mixed`. |
@@ -1006,7 +1066,7 @@ history is what `history` returns.
 | `retrying` | `target`, `head` | A retry starts from an earlier point. |
 | `retrying_first` | `path` | The first request is retried in a fresh store; the old store is kept at `path`. |
 | `nothing_to_continue` | none | The turn had already stopped (other than at its step limit), so `continue` had nothing to do. |
-| `extended` | `steps` | `continue` after the step limit granted a fresh step budget. |
+| `extended` | `steps` | `continue` gave a turn paused at its step limit its steps again: as many as its session says now (null: it pauses there no more). |
 
 ### App state events
 
@@ -1103,7 +1163,7 @@ session object and each `tasks` entry.
 | Stop code | `stop_text` |
 | --- | --- |
 | `complete` | done |
-| `step_limit` | stopped: step limit reached (500 model requests in this turn; continuing it gives 500 more) |
+| `step_limit` | stopped: step limit reached. The turn made as many model requests as its session's `max_steps` says (1,000 unless set) and paused: nothing failed, and `continue` gives it as many again, or what the session says by then. Where the turn's number is at hand the sentence goes on "(the turn pauses every N model requests; nothing failed, and continuing it goes on)"; clients know the pause by its first words. |
 | `budget` | stopped: budget reached (defined by the engine; Spindle refuses over-budget requests with the `budget` error instead, so it does not occur) |
 | `tool_policy` | stopped by tool policy |
 | `content_filter` | stopped by the provider's content filter |
@@ -1127,7 +1187,10 @@ Settings accepted by stdio `create` and `settings`, and (where marked) by the HT
 | `isolation` | string | `auto` | no | `auto` (sandbox when the host supports it, otherwise run directly and say so), `required` (refuse to run commands without the sandbox), `off` (never sandbox). Sessions created over HTTP always use `required`. |
 | `effort` | string | `default` | yes | `default`, `off`, `low`, `medium`, `high`, `xhigh` or `max`; must be valid for the provider and model. |
 | `compaction` | string | `model` | yes | `model` (the session's model summarizes older history; a deterministic digest stands in if that request fails) or `digest` (deterministic digest, no extra request). |
+| `compact_tokens` | integer or null | 256,000 | yes | Compact once the history passes about this many tokens, even where the model's window is larger (each request sends the whole history again): 16,000 to 100 million, reckoned at 2.4 bytes of history a token. `null` or `0` for the window alone; a session made before the setting reads `null`. |
 | `max_usd` | number or null | null | yes | Dollar budget; a model request whose worst case would take the spend past it is not sent. `null` removes it. |
+| `max_steps` | integer or null | 1,000 | yes | The model requests one turn makes before it pauses at `step_limit`, to be continued. `null` or `0` for no pause. A turn takes it as it begins and each time it is continued past its pause, so it may change while a turn is paused. |
+| `show_thinking` | boolean | `false` | yes | The reader asked to see the model's thinking: clients show what replies kept of it (`model_thought`, a `thinking` or `reasoning` block's `text`), and the reasoning an OpenAI Chat server streams, which no request need send back, is kept with the session to be shown. `false`: no client draws any and none is kept beyond what a provider must be sent back, so the session is no larger for it. It shapes no request and may change wherever the session rests. |
 | `tools` | array | `[]` | yes | [App tool declarations](#app-tool-declaration). |
 | `builtin_tools` | string | `all` | yes | Which of Spindle's own tools are offered: `all`, `files` (`read_file`, `write_file`, `edit_file`) or `none`. |
 | `instructions` | string or null | null | yes | Added to the system prompt; at most 32 KiB. `null` or `""` clears it. |
@@ -1141,8 +1204,9 @@ the turn ends (`pending_settings` in the session object).
 ### Settings form
 
 `settings_json` in [`protocol.rs`](../spindle/store/src/protocol.rs): `{provider,
-model, network, toolchain, sources, isolation, effort, compaction, max_usd,
-self_edit, tools, builtin_tools, instructions, resend_unknown, tasks}`. `tools` holds
+model, network, toolchain, sources, isolation, effort, compaction, compact_tokens,
+max_usd, max_steps, show_thinking, self_edit, tools, builtin_tools, instructions,
+resend_unknown, tasks}`. `tools` holds
 the full declarations (with defaults filled in), `tasks` is `false` or the task
 policy object, and `self_edit` is true for a host thread whose workspace is
 Spindle's own source. An embedded session also has `runner`.
@@ -1284,7 +1348,7 @@ Each item is `{kind, id?, effect?, name?, outcome, next, why}`; `why` is a sente
 | `prompt` | `known` | `prompt` | A prompt was admitted but not committed; resubmit it. |
 | `steer`, `transition` | `known` | `continue` | An admitted steering message or local transition. |
 | `queued` | `admitted` | `continue` | `count`: prompts or messages admitted and never started. |
-| `stop` | a stop code | `continue` (step limit) or `rewind` | |
+| `stop` | a stop code | `continue` (step limit), `retry` (a turn its replies halted: cut off unfinished four times in a row, or stopped by the provider's content filter) or `rewind` | |
 | `truncated` | `blocked` | `inspect` | More than 256 admitted inputs. |
 
 An item whose `next` is not `none` and whose `outcome` is `unknown` (or that has
@@ -1321,7 +1385,7 @@ content}` with content blocks:
 | `text` | `text`; steering also has `steer` (the user's words without model guidance); a task report has `report: {task, state}` (`task` its short name, `state` `finished`, `failed` or `stopped`). |
 | `thinking` | `text` (signatures are left out). |
 | `redacted_thinking` | none. |
-| `reasoning` | none (provider-specific reasoning items are opaque). |
+| `reasoning` | `text` when the provider's reasoning item carries a summary to read; the rest of the item is opaque and left out. |
 | `tool_use` | `id`, `name`, `input`. |
 | `tool_result` | `tool_use_id`, `content`, `is_error`, `exit_code`, `duration_ms`; on a successful `show` result also `display` (its cards). `exit_code` is set for a native command run (`bash` or `run_code`) recorded by a build since 0.1.10, and `duration_ms` for one that ran 10 s or more; both are null for other tools, older results, a run a signal ended (no exit code) and a shorter run's time. A failed run's `content` ends with `[exit status N]` too ([tools.md](tools.md#results-the-turns-output-budget-and-read_output)). |
 | `image` | `path`, `media_type`, `width`, `height`, `sha256`. |
@@ -1380,7 +1444,9 @@ fetch-only JavaScript client of these routes; see [clients.md](clients.md).
 ### Discovery
 
 `GET /v1` returns `{api: "spindle", api_version, features, version, build, schema,
-engine, auth, limits}`. `auth` is `bearer` or `cookie`, as this request authenticated.
+engine, auth, now, limits}`. `auth` is `bearer` or `cookie`, as this request
+authenticated; `version` is the release's; `now` is the host's clock, in milliseconds
+since 1970 (what a command's `issued_at` is told by).
 
 | `limits` field | Value |
 | --- | --- |
@@ -1389,6 +1455,7 @@ engine, auth, limits}`. `auth` is `bearer` or `cookie`, as this request authenti
 | `prompt_bytes` | 16384: `text` of `new` and `say`. |
 | `steer_bytes` | 16384. |
 | `queued_steers` | 32. |
+| `request_ids_kept_ms` | A week: how long a request ID is held, so that a retry answers with its receipt. |
 | `upload_bytes` | 8 MiB per upload. |
 | `uploads_per_day` | 64 MiB of uploads a session keeps waiting to be attached (and the same for the host's own uploads for `new`). |
 | `attachments` | 32 per message. |
@@ -1429,6 +1496,7 @@ route.
 | `GET` | `/v1/sessions/:id` | T | The [session object](#session-object). | `status` |
 | `GET` | `/v1/sessions/:id/events` | T | [SSE stream](#event-stream). | stdio `event` notifications |
 | `GET` | `/v1/sessions/:id/messages?revision=` | T | `{head, revision, messages, total, app_details}`. | `history` (no `from`) |
+| `GET` | `/v1/sessions/:id/transcript` | T | `{text}`: the whole conversation as Markdown, what its compactions folded away included (feature `transcript`). | `transcript` |
 | `GET` | `/v1/sessions/:id/files?revision=` | T | [Workspace listing](#workspace-listing). | `files` |
 | `GET` | `/v1/sessions/:id/file?path=&revision=` | T | The file's bytes, `application/octet-stream`. | `read` |
 | `GET` | `/v1/sessions/:id/archive?revision=` | T | A tar of `workspace/...` and `state.json` at the revision (the head by default). | `export` |
@@ -1493,8 +1561,21 @@ not the version number, decides whether scripts may run automatically. Older or
 other browsers can still show static pages.
 
 All HTML previews lose meta refreshes, resource hints (`preconnect`,
-`dns-prefetch`, `prefetch`, `prerender`, `preload`, `modulepreload`) and their own
-DNS-prefetch switches; responses carry `X-DNS-Prefetch-Control: off`. A scripted
+`dns-prefetch`, `prefetch`, `prerender`, `preload`, `modulepreload`, `next`) and their own
+DNS-prefetch switches, however they are written: a page's tags and attributes are read
+as a browser reads them, and text a browser does not read as markup is written so that
+nothing does (a `<` in it comes escaped, and an `<xmp>` as a `<pre>` that shows the
+same). A page without scripts also loses a document written in a frame's `srcdoc` (the
+frame's `src`, a file of the workspace, stays). Responses carry
+`X-DNS-Prefetch-Control: off`.
+
+A file of type `image/svg+xml` or `application/xml` is never sent as a document: a
+browser reads a hint written in one in HTML's namespace, and nothing cleans it. Where
+the request is a navigation (`Sec-Fetch-Dest` of `document`, `iframe`, `frame`, `embed`
+or `object`; without that header, an `Accept` that names `text/html`), an SVG answers as
+`text/html`, a page that shows it as an image, and any other XML as `text/plain`. Any
+other request (a page's `<img>`, a stylesheet's `url()`, a script's fetch) gets the file
+under its own type. A scripted
 page has `sandbox allow-scripts allow-forms allow-modals`, never
 `allow-same-origin`; forms submit nowhere. CSP allows only the token prefix by
 default, but is not a guarantee against all outgoing connections in a browser
@@ -1536,6 +1617,14 @@ of the body with keys sorted, so key order does not matter.
 - The same `request_id` with the same body returns its receipt (`200`), whatever the
   session did since. This makes a retry after a lost response safe.
 - The same `request_id` with a different body is refused: `409 request_id_reused`.
+- An ID the host does not hold, of a command that says it was first made (`issued_at`,
+  milliseconds since 1970, optional on every command) longer ago than IDs are held
+  (`limits.request_ids_kept_ms`, a week), is refused: `409 request_id_retired`. It may
+  be one that ran and was forgotten since, and an ID alone cannot tell an old retry from
+  a new request: nothing runs. Look at the thread, and send anew what is still wanted. A
+  client that keeps a command to send later says when it first made it, by the host's
+  clock (`now` of `GET /v1`, read as the command is made): a client's own clock may be
+  days off (feature `request_retirement`; a host without it refuses the field).
 - A refusal below `500` means nothing was admitted. A `500` from this route means
   the outcome is unknown (usually code `outcome_unknown`, which is also the answer when
   the command was admitted but its receipt could not be read back): send the same
@@ -1559,14 +1648,15 @@ admission is used.
 
 | `kind` | Fields besides `request_id` and `kind` | Effect |
 | --- | --- | --- |
-| `new` | `text` (required), `provider` (required), `attachments`, `name`, `model`, `network`, `toolchain`, `effort`, `compaction`, `max_usd`, `tools`, `builtin_tools`, `instructions`, `resend_unknown`, `tasks`, `state` | Creates a session (isolation `required`) and runs `text` as its first prompt. `attachments` (feature `new_attachments`) is `[{path, digest}]` of `POST /v1/uploads` uploads, at most 32: the workspace the thread starts with, listed for the model at the end of its first prompt; a self-edit thread takes none. `name` defaults to the first non-blank line of `text` (60 characters). The receipt's `session` is the new id. |
+| `new` | `text` (required), `provider` (required), `attachments`, `name`, `model`, `network`, `toolchain`, `effort`, `compaction`, `compact_tokens`, `max_usd`, `max_steps`, `show_thinking`, `tools`, `builtin_tools`, `instructions`, `resend_unknown`, `tasks`, `state` | Creates a session (isolation `required`) and runs `text` as its first prompt. `attachments` (feature `new_attachments`) is `[{path, digest}]` of `POST /v1/uploads` uploads, at most 32: the workspace the thread starts with, listed for the model at the end of its first prompt; a self-edit thread takes none. `name` defaults to the first non-blank line of `text` (60 characters). The receipt's `session` is the new id. |
 | `say` | `session`, `text`, `attachments`, `pictures`, `state`, `expected_head` | A prompt. `attachments` is `[{path, digest}]` of earlier uploads. `pictures` (since 0.1.13, feature `pictures`) is a list of at most 32 upload digests: what was attached, as a model is shown it ([Pictures with a prompt](#pictures-with-a-prompt)); an upload that is gone or changed refuses the command before it is admitted. On a turn stopped part way, a message that goes on with it, as stdio `prompt` does: with `attachments` it fails (see [After a stop](#after-a-stop)). |
 | `continue` | `session`, `until`, `expected_head` | As stdio `continue`; `until` may only be `"unknown"`. |
 | `retry` | `session`, `expected_head` | As stdio `retry`. |
 | `rewind` | `session`, `revision`, `expected_head` | As stdio `rewind`. |
+| `compact` | `session`, `expected_head` | As stdio `compact_history`: the thread's history compacted now, between turns (feature `compact_history`). |
 | `stop` | `session`, `target_request` | Stops the running command and the session's tasks. `409 not_running` when none runs. With `target_request` (feature `targeted_stop`), only that command. |
 | `state` | `session`, `patch`, `expected_head` | A state change as a step of its own, between turns. |
-| `settings` | `session`, `provider`, `model`, `network`, `toolchain`, `effort`, `compaction`, `max_usd`, `tools`, `builtin_tools`, `instructions`, `resend_unknown`, `tasks`, `expected_head` | Changes settings; queued while a turn runs (app settings are refused then). |
+| `settings` | `session`, `provider`, `model`, `network`, `toolchain`, `effort`, `compaction`, `compact_tokens`, `max_usd`, `max_steps`, `show_thinking`, `tools`, `builtin_tools`, `instructions`, `resend_unknown`, `tasks`, `expected_head` | Changes settings; queued while a turn runs (app settings are refused then). |
 | `task_start` | `session`, `task`, `prompt`, `settings`, `model`, `effort`, `files`, `report`, `expected_head` | As stdio `task_start`; the result arrives as a `task_started` event. |
 | `rename` | `session`, `name` | Renames the session (control characters removed, cut to 80 characters, not blank). |
 | `delete` | `session` | Deletes the session; its event streams end with `deleted`. |
@@ -1809,6 +1899,7 @@ with `head_moved`).
 | 409 | `busy` | The session runs a command, or 4 sessions already run; an export of the thread runs; an import under the same `Idempotency-Key` still runs. |
 | 409 | `head_moved` | `expected_head` is stale; `head` is the current head. |
 | 409 | `request_id_reused` | The request id was admitted with a different body. |
+| 409 | `request_id_retired` | The command says it was first made longer ago than request IDs are held, and its ID is not held: it may have run already. |
 | 409 | `not_running` | `stop`, `steer` or a state change with nothing running; a `stop` whose `target_request` is not the running command. |
 | 409 | `nothing_waiting` | `steer` with `now` alone and no message waiting. |
 | 409 | `moved` | The thread moved back to its client: it is only exported again, renamed or deleted. |
@@ -1833,6 +1924,7 @@ stdio methods are thin wrappers over it:
 | `prompt` | `Session::state_with_next_prompt` and `Session::pictures_with_next_prompt`, then `Session::prompt_with_files` |
 | `continue` | `Session::resume`, `Session::resume_until_unknown` |
 | `retry`, `rewind` | `Session::retry` (consumes the session), `Session::rewind` |
+| `compact_history`, `transcript` | `Session::compact_history`, `api::transcript_of(dir, title, revision)` |
 | `stop`, `steer` | `Session::interrupt_handle`, `Session::steering_handle`, `Session::hurry_handle` |
 | `state_set` | `Session::set_state` between turns, `Session::state_handle` while one runs |
 | `settings` | `Settings::resolve`, `Session::set_settings` |
