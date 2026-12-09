@@ -195,8 +195,9 @@
           times, or only on your Retry.</p></li>
         <li><h3>Go back to before a message.</h3><p>The conversation and the workspace's files return together,
           so no file from the undone future is left behind.</p></li>
-        <li><h3>Storage that holds through a crash.</h3><p>Every file write is recorded first and finished or
-          undone whole. A thread that fails its checks is never opened as if it were sound.</p></li>
+        <li><h3>Storage that holds through a crash.</h3><p>The browser's files carry a checksum and record
+          every rename first, so a crash mid-write never leaves one under a wrong name. A damaged one is
+          kept apart, never read as sound.</p></li>
       </ol>
     </div>
   </section>
@@ -286,10 +287,10 @@
         <div>
           <h3>Keys stay in this browser, sealed.</h3>
           <p>Each key or sign-in is encrypted in the extension's own storage and goes only to its provider.
-            Switch model or provider per thread, even in the middle of one.</p>
+            Each thread has its own model, and you can change it whenever the thread rests.</p>
           <ul class="ticks">
             <li>New models appear the day your provider lists them</li>
-            <li>Local models: no key, no cost, nothing leaves your computer</li>
+            <li>Models on your computer cost nothing and keep what you send there</li>
             <li>A spending limit per thread, if you want one</li>
           </ul>
         </div>
