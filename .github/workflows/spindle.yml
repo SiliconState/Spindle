@@ -185,7 +185,13 @@ jobs:
             export SPINDLE_WASM_LINUX="$RUNNER_TEMP/wasm-linux"
           fi
           # Spindle for Browser, built and driven through its panel in the runner's
-          # Chrome against a scripted provider (no account).
+          # Chrome against a scripted provider (no account). Built as a release is, its
+          # engine wasm optimized by the same pinned Binaryen (browser-release.yml), so
+          # the build's size budget weighs here what a release would ship.
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/binaryen.tar.gz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tar.gz" | sha256sum -c --quiet -
+          tar xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP"
+          export SPINDLE_WASM_OPT="$RUNNER_TEMP/binaryen-version_133/bin/wasm-opt"
           chrome/build.sh "$RUNNER_TEMP/wasm-bindgen/bin/wasm-bindgen"
           SPINDLE_BIN="$PWD/target/debug/spindle" SPINDLE_BROWSER="$(command -v google-chrome)" \
             node chrome/tests/extension_real.mjs chrome/dist --scripted
