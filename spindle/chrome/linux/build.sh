@@ -172,6 +172,14 @@ rm -rf "$root/usr/share/man" "$root/usr/share/doc" "$root"/var/cache/apk/* "$roo
 # not). The wasm Linux leaves the same turtle files out (build-image.sh).
 rm -rf "$root/usr/bin/git-shell" "$root/usr/libexec/git-core/git-http-push" \
     "$root"/usr/lib/python3.*/turtle.py "$root"/usr/lib/python3.*/__pycache__/turtle.* "$root"/usr/lib/python3.*/turtledemo
+# And the modules CPython builds for its own test suite, which Alpine's python3 carries
+# though the suite itself is another package (not installed): the C API's test modules,
+# ctypes' test library, a fuzzing harness, and the example modules its docs build. Nothing
+# outside that suite imports them (the wasm Linux's Python, with no lib-dynload, never had
+# them). About 270 KiB of the package.
+rm -f "$root"/usr/lib/python3.*/lib-dynload/_test*.so "$root"/usr/lib/python3.*/lib-dynload/_ctypes_test.*.so \
+    "$root"/usr/lib/python3.*/lib-dynload/_xxtestfuzz.*.so "$root"/usr/lib/python3.*/lib-dynload/xxlimited*.so \
+    "$root"/usr/lib/python3.*/lib-dynload/xxsubtype.*.so
 
 echo "v86 filesystem"
 # What this build wrote (not what packages brought) at one fixed time, and one order, so
