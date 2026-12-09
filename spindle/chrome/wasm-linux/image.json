@@ -1,5 +1,5 @@
 {
-  "url": "https://github.com/SiliconState/Spindle/releases/download/wasm-linux-27e0932d25bf/wasm-linux-27e0932d25bf.tar",
-  "sha256": "27e0932d25bf5df72a1674ed67bfb2d0434db79faf262909761273ea16523378",
-  "python": "3.14.10"
+  "url": "https://github.com/SiliconState/Spindle/releases/download/wasm-linux-9f375841ade8/wasm-linux-9f375841ade8.tar",
+  "sha256": "9f375841ade8f11b00feed19565b4841fe20f4b88263ac372e3f56e3e0a93bec",
+  "python": "3.14.11"
 }
