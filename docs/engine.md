@@ -243,7 +243,10 @@ cannot produce.
   checkpoint tag 4). Old builds refuse that tag. `stream_recovery_reason` returns why a response
   is incomplete: for Responses contracts, the `incomplete:<reason>` stop reason; for
   Anthropic Messages and Chat Completions, `unfinished_tool_call` when a tool call was cut
-  off, or `output_token_limit` on `max_tokens` / `length`.
+  off, or `output_token_limit` on `max_tokens` / `length`. On the Messages contract a
+  reply that stopped because the context window filled (`model_context_window_exceeded`)
+  is incomplete too (`context_window`), not a finished answer cut off where the window
+  ran out: the bounded continuation asks again, and Spindle compacts the history first.
 - `RecoveryState` (6-byte checkpoint, magic `DRC1`) allows at most
   `MAX_INCOMPLETE_RESPONSE_RECOVERIES` = 3 automatic continuations of incomplete responses.
   A response with executable tool calls always proceeds; `content_filter` halts
@@ -364,7 +367,7 @@ tool effects `<execution>/m/<ordinal>/t/<position>`.
 | `finish`, `followup`, `task_report`, `steer` | End the turn, add a user message, reopen a completed turn with a task report, inject a queued user update at the point the phase allows. |
 | `stop_for_budget` | Stops before a new round when a USD or token cap is reached and appends the denial text. |
 | `compact` | Replaces settled history with a host-produced transcript of at most as many messages on the same route binding; it may keep existing images but not add new ones. |
-| `fork_settled`, `fork_before_model`, `restart_settled`, `extend_steps`, `cancel` | Fork or restart from a settled cut with a fresh execution label, resume after the step limit, cancel. |
+| `fork_settled`, `fork_before_model`, `restart_settled`, `extend_steps`, `extend_steps_to`, `cancel` | Fork or restart from a settled cut with a fresh execution label, resume after the step limit (`extend_steps` with the limit the turn has, `extend_steps_to` under another limit or none; `step_limit` reads the turn's), cancel. |
 | `pending_effects` | The model or tool effects still owed. |
 
 Every method returns a new value, re-validates it and checks that it checkpoints.
@@ -388,7 +391,12 @@ tool-call streaks and telemetry counters. `preflight` runs the deduplication, si
 blocked-host and feasibility guards in that order; `observe_tool_result` records an
 outcome. `TurnContinuation::with_runtime` accepts only a successor state
 (`is_successor_of`: counters, breakers and caches only grow), so a resumed turn cannot
-reset a guard.
+reset a guard. What is recorded is held to what a checkpoint accepts: a key is cut where
+it is recorded (a word of a command counts by its first 128 bytes), an empty key and a
+host too long to be one are not recorded, and a full table takes no more. Nothing is
+put out to make room, since a successor must keep what was recorded. (Before 0.1.15 a
+long command, or an empty one, on a turn's first steps was recorded under a key past the
+checkpoint's limits, and every later commit of that turn was refused.)
 
 The same module classifies transport failures for host retry policy:
 
@@ -433,7 +441,17 @@ without NUL. On Windows each component must also survive the filesystem as writt
   frames into blocks for one contract. `sse_event_cap` is 4 MiB for Anthropic Messages and
   all three Responses routes (a thinking signature or a terminal snapshot arrives in one
   event) and 256,000 bytes for Chat Completions. Tool arguments are buffered up to
-  256,000 bytes per call and reasoning up to 4 MiB.
+  256,000 bytes per call and reasoning up to 4 MiB. A Chat Completions server's reasoning
+  is read strictly where it must be sent back (a request that asked for thinking: one
+  field, a string, within the cap, or the reply fails). `show_openai_reasoning` is a
+  second, lenient reading for where the strict one is off, for a host that wants to show
+  a reader what a server reasoned without being asked (llama.cpp, Ollama):
+  `reasoning_content` or `reasoning`, taken when it is a string with something in it and
+  passed over otherwise; past the cap the rest is left out, and nothing a server sends
+  there fails its reply. It is off unless a host turns it on (`WireAttempt::show_reasoning`,
+  `LiveRoute::show_reasoning`; Spindle does for a session with `show_thinking`).
+  The preview of a reasoning summary settles what it has sent as it goes, so each delta
+  costs what is new and a long summary no longer costs its length squared.
 
 | Contract | Parser state | Finish requires | Output blocks |
 |---|---|---|---|
@@ -490,8 +508,12 @@ the native transport record the same bytes for the same stream.
   once: the parser's words (which event, what was wrong, or the error the provider
   streamed after output began), on one line, at most 600 characters. `finish_explained`
   is `finish` with that reason.
-- `endpoint_allowed` accepts HTTPS, or HTTP to a literal loopback address, with no user
-  info or fragment. `event_stream` accepts a missing `Content-Type` (the ChatGPT backend
+- `endpoint_allowed` is the one rule for where a model request may go: HTTPS, or HTTP to
+  this computer alone (`http://127.0.0.1`, `http://[::1]` or `http://localhost`, and
+  nothing else that only looks like them), with no user info or fragment. The client
+  resolves `localhost` to this computer itself, so a hosts file cannot move it, and
+  `send_once_observed` asks the rule before anything else. Hosts ask it before a request
+  is reserved ([driver.md](driver.md#lifecycle-of-a-model-request)). `event_stream` accepts a missing `Content-Type` (the ChatGPT backend
   sends none) and refuses any declared type other than `text/event-stream`.
 
 [`model_effect.rs`](../dext-engine/native/src/model_effect.rs) (`provider-http` feature)
@@ -581,7 +603,9 @@ runs. Each run gets:
   and `argv[0]` must be absolute; the timeout is non-zero and at most 1800 s.
 - Sets, before exec on Linux: parent-death `SIGKILL`, a check that the parent did not
   already change, `no_new_privs`, and close-on-exec on every descriptor except the ones
-  the run needs.
+  the run needs: in one call on Linux 5.11 and later (`close_range`), and where that
+  fails, whatever the reason, one by one from the kernel's own list (`/proc/self/fd`),
+  or without `/proc` every number up to the open-file limit.
 - Sets resource limits on Unix (each lowered to the inherited limit if that is smaller):
   no core files; file size 1 GiB (4 GiB with a toolchain); CPU time equal to the timeout
   on every core plus 10 s; address space 256 GiB and private data three quarters of
@@ -925,7 +949,10 @@ and its mode is checked again after saving.
    `ANTHROPIC_BASE_URL` (Anthropic Messages), else the profile's base URL.
 4. Credential: `DEXT_API_KEY`; else a stored OAuth credential, refreshed with its refresh
    token when it expires within 60 s (the refreshed token is written back unless another
-   process changed the credential meanwhile); else the stored credential for the profile
+   process changed the credential meanwhile; refreshes take turns, under a lock in the
+   process and one on `auth.json.lock` beside the file, so two turns or two processes
+   that find the same credential about to lapse exchange its refresh token once, and
+   the one that waited goes on with what the file holds); else the stored credential for the profile
    id or its canonical id; else the first set variable in `env_vars`. A provider with
    `requires_api_key: false` needs none. Anthropic subscription OAuth is refused unless
    the base URL is the official Anthropic API.

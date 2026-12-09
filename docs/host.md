@@ -41,6 +41,12 @@ spindle --dir HOST serve --port 8790
 On start the host prints `Spindle listening on http://127.0.0.1:PORT; pairing key in
 HOST/pairing.key`. The host requires a Unix system.
 
+To keep it running, `spindle --dir HOST init --service [SERVE OPTIONS]` writes a systemd
+user unit for it (`~/.config/systemd/user/spindle.service`): this binary and HOST by
+their whole paths, started again if it fails, with a cgroup of its own (`Delegate=yes`),
+so every run's memory and task count are bounded. It prints the commands that start the
+unit and runs none ([cli.md](cli.md#init)).
+
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--port N` | `8790` | Loopback port. |
@@ -201,6 +207,7 @@ sequenceDiagram
 | Renewal | While a device is in use, its cookie is sent again once a day, so it does not lapse. Last-seen is written at most once a minute. |
 | Label | Derived from the User-Agent, such as `iPhone · Safari`. |
 | Capacity | 32 paired browsers; pairing another removes the least recently seen. Named API tokens are never removed this way. |
+| Lapse | A credential that is not used stops working, as if revoked: a paired screen after 30 days (as long as its cookie lasts), a named token of any kind after 90. A request is use, and so is an event stream that stays open. Pair again, or make the token again. |
 | Revocation | Settings > Screens lists every device and API token with Revoke. Forget pairing on this screen (`POST /api/unpair`) revokes the current device on the host and clears the cookie. An open event stream of a revoked device ends at its next heartbeat (within 10 seconds). |
 | Older cookies | A cookie that holds the pairing key itself (from before device tokens) is accepted on `/api` only to mint that screen's own device token, labelled `(migrated)`, which the reply sets in its place. |
 
@@ -384,7 +391,7 @@ Screens and features:
 | --- | --- |
 | Thread list | Running, Needs you, Today and Earlier groups, state shapes as well as colours, activity, spend and search; a composer starts a thread. Delete hides it immediately with Undo before the delete is sent. Refreshed every 20 seconds while visible. |
 | Thread view | A header with back, name, model and spend, and a budget hairline. Consecutive tool calls fold into a “Ran N steps” row with failures counted; steering is a right-hand bubble, checked when read, with long text folded until tapped. Streamed text and command output remain uncommitted previews. |
-| Dock | One composer box: revision, activity, model button and the action that applies now above the message. With a turn running and no text written, Stop takes Send's place. Continue, Retry, Recover and Sign in appear when needed. After a Stop cut a turn off part way, a message goes on with it (text alone; files wait for the next message): the model reads what was stopped, then the message. |
+| Dock | One composer box: revision, activity, model button and the action that applies now above the message. With a turn running and no text written, Stop takes Send's place. Continue, Retry, Recover and Sign in appear when needed. After a Stop cut a turn off part way, a message goes on with it (text alone; files wait for the next message): the model reads what was stopped, then the message. A turn paused at its step limit says so ("paused at its step limit", and that nothing failed), with Continue to go on. |
 | Model picker | Provider and model search, effort with the model's own default outlined and named when none is chosen, Network and Rust toolchain switches labelled On or Off, and for a new thread its name, compaction mode and budget. |
 | Thread menu | Rename, spend and budget, compaction, the Spindle change card, Files, History, Find, Note for next turn, Download workspace (`.tar`), Export transcript (`.md`), Delete. |
 | Files and viewer | A workspace tree whose folders stay shut until tapped, changes marked on files and their folders, per-file diffs, Markdown, images, sandboxed HTML, Open in a tab, Run scripts where needed, GitHub access, and Shelf. |
@@ -461,8 +468,21 @@ without the host's cookies, storage, service worker or API, and cannot navigate 
 the host. CSP restricts loads to the token's own prefix (root-relative URLs leave it
 and do not load), and forms submit nowhere. Before serving HTML the host removes
 meta refreshes, DNS-prefetch switches and resource hints (`preconnect`,
-`dns-prefetch`, `prefetch`, `prerender`, `preload`, `modulepreload`); every response
-also has `X-DNS-Prefetch-Control: off`. The UI's preview frame is itself sandboxed
+`dns-prefetch`, `prefetch`, `prerender`, `preload`, `modulepreload`, `next`), and from a
+page without scripts any document written in a frame's `srcdoc`; every response
+also has `X-DNS-Prefetch-Control: off`. The page is read as a browser reads it
+([`serve/preview.rs`](../spindle/store/src/serve/preview.rs) follows the HTML parsing
+rules for tags, attributes, character references, comments and the elements whose text
+is not markup), so a hint is found however it is written, and text a browser does not
+read as markup is written out so that nothing does. The cleaner is checked against
+Chrome's own parser on generated pages: what Chrome would act on after cleaning must be
+nothing.
+
+An SVG or XML file is a document of its own to a tab or a frame, and one nothing cleans
+(a hint written in it in HTML's namespace is read there), so no browser is sent one as a
+document. Asked for as one (a frame's `src`, a link followed, the file opened in a tab),
+an SVG comes as a page that shows it as an image, which loads and runs nothing, and any
+other XML as its text; a page's `<img>` and a stylesheet's `url()` get the file as it is. The UI's preview frame is itself sandboxed
 the same way with `referrerpolicy="no-referrer"`. Responses allow any origin to read
 them (`Access-Control-Allow-Origin: *`) because a sandboxed document's module scripts,
 fonts and fetches are CORS requests from the `null` origin. Paths are checked like every
@@ -492,7 +512,8 @@ check; a sandboxed page's own subrequests reach the host only if the browser sen
 **Single files.** `GET /api/sessions/ID/file?revision=N&path=P` serves raster images by
 type and every other file, SVG and HTML included, as `text/plain`. With `&render=1`,
 HTML is scrubbed and served without scripts or network under the single-file
-sandbox; other types, including SVG, are served as their own type rather than HTML.
+sandbox; an SVG is shown the same inert way (a page that holds it as an image), any
+other XML as its text, and other types as their own type, never as a page.
 
 ## Host skin
 

@@ -292,6 +292,28 @@ timeout. CPU 0 keeps the agent, every sandbox helper and init, and the device in
 (`irqaffinity=0`; the others are `nohz_full`), and each command's shell is pinned to two other
 CPUs, so a runaway holds only its own command's CPUs.
 
+**The wasm Linux's own files.** Its root is one share that every thread's commands read
+(the image's files, which the browser's storage holds once). Commands run as `spindle`
+and cannot write the image's directories, but v86's file system makes a share's top
+directory open to all, an image's index says nothing of it, and through 0.1.14 nothing
+closed it: a command could save a file at `/`, outside the `noexec` mounts, where later
+commands of any thread found it and could run it. Since 0.1.15 the runner makes the top
+directory root's alone (0755) before every boot (`closeTop` in
+[`ninep.mjs`](../spindle/chrome/wasm-linux/ninep.mjs)), which also holds an image already
+released to it, and the guest's init does the same from the next image built.
+`wasm_linux_runner.mjs` and `wasm_linux_python.mjs` check that a command can neither
+write there nor place a program there.
+
+**A fault in the kernel** (since 0.1.15). An exception whose innermost wasm frame is the
+kernel's own is not a program's trap: it leaves the worker as a `KernelFault` naming
+where (`the kernel faulted (...) in f < g < h`), the machine ends, and the command runs
+once more on a fresh one; a second cut says why. Before, the kernel went on with an
+interrupt entered and the command hung for its timeout. A program's trap, its entry
+returning, or a function it names but lacks still end only its process. The kernel also
+grows its memory ahead of what is asked
+([`kernel/memory-ahead.patch`](../spindle/chrome/wasm-linux/kernel/memory-ahead.patch)),
+so another CPU never stores to a page the moment it is handed out.
+
 ## Workspace sync
 
 Both Linuxes keep a thread's workspace on their 9p share between commands
@@ -578,6 +600,20 @@ embedded client binds it with `setAppRunner`, so the package records runs as san
 Neither build runs as root (on Ubuntu 23.10 and later an administrator may first have to allow
 unprivileged user namespaces; see [v86 Linux](#v86-linux)). Downloads are pinned by version, commit or checksum, except Alpine's
 packages, which come from the branch's current index and are checked against its signing keys.
+A download that stops arriving does not hold a build for good (since 0.1.15): curl ends a
+transfer that gives no byte for a minute and tries again, and a package install that stands
+still for three minutes is begun again from the minirootfs, three times before the build
+fails ([`alpine-root.sh`](../spindle/chrome/linux/alpine-root.sh)).
+
+**One Python for both.** The two Linuxes share Python's standard library in the package
+only while they have the same Python. The v86 Linux takes Alpine's python3 as it is on the
+day; the wasm Linux's is built from source at the version
+[`build-python.sh`](../spindle/chrome/wasm-linux/build-python.sh) names (3.14.11 in
+0.1.15). When Alpine moves python3, a build from unchanged sources comes out about 4 MB
+larger, says so ("the browser Linux has Python X and the wasm Linux Y") and stops at the
+extension build's size budget ([chrome.md](chrome.md#build-and-load)): set `PYTHON` and
+its checksum in `build-python.sh` to Alpine's version, run the wasm Linux workflow, and
+commit the `image.json` it prints.
 Run the builds from the `spindle/` directory, then build the extension with them (see
 [chrome.md](chrome.md#build-and-load)):
 
@@ -700,6 +736,7 @@ but `linux_bench.mjs` run in Node alone; none needs a provider; all but `linux_r
 | [`linux_route.mjs`](../spindle/chrome/tests/linux_route.mjs) | `node chrome/tests/linux_route.mjs` | `wasmCanRun` and `wantsV86`, including the results a saved program refused on the wasm Linux gives; since 0.1.12, `needsV86` (kept directories with network on and off, network use in a command and in the workspace scripts and modules it reaches, a pip-installed package) and the reruns for a missing network and a compiled module. |
 | [`linux_warm.mjs`](../spindle/chrome/tests/linux_warm.mjs) | `node chrome/tests/linux_warm.mjs` | Which Linux starts ahead of a command, with stand-in workers: `warm()` starts both, `warm({ v86: false })` the wasm Linux alone, nothing without a wasm Linux; v86 starts with the first command that needs it; `onRun` says which Linux each command runs in (since 0.1.13 as it starts, with the command's text; a notice that throws leaves the command alone); since 0.1.10, `prepare()` makes v86's state and lets the machine go, unless a command came meanwhile; since 0.1.12, a plain command of a thread with network runs on the wasm Linux, and a compiled module reruns on v86 only in a workspace holding compiled code. |
 | [`wasm_linux_runner.mjs`](../spindle/chrome/tests/wasm_linux_runner.mjs) | `node chrome/tests/wasm_linux_runner.mjs VMLINUX_WASM USERLAND_ROOT GUEST_BIN [CPUS]` | `WasmLinux` as a runner: workspaces, exit statuses, threads side by side, Spindle calls, timeouts, Stop, isolation (no program a command saved in its workspace, `/tmp` or home runs, `/run` takes nothing, a script run through `sh` does), and a runaway loop that only a restart ends. |
+| [`wasm_linux_fault.mjs`](../spindle/chrome/tests/wasm_linux_fault.mjs) | `node chrome/tests/wasm_linux_fault.mjs [DIST [V86_WASM]]` | Since 0.1.15: a fault in the kernel ends its machine, saying where, and a program's trap only its process (a stand-in kernel and program); given an image too, a real machine whose task faulted ends, its command runs again, and cut off twice says why. |
 | [`wasm_linux_python.mjs`](../spindle/chrome/tests/wasm_linux_python.mjs) | `node chrome/tests/wasm_linux_python.mjs [DIST [V86_WASM]]` | Python from the built image (since 0.1.10 its files zstd-decompressed with `V86_WASM`'s decoder, default `chrome/linux/dist/v86.wasm`): the version, Alpine's compiled modules used as they are, C modules, threads, files, `subprocess` via `posix_spawn`, asyncio, Unix sockets, the `spindle` module; since 0.1.10 also ripgrep (searching what is piped to it too), and `rg -P` refused as v86's rerun expects. |
 | [`find_paths.mjs`](../spindle/chrome/tests/find_paths.mjs) | `node chrome/tests/find_paths.mjs DIR STRING...` | Since 0.1.10: no file under `DIR`, a `.zst` one as it decompresses, holds any `STRING` (the release workflows give their machine's directories). Needs Node 22.15 or later. |
 | [`wasm_linux_rust.mjs`](../spindle/chrome/tests/wasm_linux_rust.mjs) | `node chrome/tests/wasm_linux_rust.mjs VMLINUX_WASM STD_CHECK LAYOUT_C LAYOUT_RUST [CPUS]` | Rust `std` on the target, and C and Rust struct layouts agreeing ([`wasm-linux/tests/`](../spindle/chrome/wasm-linux/tests/)). |

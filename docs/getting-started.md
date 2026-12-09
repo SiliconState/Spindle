@@ -1,8 +1,27 @@
 # Getting started
 
-This guide builds the `spindle` binary, signs in to a model provider, runs a first
-session from the terminal, and starts the web UI host. For the embedded JavaScript
+This guide installs the `spindle` binary (or builds it), signs in to a model provider,
+runs a first session from the terminal, and starts the web UI host. For the embedded JavaScript
 package see [embedded.md](embedded.md); for the browser extension see [chrome.md](chrome.md).
+
+## Install
+
+On Linux (x86-64 or arm64, glibc 2.35 or later: Ubuntu 22.04, Debian 12, Fedora 36 and
+newer), a release carries the binary:
+
+```sh
+curl -fsSL https://github.com/SiliconState/Spindle/releases/latest/download/install.sh | sh
+spindle init
+```
+
+The installer downloads the archive for the machine, checks it against its SHA-256 before
+unpacking it, and puts `spindle` in `~/.local/bin`; it changes nothing else
+([cli.md](cli.md#installing)). `spindle init` then says what the machine has: whether
+commands can be sandboxed (and what to install where they cannot), whether a run's memory
+is bounded, which providers are ready, and what to run next. With that done, skip to
+[Sign in to a provider](#sign-in-to-a-provider).
+
+Anywhere else, or to work on Spindle itself, build it:
 
 ## Requirements
 

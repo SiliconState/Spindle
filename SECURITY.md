@@ -12,6 +12,9 @@ Otherwise open an issue that names the affected component without exploit detail
 credentials, user data or session archives, and ask for a private channel before sharing
 anything sensitive. Do not attach session databases or logs.
 
+What a release fixed that matters to an older install is under **Security** in its
+section of [CHANGELOG.md](CHANGELOG.md): update when a release lists one.
+
 ## Trust model
 
 ```mermaid
@@ -77,6 +80,15 @@ them.
   A web sign-in hands only an `http:` or `https:` address to the system's opener.
 - The provider catalog contains public endpoints and public OAuth client identifiers.
   Those identifiers are not secrets.
+- A model request, which carries the credential, goes over HTTPS, or over HTTP to this
+  computer alone (a loopback address or `localhost`, which the client resolves to this
+  computer itself). A provider at any other address is refused before its request is
+  reserved, in both hosts, and so is the request that lists a provider's models. Before
+  0.1.15 the native transport refused such an address only after the request was recorded
+  as sent.
+- A sign-in about to lapse is refreshed once: turns and processes that find it at the same
+  time take turns (a lock beside the credentials file), and the one that waited uses what
+  the file then holds.
 - The embedded package asks the app for credentials when it needs them and never stores
   them. Spindle for Browser keeps provider keys and sign-ins sealed in the extension's own
   storage (see below) and sends each only to its provider.
@@ -198,7 +210,14 @@ flowchart LR
   false or omitted, and adds only API connections and avatar images. Every response
   has `Connection-Allowlist` for its token prefix (plus those GitHub origins),
   empty without a live token, and
-  `X-DNS-Prefetch-Control: off`. Meta refreshes and resource hints are removed.
+  `X-DNS-Prefetch-Control: off`. Meta refreshes and resource hints are removed, however
+  they are written: since 0.1.15 the page is read as a browser reads it (before, hints
+  written in unusual ways were missed, and a page without scripts could still contact
+  another site through one), and the cleaner is checked against Chrome's own parser on
+  generated pages. An SVG or XML file, which is a document nothing cleans, is never sent
+  as one: a navigation to it gets a page that shows the SVG as an image, or the XML's
+  text. The check is made in Chrome; other browsers' parsers follow the same standard
+  but are not tested.
   Where the browser enforces the allowlist, all other connections, including WebRTC,
   are blocked. `GET /api/preview/check` detects this; a `contained` grant checks
   again before running its page. Elsewhere **Run scripts** allows one page version
@@ -207,6 +226,9 @@ flowchart LR
   API access; forms submit nowhere. Features `preview_scripts` and
   `preview_contained` advertise the controls. See
   [`preview.rs`](spindle/store/src/serve/preview.rs) and [host.md](docs/host.md#previews).
+- A credential that is not used lapses: a named token after 90 days, a paired screen after
+  30. A command retried with a request ID the host no longer holds, which says it was
+  first made longer ago than IDs are kept (a week), is refused rather than run again.
 - The host's API is for the person who runs it and the screens and clients they pair; it
   does not separate tenants. Exposing the
   loopback port, a proxy misconfiguration, or a compromised process of the same user
@@ -239,6 +261,29 @@ See [docs/host.md](docs/host.md).
   page's requests to the same server keep their `Origin`, so no site gains a way past a
   local server's origin check. Any program listening on those addresses that Spindle is
   pointed at (a provider of an imported list) sees Spindle's requests without one.
+- A model server on this computer that asks for a key has that key sealed like any other
+  and sent only to that server, at the address it was saved for.
+- Nothing more is kept of a model's thinking than a provider must be sent back, unless a
+  thread's **Show thinking** is on; then what a server on this computer reasons is kept
+  with the thread, to be shown, and never sent back.
+- A backup (Settings, Storage) is a folder the user chooses, written by the browser's
+  file picker: one file per thread and one for settings. Keys and sign-ins go into it
+  only when the user types a passphrase for them, sealed under it; the passphrase is not
+  in the folder. A thread's file holds everything the thread does (messages, files, what
+  pages it read), unencrypted, as an exported `.spindle` file does: keep the folder as
+  you would the threads. A restore takes a backup's settings in place of the browser's,
+  and leaves one that is not as Spindle writes it as it is here.
+- **Go on after a restart** is off until turned on. A thread it continues does only what
+  **Continue** does: a request whose outcome is unknown is sent again only where **Send a
+  cut-off request again** is on (the default; it may be billed twice), and otherwise
+  waits for Retry. It asks for the optional `alarms` permission, used for nothing else, and
+  waits for the user while keys are locked or after three tries within the hour.
+- An imported thread arrives with its commands' network off, whatever it had where it
+  came from, until the user turns it on.
+- An organisation that manages its browsers can fix three settings by Chrome's managed
+  policy (page reading off, page actions off, the least Before acting may be). The
+  service worker reads the policy itself and holds to it where pages are acted on,
+  whatever a thread or the panel says.
 - API keys, browser sign-ins and the connected host's runner token are sealed at
   rest with AES-GCM, bound to their separate record ids (the host uses `:host`,
   not a provider id). The host URL is readable, never its token. Since 0.1.13 a new
@@ -272,7 +317,13 @@ See [docs/host.md](docs/host.md).
   when the engine starts, but Chrome may keep the old text in its storage files until it
   compacts them.
 - Commands run in a Linux inside the extension, as an unprivileged user in per-command
-  namespaces, without access to the computer's files or to Spindle's keys.
+  namespaces, without access to the computer's files or to Spindle's keys. The wasm
+  Linux's files are shared by every thread's commands and read-only to them; from 0.1.10
+  to 0.1.14 its top directory was not (a command could leave a file there that later
+  commands of any thread would find and could run). Since 0.1.15 it is root's alone,
+  set before every boot, and the tests check that a command can neither write there nor
+  place a program there. A search pattern that takes more than 2 seconds on a text is
+  stopped, in a worker of its own, so one cannot freeze the engine.
 - A thread's network is off by default. When on and no relay is set, requests go through
   a gateway in the extension that refuses loopback, private and link-local addresses and
   local names, and refuses redirects whose target Chrome hides. Public names are checked
@@ -296,7 +347,10 @@ See [docs/host.md](docs/host.md).
   question quotes. Full words, destination and the focused target must still match;
   numbers and punctuation are not ignored. Auto is the default on new installs, while
   older installs retain Full. Auto is a heuristic, not a guarantee that every sending
-  action asks. Since 0.1.13 it also asks before Space pressed on a control that sends,
+  action asks: it reads a control's words in English. Since 0.1.15, on a page that says
+  it is in another language, or written in letters that are not English's, it asks
+  before any button or menu item of the page's own, whatever it says (one that only
+  opens, closes or switches something on the page, and a link, go unasked). Since 0.1.13 it also asks before Space pressed on a control that sends,
   and `type` presses Enter and `dialog` accepts only for a real `true`, as the question
   reads them (a quoted or loose value no longer acts unasked). The service worker checks these just before acting and refuses,
   doing nothing, once the page has reloaded or moved on, the part has changed, or
@@ -310,7 +364,13 @@ See [docs/host.md](docs/host.md).
   for the browser's own click events, with a key made for that frame and sent before
   the page is written in, which the page's scripts cannot read (the frame's script is
   strict, keeps its names in a block and takes its references before any page): a
-  script's made-up click, key press or message opens and prints nothing. The service worker
+  script's made-up click, key press or message opens and prints nothing. Since 0.1.15
+  the frame also reads clicks, keys, elements and addresses with the browser's own
+  methods, kept from before the page is written in: before, a page that redefined them
+  could have a click on its text followed as a link of its choosing. And a page kept
+  offline has that one way out, and an address can carry what the page shows, so a web
+  address is shown whole and asked first (once for each site while the page is shown,
+  every time for an address on this computer or the local network). The service worker
   sets an empty `Connection-Allowlist` for offline previews; scripts run without a
   choice only when that protection is detected. Otherwise static previews remove
   scripts and frames until the user allows that version. Choices bind the page,

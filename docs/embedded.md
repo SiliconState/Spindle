@@ -283,6 +283,7 @@ overlap, and each returns a Promise of its result. `prompt`, `resume`, `retry`,
 | `pool` | none | `storage: 'opfs'`: an async function that opens the slot pool, such as `() => openOpfsPool()` |
 | `catalog` | the built-in providers | Providers in Dext's catalog format |
 | `credentials` | none | `async (facts) => key \| { key } \| headers`. Called before every new model request, before it is reserved. Throwing refuses the request, and nothing is sent |
+| `openRequest` | none | `async ({ url, method }) => null` to send, or a reason why not: asked before each script request that no grant covers, in a session whose commands have network (see [Script calls](#script-calls-code-mode-bridge)). Without it none is sent. |
 | `grantHeaders` | none | `async ({ grant, url, method, names }) => ({ [name]: value })`: the values of the headers an HTTP grant adds, asked before each script request under it (see [Script calls](#script-calls-code-mode-bridge)). Throwing refuses the request, and nothing is sent |
 | `fetch` | `globalThis.fetch` | Sends model requests and script HTTP requests |
 | `runner` | none | Runs `bash`: `{ app, remote }` (each optional), or a single runner. A `remoteRunner(...)` serves `runner: 'remote'` sessions, and any other runner serves `runner: 'app'` sessions |
@@ -300,13 +301,15 @@ overlap, and each returns a Promise of its result. `prompt`, `resume`, `retry`,
 | `prompt(dir, text, { files, state, pictures, expectedHead })` | `prompt`. Since 0.1.13, `pictures` is what the sender attached, as a model that takes images is shown it with the message: base64 JPEGs, at most four, each within 1568 pixels on its longer side and 1 MiB. An empty list shows none; left out, those of `files` that are already such JPEGs are shown (see [API.md](API.md#pictures-with-a-prompt)) |
 | `resume(dir, { expectedHead, until })` | `continue` |
 | `retry(dir, { expectedHead })`, `rewind(dir, revision, { expectedHead })` | `retry`, `rewind` |
+| `compactHistory(dir, { expectedHead })` | `compact_history`: the history compacted now, between turns, as a turn's own compaction does it; `failed` when a turn is under way or stopped part way, and when too little can be folded (feature `compact_history`) |
+| `transcript(dir, title, revision)` | `transcript`: `{text}`, the whole conversation as Markdown (asked, thought where a reply kept it, said, run and read, in full; what compactions folded away included), ending with its record: the revision and a SHA-256 of all above it (feature `transcript`) |
 | `stop(dir)`, `steer(dir, text, { now })` | `stop`, `steer` (`now` asks for queued messages to be read now, cutting a streaming reply) |
 | `history(dir, revision, { from })`, `targets(dir, { limit, until })` | `history`, `targets` (default limit 48, clamped to 1-8192; `until: 'settled'` searches back to a completed turn) |
 | `files(dir, revision)`, `read(dir, path, revision)` | `files`; `read` returns a `Uint8Array` |
 | `settings(dir, changes)` | `settings`; while a stopped turn waits, `max_usd` and `resend_unknown` may change without changing its frozen request; request-shaping changes still require a settable boundary |
 | `state(dir, revision)`, `setState(dir, patch, { expectedHead })` | `state`, `state_set` |
 | `recover(dir)` | `recover` |
-| `usage(dir)` | `usage`: the session's own spend, not its tasks' |
+| `usage(dir)` | `usage`: the session's own spend, not its tasks', with `context`: `{tokens, window, history, room}`, how full the history is (the provider's count at the last reply against the model's window, and the history's bytes against where it compacts; [API.md](API.md#usage)) |
 | `capabilities()`, `fit(dir, { runner })` | What the package runs, and the settings changes a session needs here; see [Settings and limits](#settings-and-limits) |
 | `taskStart(dir, task, prompt, options)` | `task_start`, with `report: 'wait'` or `'queue'` |
 | `tasks(dir)`, `taskWait(dir, task)`, `taskStop(dir, task)` | Task listing, current state (does not wait), and cancellation |
@@ -330,10 +333,12 @@ answers `info`, `providers`, `list`, `create`, `open`, `status`, `close`, `rest`
 `continue`, `retry`, `rewind`, `task_start`, `stop`, `steer`, `state`, `state_set`,
 `app_tool_result`, `history`, `files`, `read`, `targets`, `settings`, `recover`,
 `usage`, `capabilities`, `fit`, `tasks`, `task_wait`, `task_stop`, `compact`,
-`code_call` and `code_answer`. `doctor` and workspace `export` are not offered
+`compact_history`, `transcript`, `code_call` and `code_answer`. `doctor` and workspace `export` are not offered
 (`method_not_found`); session bundles use the methods above. `info.features`
-includes `usage`, `capabilities` and `tasks` for these additions, and since 0.1.14
-`found_models` for `setFound` and `listModels`. Status has stable
+includes `usage`, `capabilities` and `tasks` for these additions, `found_models` for
+`setFound` and `listModels`, and since 0.1.15 `max_steps` and `show_thinking` (the two
+settings, the second with the `model_thought` event and a reasoning block's `text`),
+`transcript` and `compact_history`. Status has stable
 `activity` codes shared with the native host, plus `waiting_tasks` and `background`,
 and a `background` count; `list` entries instead carry boolean `background`. See [API.md](API.md).
 
@@ -787,6 +792,13 @@ native code mode does, and the client performs the I/O
   under 4 characters, which could not be found reliably, is refused. The client sends
   these requests with `credentials: 'omit'`, `redirect: 'manual'` and
   `cache: 'no-store'`. A redirect is answered as an error, not followed.
+- In a session whose commands have network (`network: true`), a request to an address no
+  grant covers is not refused (a granted address keeps its grant's methods): it goes as a
+  plain one, marked `open: true` with `grant: null`, with no grant's headers, the most
+  response a grant may allow (640 KiB) and a timeout of up to 600 s (30 s unless asked),
+  for the app to send by its own rules. The client asks its `openRequest({url, method})`
+  option first (null sends it; a reason refuses it, nothing sent) and sends none without
+  one. With network off, the refusal says that the session's network would let it go.
 - All children of one request are reserved before any runs. Otherwise model and HTTP
   children run up to 4 at a time. Per command, a script may make at most 128 calls and 32 model
   calls, within a nested-model allowance of 1048576 (input bytes plus requested output
@@ -920,6 +932,13 @@ The client fills in the templates (claims first, read from the key's JWT payload
 key without the claim is refused before anything is reserved), or adds the headers
 `credentials` returned, and keeps the result in JavaScript.
 
+A model request goes over HTTPS, or over HTTP to this computer alone (a loopback address
+or `localhost`). To any other address it is refused before it is reserved, so nothing is
+recorded as sent, and with the address corrected `retry` prepares the request again (the
+native host holds to the same rule, the engine's `endpoint_allowed`). The request that
+lists a provider's models, to which the app adds the provider's key, is refused the same
+way.
+
 An app that signs its user in to ChatGPT (an OAuth sign-in, as Spindle for Browser does)
 returns the access token as the key; refreshing it is the app's, before it answers
 `credentials`. Anthropic's subscription sign-in is not supported here: an Anthropic key
@@ -980,8 +999,10 @@ model writes the summary, which is another authorized and fetched request; the d
 stands in when it fails), `isolation: 'auto'`, `effort: 'default'` and `runner:
 'none'`. `create` and `settings` accept `provider`, `model`, `network`, `isolation`,
 `effort`, `compaction`, `tools`, `builtin_tools`, `instructions`, `resend_unknown`,
-`tasks`, `runner`, `compact_tokens` and `max_usd`, plus `toolchain` and `sources` only in their cleared
-forms (`false`, `[]`).
+`tasks`, `runner`, `compact_tokens`, `max_usd`, `max_steps` and `show_thinking`
+([API.md](API.md#settings-input)), plus `toolchain` and `sources` only in their cleared
+forms (`false`, `[]`). `max_steps` shapes no request, so like a budget it may change
+while a turn is paused at its step limit; `continue` then goes by it.
 `network` is passed to the runner as the session's grant.
 
 `check_settings` in [`host.rs`](../spindle/store/src/embedded/host.rs) refuses the

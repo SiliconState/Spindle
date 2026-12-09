@@ -122,72 +122,85 @@ flowchart TB
 
 More diagrams: [docs/architecture.md](docs/architecture.md).
 
-## Quick start
+## Get it
 
-**Spindle, from source.** Requires Rust 1.89 or newer, a C compiler, and on Linux `bubblewrap`
-for sandboxed commands.
+Every release has the three of them, under one version number. What each release changed
+is in [CHANGELOG.md](CHANGELOG.md).
+
+**In your browser: Spindle for Browser** (Chrome, Edge or Brave on desktop; nothing else to
+install).
+
+1. Download [`spindle-browser.zip`](https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip)
+   and unzip it into a folder you will keep.
+2. Open `chrome://extensions` (`edge://extensions`, `brave://extensions`), turn on
+   **Developer mode**, click **Load unpacked** and choose that folder.
+3. Open the panel and give it a model: sign in with ChatGPT, add a provider's key, or use
+   a model on your own computer (Ollama, LM Studio, llama.cpp).
+
+More in [docs/chrome.md](docs/chrome.md#install-a-release) and on
+[its page](https://siliconstate.github.io/Spindle/browser/).
+
+**On Linux: the `spindle` binary** (x86-64 or arm64, glibc 2.35 or later).
+
+```sh
+curl -fsSL https://github.com/SiliconState/Spindle/releases/latest/download/install.sh | sh
+spindle init                      # what this machine has, and what to run next
+spindle login deepseek            # or any provider: spindle providers
+spindle --dir demo new --provider deepseek --isolation required \
+  "Create a small command-line calculator with tests"
+spindle --dir demo continue       # after any interruption
+```
+
+The installer checks the archive against its SHA-256 before unpacking it and puts
+`spindle` in `~/.local/bin`; it changes nothing else ([docs/cli.md](docs/cli.md#installing)).
+The web UI: `spindle --dir host serve --port 8790`, then pair with the key in
+`host/pairing.key` (a phone reaches it through a reverse proxy,
+[docs/host.md](docs/host.md#remote-access-through-a-reverse-proxy)). Full walkthrough:
+[docs/getting-started.md](docs/getting-started.md).
+
+**From source, anywhere.** Rust 1.89 or newer, a C compiler, and on Linux `bubblewrap` for
+sandboxed commands.
 
 ```sh
 git clone https://github.com/SiliconState/Spindle.git
 cd Spindle/spindle
 cargo build --release --locked -p spindle-store --features cli --bin spindle
-
-./target/release/spindle providers
-./target/release/spindle login deepseek
-./target/release/spindle --dir ../demo new --provider deepseek --isolation required \
-  "Create a small command-line calculator with tests"
-./target/release/spindle --dir ../demo status
-./target/release/spindle --dir ../demo files
+./target/release/spindle init
 ```
 
-Interrupted? `spindle --dir ../demo continue`. The web UI:
-`spindle --dir ../host serve --port 8790`, then pair with the key in `../host/pairing.key`
-(a phone reaches it through a reverse proxy,
-[docs/host.md](docs/host.md#remote-access-through-a-reverse-proxy)). Full walkthrough:
-[docs/getting-started.md](docs/getting-started.md).
+**Inside your own app: the embedded package.** Each release attaches it as
+`spindle-embed-VERSION.tgz`, which npm installs by its address, with no Rust toolchain
+([docs/embedded.md](docs/embedded.md#install-the-package)).
 
-**Spindle for Browser 0.1.14.** Once a provider has your key or sign-in, Spindle asks it
-for its own model list and adds the models its built-in list lacks: a model released
-later is there the day your provider offers it, asked for exactly as the model before it
-in its family is, whichever the provider ([docs/MODELS.md](docs/MODELS.md) is how a model
-is added for good). Settings finds the model servers on your computer, Ollama, LM Studio
-and llama.cpp, and each becomes a provider that takes no key and costs nothing; a server
-that is not running is said so before anything is sent
-([docs/chrome.md](docs/chrome.md#local-model-servers)). The panel opens faster. Since
-0.1.13 a model that takes images sees the screenshots a thread takes and the pictures you
-attach to a message, a link clicked in a page or document a thread made opens in a tab,
-and there is a Dark theme beside Dim. Each release also carries the embedded package as
-`spindle-embed-VERSION.tgz`, which npm installs by its address
-([docs/embedded.md](docs/embedded.md#install-the-package)). Since 0.1.12, threads with
-network on run their commands in the wasm Linux
-too, whenever it can run them: only a command that may use the network, or a package or
-cache directory the v86 Linux keeps, stays in the emulated Linux. Since 0.1.11 GLM works again (Z.ai refused the old default
-model and every `[1m]` name), with GLM-5.4 and effort levels that think without a 64K
-budget, and Kimi Code keys work in the browser. Both zips carry the two browser Linuxes:
-the wasm Linux runs plain `sh`, Python 3.14 and ripgrep at the machine's own speed, and the v86
-Linux, on its own trimmed kernel and prepared in the background as the extension
-installs, runs the rest. With page actions on, a thread reads, clicks, types into and
-pictures the pages it makes, and reads what their console said. The standard/GitHub zip
-includes OpenAI's Sign in with ChatGPT and keeps **ChatGPT (Codex)**; the store-edition
-zip omits the legacy Codex client.
+### What Spindle for Browser does
 
-Download `spindle-browser-0.1.14.zip` from the
-[0.1.14 release](https://github.com/SiliconState/Spindle/releases/tag/browser-v0.1.14), unzip it, and load
-the folder with **Load unpacked** in `chrome://extensions`, `edge://extensions` or `brave://extensions`
-([docs/chrome.md](docs/chrome.md#install-a-release)). Its single-box composer,
-grouped threads, compact steps and task cards share the web UI's design. Workspace
-pages run scripts automatically only when the browser enforces containment;
-otherwise they are static until you allow that version. Settings > Storage can
-return free database pages without deleting history. A thread can move to your Spindle
-host (**Run on my host**, after a one-click Connect) and back; Before acting sets
-whether page actions ask first; a site you list can carry a sealed secret header that
-scripts never see; and a Stop is a way to steer: the stopped step is kept, and your
-reply goes on with the turn. Since 0.1.7, previews also open a PDF in a tab in the
-browser's own viewer, draw Word, Excel and PowerPoint files as static pages, and play
-audio and video. The native phone UI follows
-the same layout, adapted to the smaller screen. Sources:
-[`panel.mjs`](spindle/chrome/panel.mjs), [`page.mjs`](spindle/chrome/page.mjs) and
-[`app.js`](spindle/store/ui/app.js).
+- **Works from your tabs.** With page reading on it lists, reads and outlines them; with
+  page actions on it clicks, types, selects, scrolls and navigates, asking first as far as
+  you tell it to (Before acting: Full, Auto or Ask).
+- **Runs code in a Linux inside the browser.** bash, Python, Node, git, pip and ripgrep,
+  over each thread's own workspace. Plain `sh`, Python and ripgrep run in a wasm Linux at
+  close to the machine's own speed; an emulated v86 Linux runs the rest.
+- **Keeps going with the panel closed,** and after the browser closes mid-turn nothing
+  committed is lost: Continue goes on, and a thread can go on by itself if you turn that
+  on.
+- **Uses the model you choose.** OpenAI, Anthropic, DeepSeek, Z.ai GLM and Kimi by key,
+  ChatGPT by sign-in, any OpenAI-compatible endpoint from a `providers.json`, and Ollama,
+  LM Studio or llama.cpp on your own computer at no cost. Requests go from your browser
+  straight to the provider.
+- **Shows its work.** Every step opens to what was run and what came back, the model's
+  thinking shows when you ask for it, and a thread saves as one transcript file that can
+  be checked against the thread.
+- **Is yours to keep and move.** Threads rewind (conversation and files together), move
+  to a `.spindle` file or to your own Spindle host and back, and everything backs up to a
+  folder and restores from it.
+- **Stays within limits you set.** A spending limit per thread, a pause after a number of
+  model requests, sealed keys under an optional passphrase, network for commands off
+  until you turn it on.
+
+The standard zip offers OpenAI's Sign in with ChatGPT and ChatGPT through the Codex CLI's
+sign-in; the Chrome Web Store's build (`spindle-browser-store.zip`) offers only the
+first. How it is built: [docs/chrome.md](docs/chrome.md) and
+[docs/browser-linux.md](docs/browser-linux.md).
 
 ## Documentation
 
@@ -197,7 +210,7 @@ the same layout, adapted to the smaller screen. Sources:
 | [Concepts](docs/concepts.md) | [API (v1)](docs/API.md) | [Driver and session](docs/driver.md) |
 | [Architecture](docs/architecture.md) | [Clients](docs/clients.md) | [Tools and execution](docs/tools.md) |
 | [Security](SECURITY.md) | [Testing](docs/testing.md) | [Web UI host](docs/host.md) |
-| | | [Embedded package](docs/embedded.md) |
+| [Changelog](CHANGELOG.md) | [Adding a model](docs/MODELS.md) | [Embedded package](docs/embedded.md) |
 | | | [Spindle for Browser](docs/chrome.md) |
 | | | [Browser Linux](docs/browser-linux.md) |
 | | | [Engine crates](docs/engine.md) |
@@ -217,6 +230,7 @@ All of it is indexed in [docs/README.md](docs/README.md).
 | [`spindle/store/ui`](spindle/store/ui) | Built on Spindle | The web UI that `spindle serve` hosts, built into the binary (no frontend build step) |
 | [`docs`](docs) | | Documentation, written from the code |
 | [`site`](site) | | The website, published with GitHub Pages |
+| [`CHANGELOG.md`](CHANGELOG.md) | | What each release changed; a release's notes are its section |
 
 ## Development
 

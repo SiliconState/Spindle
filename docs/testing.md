@@ -46,7 +46,7 @@ use `--workspace --all-features` to include `spindle-store` and `spindle-embed`.
 | `ownership.rs` | Owned child scopes: attachment, cancellation, suspension, settlement and takeover |
 | `connection.rs` | Caller-supplied connections, schema-19 in-place/image migration, lock contention, the shared owner fence, and native metadata writes refused for embedded-owned or moved stores |
 | `turn.rs`, `dext_recovery.rs` | Turn scheduling and recovery, including Unix kill-at-a-point cases |
-| `driver.rs` | The portable driver against a scripted host (builds with `--no-default-features --features driver`) |
+| `driver.rs` | The portable driver against a scripted host (builds with `--no-default-features --features driver`). Since 0.1.15: a turn's own step limit and continuing under another, an address no request may go to refused before it is reserved, compaction by the provider's count |
 | `traces.rs` | Characterization traces of whole turns (`fixtures/traces/*.json`): plain, tools, files, app tools, refusals, drops, cuts, reopen cases, steering, compaction |
 | `model_wait.rs` | Saved model responses: reused after a reopen, tool intents published once, a kill between receipt and adoption |
 | `native_transcript.rs`, `image.rs`, `worker_lifecycle.rs` | Native transcripts and the pinned image worker (Linux); expected fault-injection panics are printed by the lifecycle cases |
@@ -57,10 +57,10 @@ use `--workspace --all-features` to include `spindle-store` and `spindle-embed`.
 | `bundle.rs` | Store images and session bundles, including damaged and hostile input. Every case is read both in memory and unpacked from a file into a staging directory, with the same answer word for word (or the same files, byte for byte); a bundle's manifest is checked before any file is read; a store's settings too large for a sidecar are refused before they are kept; a previous-schema store is checked where it lies and left byte for byte as it came |
 | `import.rs` | Native imports (`agent::import_session`): a bundle refused at any step (its checksum, a file's digest after others were staged, a store, a sidecar) leaves nothing staged or in place; each import stages in a new, private directory, and one a stopped import left is swept while a live import's is kept; a relative path beginning `file:` is checked as a path. On Linux, child-process probes of peak memory: an import of a store over 64 MiB grows the peak by less than half the store (a read in memory grows past it), a store of 64 tasks' 1 MiB answers is checked one task at a time, and stores with settings far over 4 MiB are refused before their settings are kept |
 | `api.rs` | `spindle api` end to end over JSON-RPC (Unix), plus the Node and Python client smoke tests when those interpreters are installed. The golden frames in `fixtures/protocol/` are checked by a unit test in `src/api/stdio.rs` |
-| `embedded.rs` | Native/embedded parity, shared usage and budgets (nested calls, summaries and task trees), mixed-TTL cache costs across reopen, request-scoped IDs for repeated id-less calls, resend-consent changes while a request is unknown, queued tasks, stopped reports, resume and settings fit |
+| `embedded.rs` | Native/embedded parity, shared usage and budgets (nested calls, summaries and task trees), mixed-TTL cache costs across reopen, request-scoped IDs for repeated id-less calls, resend-consent changes while a request is unknown, queued tasks, stopped reports, resume and settings fit. Since 0.1.15: long and empty commands on a first turn leaving a thread that goes on, a turn of 1,000 requests pausing and continuing, thinking kept only where asked, the transcript and its record, compacting on request (and no second compaction on the next message), the context a client is told |
 | `bench.rs` | Ignored local benchmark of the embedded host built natively: small sessions, long history reads/reopens/exports, compaction, timings and peak resident memory |
 | `host_tools.rs`, `self_edit.rs` | Host tools and self-edit threads end to end through `spindle serve` |
-| `cli.rs` | The `spindle` command line end to end (Linux): a turn driven and read back from a second process (`status`, `log`, `files`, `diff`, `--json`), an unreachable provider counted refused and never uncertain, refused command lines that change nothing, and a prompt from standard input |
+| `cli.rs` | The `spindle` command line end to end (Linux): a turn driven and read back from a second process (`status`, `log`, `files`, `diff`, `--json`), an unreachable provider counted refused and never uncertain, refused command lines that change nothing, and a prompt from standard input. Since 0.1.15: `init` in an empty home and the unit `--service` writes; the installer against a stand-in release made of the build under test (a chosen version, the latest by redirect, a version with no binary, an archive altered after its checksum, a binary that does not start); `compact`, `log --full` and `log --check`; `diff` on a pseudo-terminal; and that the binary, the embedded crate and the extension's manifest name one version |
 
 `power_loss.rs` runs a sample of crash points by default; `SPINDLE_POWER_LOSS=all` sweeps
 every point and takes much longer. The CLI inbox unit test waits up to five seconds
@@ -195,10 +195,16 @@ the source zip with `review_browser.mjs` and
 `node --expose-gc chrome/tests/engine_renew.mjs UNPACKED/web`. It checks
 `build.json`'s version, edition and source fingerprints. Since 0.1.13 it also runs
 `embed/tests/pack.sh` against the unpacked source zip and keeps the tarball that
-passed, `spindle-embed-VERSION.tgz`. It then attests and attaches both zips, the
-tarball and their SHA-256 files to the release (see
-[chrome.md](chrome.md#install-a-release) and
-[embedded.md](embedded.md#install-the-package)).
+passed, `spindle-embed-VERSION.tgz`. It then attests both zips and the tarball and
+makes the release as a draft with them, their SHA-256 files and `install.sh`. Since
+0.1.15 a second job builds the native `spindle` binary for Linux on x86-64 and arm64
+(Ubuntu 22.04 runners, so it asks for no C library newer than 2.35, which the job
+checks), runs it, has it write a service unit in an empty home, installs it with
+`install.sh` from the very archive it attaches, and attests that; a third makes the
+release public once everything is attached. The release's notes are
+[CHANGELOG.md](../CHANGELOG.md)'s section for the version, without which the workflow
+stops before building (see [chrome.md](chrome.md#install-a-release),
+[cli.md](cli.md#installing) and [embedded.md](embedded.md#install-the-package)).
 
 The extension's focused suites are linked in [chrome.md](chrome.md#tests):
 `panel_tree.mjs` checks closed-folder rendering, change counts, filter/redraw state

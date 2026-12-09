@@ -80,6 +80,9 @@ file (GLM-4.7, which Z.ai serves and Spindle's own list lacks, following GLM-4.6
   counted, and a thread with a spend limit refuses it. A price a file gives a model
   Spindle does not price itself is charged as stated, at every size of request (the
   steps below are for built-in prices).
+- A model with no `effort_levels` is asked for at most `high`. llama.cpp says which efforts
+  its model takes: since 0.1.15 the extension asks for those wherever the file states
+  none, so a local model needs no entry for them.
 - A model listed without an entry is as the file has it: it follows nothing unless its
   entry says so. (Only a name the catalog does not list at all, typed by hand or found in
   a provider's list, follows by its family.)

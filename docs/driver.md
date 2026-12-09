@@ -595,8 +595,9 @@ History is compacted when it outgrows the route's *history budget*: 80 percent o
 the model's context window leaves beside the largest reply, at three bytes per token,
 clamped to 16 KiB to 8 MiB (`shape::history_budget`, which both hosts' `Env::route`
 uses; models the catalog does not describe are assumed to have a 200,000-token window).
-`compact_tokens`, when set, can lower that threshold. The browser defaults new threads
-to 256,000 tokens. A summary retains the workspace file count, top-level names and
+`compact_tokens`, when set, can lower that threshold; new sessions start at 256,000
+tokens (each request sends the whole history again, so requests stay far below the largest
+windows), and a session made before the setting has none. A summary retains the workspace file count, top-level names and
 start of top-level NOTES.md/notes.md alongside what the model wrote.
 
 | Trigger | Recent history kept verbatim |

@@ -320,8 +320,8 @@ becomes the attempt label `dext-strict-bash-v1-<digest>`.
 | seccomp | Wrong-architecture and x32 calls kill the process. `socket()` is limited by address family (see the network row). io_uring, ptrace, process_vm, pidfd_getfd, every mount API, unshare, setns, bpf, the kernel keyring calls, perf_event_open and userfaultfd fail with EPERM ([`network_filter`](../dext-engine/native/src/strict.rs)). |
 | Network off | A private network namespace with only loopback, shared by the session's runs and jobs ([Background jobs](#background-jobs)). AF_INET and AF_INET6 sockets work, and so do AF_UNIX and route-netlink sockets. Nothing outside the namespace is reachable: no other interface, and neither the host's loopback nor another session's. |
 | Network on | The host's network namespace, AF_INET and AF_INET6 sockets only. Host AF_UNIX, abstract and netlink sockets stay unreachable. `/etc/resolv.conf`, `hosts`, `nsswitch.conf`, `gai.conf`, `/etc/ssl` and `/etc/ca-certificates` are mounted read-only. |
-| Process setup | Parent-death signal SIGKILL, a check that the parent is still the owner, `no_new_privs`, and every inherited descriptor closed except those the run needs ([`confine`](../dext-engine/native/src/strict.rs)). |
-| rlimits | No core files. File size 1 GiB (4 GiB with the toolchain). CPU time: the timeout times the number of cores, plus 10 s, per process. Address space 256 GiB. Data 4 GiB (16 GiB with the toolchain). Processes: the user's current count plus 1024 (4096 with the toolchain), unless a cgroup caps them. |
+| Process setup | Parent-death signal SIGKILL, a check that the parent is still the owner, `no_new_privs`, and every inherited descriptor closed except those the run needs ([`confine`](../dext-engine/native/src/strict.rs)): in one call on Linux 5.11 and later, one by one from `/proc/self/fd` on an older kernel. |
+| rlimits | No core files. File size 1 GiB (4 GiB with the toolchain). CPU time: the timeout times the number of cores, plus 10 s, per process. Address space 256 GiB. Data (private memory, per process): three quarters of the machine's physical memory, and never less than 4 GiB (16 GiB with the toolchain); it counts what a process maps, not what it touches, so it is a backstop against one runaway process, and without a delegated cgroup a run's memory is not otherwise bounded. Processes: the user's current count plus 1024 (4096 with the toolchain), unless a cgroup caps them. |
 | cgroup | Used only when the host declares its cgroup delegated with `DEXT_CGROUP_DELEGATED=1`. Each run then gets its own cgroup under `spindle-runs`, with `pids.max` set to 1024 (4096 with the toolchain) and `memory.oom.group` set. When the `memory` controller can be enabled, all runs share a `memory.max` of three quarters of physical memory, with swap off. The end of a run kills every member, including descendants that left the process group, and an out-of-memory kill is reported as such ([`cgroup.rs`](../dext-engine/native/src/cgroup.rs)). |
 
 A bubblewrap run that never reports the command's exit code is treated as a sandbox
@@ -902,6 +902,11 @@ response body comes back parsed as `json`, and anything that does not fit is cut
 marked `truncated`. A failure before anything left the host is a known refusal. A
 failure after the request may have reached the server is an unknown outcome, which
 blocks further external calls in that script.
+
+The native host sends only what a grant covers. In the embedded package (and so in
+Spindle for Browser), a session whose commands have network may also make a plain request
+to an address no grant covers, with no grant's headers, for the app to send by its own
+rules ([embedded.md](embedded.md#script-calls-code-mode-bridge)).
 
 ### Session packs
 

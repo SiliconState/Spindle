@@ -13,13 +13,15 @@ place where a thread's commands, or the whole thread, can run.
 It is tested on Chrome, Edge and Brave (Chromium 116 or later, on desktop); this page uses Chrome's
 names, which Edge shares. In Edge, Brave or Opera, the panel and the messages it shows say that
 browser's name where they would say Chrome (`BROWSER` in
-[`page-tools.mjs`](../spindle/chrome/page-tools.mjs)). The manifest's current version is **0.1.14**
-([`manifest.json`](../spindle/chrome/manifest.json)); its release assets are
-`spindle-browser-0.1.14.zip`, `spindle-browser-store-0.1.14.zip` and the embedded package,
-`spindle-embed-0.1.14.tgz`, published by the matching `browser-v0.1.14` tag's workflow after
-checking the unpacked zips. The standard zip retains ChatGPT (Codex); the store edition
-omits its client. What a release added since 0.1.7 is marked with that release ("since
-0.1.10").
+[`page-tools.mjs`](../spindle/chrome/page-tools.mjs)). The manifest's current version is **0.1.15**
+([`manifest.json`](../spindle/chrome/manifest.json)); its release files are
+`spindle-browser.zip`, `spindle-browser-store.zip` and the embedded package,
+`spindle-embed-0.1.15.tgz`, published by the matching `browser-v0.1.15` tag's workflow after
+checking the unpacked zips (from 0.1.15 the zips carry no version in their names, so
+`releases/latest/download/spindle-browser.zip` is always the newest). The standard zip
+retains ChatGPT (Codex); the store edition omits its client. What a release added since
+0.1.7 is marked with that release ("since 0.1.10"); [CHANGELOG.md](../CHANGELOG.md) lists
+each release whole.
 
 ## Contents
 
@@ -29,6 +31,7 @@ omits its client. What a release added since 0.1.7 is marked with that release (
 - [Providers, keys and requests](#providers-keys-and-requests)
 - [Page tools](#page-tools)
 - [Files in and out](#files-in-and-out)
+- [What a thread shows of itself](#what-a-thread-shows-of-itself): thinking, the transcript, the context gauge, the step limit, a first run
 - [Stopping a turn](#stopping-a-turn)
 - [Settings](#settings)
 - [Moving threads to and from a native host](#moving-threads-to-and-from-a-native-host)
@@ -179,7 +182,15 @@ The engine's operations (`ops` in [`engine-worker.mjs`](../spindle/chrome/engine
 | `unlock`, `lock`, `protect`, `unprotect`, `resetVault` | The passphrase lock: unlock, lock now, set or change the passphrase, remove it; `resetVault` is **Forgot it**, which deletes every saved secret (the host's token too, so the host disconnects) and starts a new device vault (see [Keys at rest](#keys-at-rest)). |
 | `warm` | Starts or resumes the browser Linux ahead of a command. |
 | `lookForModels` | Since 0.1.14: looks at the model servers on this computer (`local`: all, or some ids; at most every 30 seconds unless `force`) and asks providers for their own lists (`providers`: `'stale'` for each one with a credential not asked in a day, or ids), and answers what was found and the catalog; with `wait: false` it answers at once with what is known. See [Models found live](#models-found-live). |
-| `spend` | A thread's spending limit and what it has spent. |
+| `spend` | A thread's spending limit and what it has spent; since 0.1.15 also its `context`, how full the history is (see [The context gauge](#the-context-gauge)). |
+| `compactHistory` | Since 0.1.15: compacts a thread's history now, between its turns, as a turn's own compaction does. It runs as a turn does (the thread shows as working, Stop stops it); a thread with too little to fold, or one stopped part way, is told so and left as it was. (`compact` is another thing: a thread's storage made smaller.) |
+| `transcript` | Since 0.1.15: the thread whole, as Markdown (`{text, name}`): what was asked, thought, said, run and read, what its compactions folded away included. |
+| `backupPlan`, `backupThread`, `backupSettings`, `restoreThread`, `restoreSettings` | Since 0.1.15: a backup of everything and its restore (see [A backup of everything](#a-backup-of-everything)). |
+| `carryOn` | Since 0.1.15: the user's choice that a thread cut off when the browser or the engine stopped goes on by itself (see [Going on after a restart](#going-on-after-a-restart)). |
+| `resend` | The user's choice whether a cut-off request goes again by itself, kept before it is answered. |
+| `earlierOpen`, `earlierFree` | An earlier version of a thread brought back as a thread of its own, and one let go once the thread has gone on past it. |
+| `signInStart`, `signInDeclined` | What a sign-in starts with (for Sign in with ChatGPT, this browser's installation ID and the registration it signs in again with: no secret), and a sign-in the user declined on OpenAI's page. |
+| `prepareLinux` | Makes v86's saved state now if there is none (after an install or update, when the background asks), so the first command that needs it does not wait for its boot. |
 | `ping` | Answers that the engine runs (the file tab waits for it). |
 
 For a thread that lives on the connected host, the thread operations go to the host's `/v1`
@@ -312,6 +323,25 @@ goes on unchanged:
 - if the thread offers page tools, it gets the current page tool definitions;
 - threads made by older builds switch from `digest` to `model` compaction, so a summary the
   thread's own model writes replaces the shorter digest.
+
+### Going on after a restart
+
+Since 0.1.15. A thread that was running when the browser or the engine stopped shows as
+interrupted, with every committed step kept, and waits for **Continue**. **Go on after a
+restart** (Settings, Your instructions; off until turned on, `kv/carry-on`) has it go on by
+itself when the engine next starts:
+
+- What it did stays. The request that was cut off, whose outcome is unknown (it may have
+  been billed), goes again only where **Send a cut-off request again** is on; otherwise the
+  thread waits for Retry, as it does without this setting.
+- Threads cut off together go on side by side.
+- A thread that went on by itself three times within the hour and is cut off again waits
+  for the user, and so does every thread while the keys are locked.
+- Turning it on asks Chrome for the optional `alarms` permission. With it, the service
+  worker looks every minute, while a thread runs, whether the engine's document is gone,
+  and opens it again; the alarm is made only while a thread runs and cleared when none
+  does. Without that leave a cut-off thread still goes on when the browser starts or the
+  panel opens.
 
 ## Providers, keys and requests
 
@@ -515,6 +545,15 @@ the narrowest address, choose **Read it** where reading is enough, and use a tok
 least scope. Redaction finds the forms a server commonly echoes a token in, not every
 transformation of it.
 
+**With the thread's network on** (since 0.1.15), `spindle http` reaches the other public
+sites too, as the Linux's `curl` does, as a plain request: no cookies, no secret header, up
+to 640 KiB back, never this computer or its local network unless listed. A listed site
+keeps the access it was given. Chrome sends the request straight from the engine, with
+none of the emulated network between, so a Python script that fetches with `spindle.http`
+instead of `urllib` or `requests` runs in the wasm Linux, at the machine's own speed. With
+the network off, anything outside a listed prefix (or a method it does not allow) is
+refused, naming what is allowed.
+
 ### Models found live
 
 Since 0.1.14. A catalog names the models of its day, while providers add models by the
@@ -592,6 +631,29 @@ when Chrome's site access changes, and a panel checks it once before it first as
 server; nothing is written while it is as it should be. Where the rule is not at work, the
 row says Ollama refused Spindle and to set `OLLAMA_ORIGINS=chrome-extension://*`.
 
+Since 0.1.15:
+
+- **A server that asks for a key** (llama-server started with `--api-key` or
+  `--api-key-file`, LM Studio with Require Authentication on, a proxy in front of Ollama)
+  says so on its row, which opens a field for it. Spindle looks at the server with the key
+  at once and says whether it takes it. The key is sealed like any other, goes only to that
+  server at the address it was saved for, and is changed or removed on the row; without the
+  right one nothing is sent, and Send opens that field.
+- **A model taken off the server, or swapped for another,** is not sent to under its old
+  name (llama-server would answer as whatever it runs now): Send, Retry and Continue open
+  the model page on what the server has, and new threads start on that.
+- **One address is one entry.** An imported `providers.json` that names a provider of its
+  own at llama.cpp's address, or one with a key at any of the three, takes that server's
+  place in the lists, and a thread on the one before is shown the way over.
+- **Efforts.** llama.cpp says which efforts its model takes (from the model's chat
+  template), and those are the ones asked for; for one it refuses, the nearest it takes,
+  which the model page names. Where a server says nothing of them, at most high is asked
+  for, unless the `providers.json` states the model's `effort_levels`.
+- **A small window.** A model's window is the context it runs with while loaded, else what
+  it last ran with, else what it was trained for, at most 32K. A reply takes at most half of
+  it, and the history is compacted to fit the rest; Spindle warns of a model given too
+  little context to work in.
+
 ## Page tools
 
 Page tools let a thread see and use the user's tabs. The engine registers every tool in
@@ -645,6 +707,18 @@ How the tools run ([`background.js`](../spindle/chrome/background.js)):
   storage, one key per tab, so a service worker that rests does not forget it, and closing
   the bar, which ends every attachment at once, vetoes each of those tabs. Closing a tab
   drops its veto.
+- **Tabs a thread opens** (`navigate` with a new tab, and tabs a page opens on its click, key
+  or choice) close when it is done with them. Since 0.1.15 that is every cycle: open, read,
+  close. The next step's start closes the tabs a step opened once one of the thread's steps
+  works on other pages without using them (a step spent in bash or files, only thinking, or
+  on page calls that failed closes none; a task's tabs go by that task's steps; a call that
+  names a closed tab later is told it was closed so, and where it was), and any left close
+  once the turn is done and the thread rests. They stay after a stopped or failed turn
+  (Continue or Retry may still need them) and while a message sent meanwhile goes on from it
+  or waits unread. A tab opened with `keep_open` (a page the user asked to have open), one
+  the user pinned and a browser window's last tab stay too; a file of the workspace opened
+  in a tab for the user stays; a tab whose address Chrome does not show Spindle is never
+  taken for one of its own. Deleting the thread closes all of its tabs.
 - **One action at a time per tab.** `click`, `type`, `select`, `press`, `scroll` and in-place
   `navigate` on one tab run one after another, so two threads never interleave focus and input
   on the same page. `dialog` is not queued: answering a dialog is what lets a waiting action on.
@@ -761,6 +835,23 @@ action is not done, and the thread is told so: a known outcome (nothing happened
 unknown one. A script's action that waits for an answer is withdrawn when the command that asked ends: nothing is done (that
 command was already told the outcome is unknown). The mode applies to threads on the
 connected host too, whose page tools this browser answers.
+
+**Auto in other languages.** Auto reads a control's words in English (the commonest in
+other languages are known too, as a hint), and can miss one that sends under other words.
+Since 0.1.15, where a button's words cannot be read, on a page that says it is in another
+language or written in letters that are not English's, Auto asks before any button or menu
+item of the page's own, whatever it says: it may send. One that only opens, closes or
+switches something on the page, and a link, go unasked there as in English.
+
+**An organisation's policy.** Since 0.1.15, where Chrome's managed storage for the
+extension sets them ([`policy.json`](../spindle/chrome/policy.json) is the schema,
+`storage.managed_schema` in the manifest), three settings are fixed: `PageReading: false`
+and `PageActions: false` turn those switches off for good, and `BeforeActing: "ask"` or
+`"auto"` is the least Spindle asks before acting (people may choose to be asked more, never
+less). What a policy sets shows as set in Settings, Pages and cannot be changed there. The
+service worker reads the policy from Chrome each time and holds to it where pages are acted
+on, whatever a thread was told (`policyOf`, `policed` in
+[`page-tools.mjs`](../spindle/chrome/page-tools.mjs)).
 
 ## Files in and out
 
@@ -896,6 +987,16 @@ wholly inside a block, and it takes its references to `parent`, `addEventListene
 `setTimeout` before any page is in. A tab that a thread's own `click` opens this way from a
 workspace page in Spindle's tab belongs to its turn, like any tab a page opens.
 
+Since 0.1.15, `preview.js` also reads clicks, keys, messages, elements and addresses with
+the browser's own methods, kept from before any page is written in: a page that gave them
+another meaning could, before, have a click on its text followed as a link of its
+choosing. And a page kept offline has this one way out, where an address can carry what
+the page shows, so `page.mjs` shows a web address whole and asks first (**Open in a tab**,
+which takes a click only after a moment): once for each site while the page is shown, every
+time for an address on this computer or the local network. A page the user let load from
+the web is not asked. A thread's own click on a link in its page, in Spindle's tab, is the
+thread's action, under Before acting, and is not asked of the user.
+
 Where no link may be the browser's to follow (an uncontained static page, and every drawn
 document), `page.mjs` rewrites an outside link's `href` to `#spindle-link:ADDRESS`: a part
 of its own page, for which the browser looks nothing up when the link is pointed at or
@@ -970,6 +1071,66 @@ the other sheets show. All parts together unpack to at most 256 MiB, and picture
 (each use counted; the rest are left out, as the note says). A sheet shows its first 2,000
 rows and 100 columns, 100,000 cells at most, and a presentation its first 500 slides. Older
 Office files (`.doc`, `.xls`, `.ppt`) and OpenDocument files are not drawn: download them.
+
+## What a thread shows of itself
+
+Since 0.1.15. All of it is off, or out of the way, until asked for.
+
+### The model's thinking
+
+A thread's menu has **Show thinking**, off unless turned on (the thread's `show_thinking`
+setting; it can change wherever the thread rests). Off, nothing of the model's thinking
+shows, and none is kept beyond what a provider must be sent back. On, a reply has a quiet
+**Thought** line above it that opens, and a step that is opened shows the thought that led
+to it, as a turn runs too. What most providers return of their thinking is in the thread
+already. A model on the user's own server (llama.cpp, Ollama, LM Studio) has its reasoning
+kept with the thread only while this is on, which makes the thread that much larger, and it
+is never sent back, so it takes none of the model's window.
+
+### The transcript
+
+**Save the transcript** in a thread's menu downloads the thread whole as Markdown: every
+message, the thinking a reply kept, each step with its whole input and its result in full,
+and what a compaction folded away (read from before it). Its last line is its record: the
+revision it is of and the SHA-256 of every line above it. Someone it is sent to, with the
+thread's exported copy, can check that it is that thread's, unaltered:
+`spindle log --check FILE`, in native Spindle ([cli.md](cli.md#inspecting-a-session)).
+
+### The context gauge
+
+From a thread's first turn a small ring and a percentage show beside the model in the box,
+in the danger colour from 85%: the larger of what the provider counted at the last reply
+against the model's window, and the history's size against where it compacts. Right after a
+compaction only the second is shown: the provider's count was of the history before it, and
+comes back with the next reply. Once full, the history compacts by itself. Compacting
+sooner is a choice (each request carries the whole history, so a long one costs more).
+Clicked, the gauge says what it counted and offers to compact the history now, as it
+compacts by itself: old tool results cleared where that is enough, else one request to the
+model for a summary; a thread with too little to fold is told so and left as it was. The
+model page says the same in a line under **Compact history past** ("Now 84K of 200K tokens
+at its last reply, 33% of the way to compacting."), with **Compact now** beside it at any
+time between turns. While a summary is written (it can take as long as a reply), the
+conversation, the bar and the thread's row say the history is being compacted; then the
+conversation says so where it happened and shows the summary, with the earlier messages a
+click away. A thread on the connected host shows no gauge.
+
+### A turn's step limit
+
+A turn that makes 1,000 model requests pauses there: "Paused at its step limit", under
+Needs you. Nothing failed; it is a check on a turn going in circles or running on past what
+was asked. **Continue** gives it as many more, and **Continue, and don't pause again** goes
+on with no such pause for that thread (there is nothing for Retry to send again). The
+number is each thread's own (`max_steps`): on the model page, under the spend limit, "A
+turn pauses after 1,000 model requests" opens a field for another number, or 0 for never,
+for this thread or for new threads. Through 0.1.14 the number was 500 and fixed, and the
+pause read as a failure.
+
+### A first run
+
+While no provider is set up, the welcome text ends with the ways to give Spindle a model: a
+sign-in where a provider has one, **Use a model on this computer**, and **Add a provider's
+key** (each is Settings' own). Once one is set up it offers three things to try, which go
+in the box to change or send.
 
 ## Stopping a turn
 
@@ -1057,9 +1218,11 @@ Global settings are stored in IndexedDB and applied by the engine:
 | Sites scripts may call | Address prefixes, each with an optional secret header | `kv/sites`, `kv/site-secrets` (header names), `keys/:site:NAME` (sealed values) | Address prefixes that scripts' `spindle http` may reach: **Read it** allows `GET` and `HEAD`, **Read and change it** also `POST`, `PUT`, `PATCH`, `DELETE`. Adding one asks Chrome for that origin. The package checks each grant (`setHttpGrants`). See [Secret headers for sites](#secret-headers-for-sites). |
 | Your Spindle host | Address; **Connect**, or **Or paste a token** | `kv/host` (URL, and this browser's name there after Connect), `keys/:host` (sealed token) | Connect opens the host's own page to approve this browser (see [Running a thread on your Spindle host](#running-a-thread-on-your-spindle-host)). A pasted token comes from `spindle --dir HOST token new NAME --browser` (threads and commands) or `--runner` (commands only). Kept after the host answers. |
 | Your instructions | standing instructions | `kv/standing` | Up to 8000 characters, added to new threads at once and to other threads before their next turn. |
+| Your instructions | Go on after a restart (since 0.1.15; off until turned on) | `kv/carry-on` | A thread cut off when the browser or the engine stopped goes on by itself when it starts again. See [Going on after a restart](#going-on-after-a-restart). |
 | Your instructions | Send a cut-off request again (on unless turned off) | `kv/resend` | A thread's `resend_unknown` setting: read and applied before a message, Retry or Continue. An unreadable or non-boolean saved preference or failed setting update stops the operation before sending; only an absent preference uses the default. Settings stays available and shows the error so the user can replace a bad choice. Consent writes are strict-durable before success is reported. A model request whose reply was cut off (a dropped connection, or an error the provider streamed that says it passes) goes again by itself, up to three times, rather than stopping the turn until Retry; such a request may be billed twice. |
 | Appearance | Paper, neutral Light, Dim, Dark (since 0.1.13) or System (Light or Dim as the system is); Textured or Plain | `localStorage` (`spindle-theme`, `spindle-texture`; `theme.js`) | The panel's look; Paper and Textured are the defaults. Dim is the soft dark theme, a warm charcoal; Dark the deep one, a neutral near-black with Dim's accent. A panel that had chosen the Dark of 0.1.4 and earlier, which showed as Dim from 0.1.5 through 0.1.12, shows this Dark. |
 | Storage | Thread sizes, Free, Free all, Remove first attempts, Linux snapshot, Unreadable (since 0.1.7) | OPFS and `bundles` | See [Storage controls](#storage-controls). |
+| Storage | **Back up…**, **Restore…** (since 0.1.15) | a folder the user picks | See [A backup of everything](#a-backup-of-everything). |
 | About | The extension's version, the engine, build and Linux images, storage used; Open in a tab, Restart engine | — | **Open in a tab** opens `panel.html` in a tab (useful when Chrome cannot show a permission prompt in the side panel). **Restart engine** closes and restarts the offscreen engine, asking first while browser threads run. |
 
 Settings for one thread, and the defaults for new threads, are in the model page (the model
@@ -1071,9 +1234,10 @@ defaults for new threads are kept in the panel's `localStorage` (`spindle-new`).
 | Provider, Model, Effort | from the catalog | The efforts listed are those the model accepts (`efforts`). Since 0.1.14 the catalog has the models found live, servers on this computer are listed under Local, and each model's row says its context, whether it takes pictures, its price and, for a model that follows another, which. |
 | Commands run in | Browser (`runner: 'app'`), Host (`'remote'`), None (`'none'`) | `app` threads get the browser Linux guide in their instructions. A thread that lives on the host runs its commands in the host's sandbox until it is brought back. Host can be chosen only while a Spindle host is connected. |
 | Network for commands | on or off | Off by default, and unavailable when commands run nowhere. For commands in this browser with no relay set, saving it on asks Chrome for site access; if Chrome declines, a thread's network stays off (for new threads, Chrome asks again at send). |
-| Compact history past | Tokens, default 256,000 for new threads | `compact_tokens` can lower the model-window history threshold; a summary also retains workspace context and the start of NOTES.md. |
+| Compact history past | Thousand tokens, default 256 for new threads; empty for the model's whole window | `compact_tokens` can lower the model-window history threshold; a summary also retains workspace context and the start of NOTES.md. Since 0.1.15 a line under it says how full the history is, with **Compact now** (see [The context gauge](#the-context-gauge)). |
 | Tasks | on or off | Child sessions, including background work and queued reports. |
 | Spend limit | US dollars, or empty for none | Per thread, tasks included. `max_usd` is enforced in the package; spend and the limit are also reachable from the header. |
+| A turn pauses after | Model requests, default 1,000; 0 for never (since 0.1.15) | `max_steps`; folded under the spend limit. See [A turn's step limit](#a-turns-step-limit). |
 
 For a stopped, failed or interrupted thread, saving this page restarts from its
 newest safe before-model or settled target, keeping earlier history; only a true
@@ -1129,6 +1293,26 @@ since every rename is recorded first and finished or undone whole. For one file
 it says "a file whose name in storage could not be read (its record damaged); nothing reads
 it". Those bytes are kept apart, never read or reused, until the row's **Free** button
 (`reclaimLost`) or **Free all** removes them.
+
+### A backup of everything
+
+Since 0.1.15. **Back up…** (Settings, Storage) writes a folder the user chooses, with one
+file for each thread that rests in this browser (an exact copy of its store and its
+tasks', checked) and one for the settings: pages, standing instructions, the relay, sites,
+an imported provider list, the resend choice, how the panel looks. Keys and sign-ins go
+into it only when the user types a passphrase for them first, and then sealed under it:
+the passphrase is not in the folder, and without it they cannot be read. A thread that is
+running, moving or moved out is skipped and named, and so is one on the user's host, which
+stays there; the host's connection is not in a backup.
+
+**Restore…** brings a backup's threads back (those not here already, under their own ids,
+names and dates), puts its settings in place of this browser's, and takes its keys in when
+the passphrase is typed (a wrong one changes nothing at all); the engine restarts at the
+end. A setting in it that is not as Spindle writes it (a file changed by hand, a provider
+list this version does not read) is left as it is here, and named. A thread file that does
+not read back as written is refused. This is also how threads get from a build loaded from
+a folder to another install, the store's included, which keeps its own storage: back up in
+the one, restore in the other, and connect the host again from there.
 
 ## Moving threads to and from a native host
 
@@ -1295,11 +1479,17 @@ host again is refused until the deletion is done.
 | `debugger` | Page actions: input, screenshots of any tab, dialogs, network recording. Chrome does not offer it as an optional permission, so the extension declares it and the **Act on pages** switch decides whether it is used. |
 | `downloads` | Saving workspace files and `.zip`/`.spindle` files. |
 | `unlimitedStorage` | OPFS sessions and the saved Linux state. |
-| `storage` | Chrome's session storage, for tabs whose debugging bar the user closed. |
+| `storage` | Chrome's session storage, for tabs whose debugging bar the user closed; since 0.1.15 also reading an organisation's policy from managed storage ([Before acting](#before-acting)). |
 | `favicon` | Site icons on browser steps (`_favicon/`). |
 | `declarativeNetRequestWithHostAccess` | Since 0.1.14: the session rule that takes the `Origin` header off Spindle's own requests to servers on this computer, only while Chrome lets Spindle reach them (see [Local model servers](#local-model-servers)). It acts only where the extension has site access, and Chrome shows no warning for it. |
 | optional `https://*/*`, `http://*/*` | Provider origins and your Spindle host's (asked one origin at a time; the host's also lets the panel see its Connect tab come back), a browser sign-in's token endpoint and loopback redirect, page reading, a thread's network through Chrome, sites scripts may call; since 0.1.14, this computer's own addresses (`http://127.0.0.1/*`, `http://localhost/*`), asked by **Look for local models**. |
 | optional `<all_urls>` | Picturing the visible tab (`captureVisibleTab`), asked by the camera button. |
+| optional `alarms` | Since 0.1.15, asked only when **Go on after a restart** is turned on: a one-minute alarm, kept only while a thread runs, by which the service worker sees that the engine's document is gone and opens it again. Nothing else uses it. |
+
+The manifest also names one command, Chrome's own `_execute_action` (since 0.1.15): Alt+Shift+S
+(Control+Shift+S on a Mac) opens the panel as a click on the toolbar button does, and
+`chrome://extensions/shortcuts` changes it. It takes no permission and runs no code of
+Spindle's.
 
 Extension pages run under `script-src 'self' 'wasm-unsafe-eval'`, which is what loading the
 package's wasm needs. The sandboxed `preview.html` has a separate policy (see
@@ -1307,32 +1497,44 @@ package's wasm needs. The sandboxed `preview.html` has a separate policy (see
 
 ## Install a release
 
-[`browser-release.yml`](../.github/workflows/browser-release.yml) publishes a build as
-`spindle-browser-VERSION.zip` on the repository's
-[releases](https://github.com/SiliconState/Spindle/releases) when a tag `browser-vVERSION` is
-pushed (`VERSION` is `manifest.json`'s). It builds the extension from that commit with the v86
-Linux and, since 0.1.10, the wasm Linux image that `chrome/wasm-linux/image.json` pins,
-checks that the build names no directory of the machine that made
-it, runs `extension_real.mjs --scripted` and `review_browser.mjs` against the zip
-unpacked, runs `engine_renew.mjs` against that build's web glue, verifies its
-`build.json` names the version and clean sources, attests the zip's
-provenance, and attaches it with its SHA-256. A tag that does not name the manifest's version
-is refused; running the workflow by hand on an existing tag builds it again and replaces the
-zip. The zip also holds the `LICENSE` and
-[`THIRD-PARTY.md`](../spindle/chrome/THIRD-PARTY.md), which lists the other software it carries,
-with licenses and sources; since 0.1.13 the texts of the GNU licenses it names (GPL-2.0,
-GPL-3.0, LGPL-2.1, LGPL-3.0) are in the zip's `licenses/` folder. Since 0.1.13 the release
-also carries the embedded package as an installable tarball, `spindle-embed-VERSION.tgz`
-(see [embedded.md](embedded.md#install-the-package)).
+[`browser-release.yml`](../.github/workflows/browser-release.yml) publishes a release when a
+tag `browser-vVERSION` is pushed (`VERSION` is `manifest.json`'s, which the native binary
+and the embedded package share, and which [CHANGELOG.md](../CHANGELOG.md) must have a
+section for: the release's notes are that section). It builds the extension from that
+commit with the v86 Linux and the wasm Linux image that `chrome/wasm-linux/image.json`
+pins, checks that the build names no directory of the machine that made it, runs
+`extension_real.mjs --scripted`, `review_browser.mjs` and `signin_vault.mjs` against the zip
+unpacked, runs `engine_renew.mjs` against that build's web glue, verifies its `build.json`
+names the version and clean sources, and attests the zip's provenance. The release is a
+draft until every file is attached, and public only then. Its files:
 
-1. Download `spindle-browser-VERSION.zip` (and `spindle-browser-VERSION.zip.sha256` to check
-   it) and unzip it into a folder you will keep. To check version 0.1.14 first, run
-   `sha256sum -c spindle-browser-0.1.14.zip.sha256`, or
-   `gh attestation verify spindle-browser-0.1.14.zip -R SiliconState/Spindle`.
+| File | What it is |
+| --- | --- |
+| `spindle-browser.zip` | The extension, to load unpacked. |
+| `spindle-browser-store.zip` | The Chrome Web Store's build of the same commit: ChatGPT signs in only through OpenAI's Sign in with ChatGPT. |
+| `spindle-embed-VERSION.tgz` | The embedded package, which npm installs by its address ([embedded.md](embedded.md#install-the-package)). |
+| `spindle-linux-x86_64.tar.gz`, `spindle-linux-aarch64.tar.gz` | The native `spindle` binary for Linux ([cli.md](cli.md#installing)). |
+| `install.sh` | Installs the native binary for the machine it runs on. |
+| `NAME.sha256` | Beside each archive: its SHA-256. |
+
+A tag that does not name the manifest's version is refused; running the workflow by hand on
+an existing tag builds it again and replaces the files. Each zip holds the `LICENSE` and
+[`THIRD-PARTY.md`](../spindle/chrome/THIRD-PARTY.md), which lists the other software it
+carries, with licenses and sources; the texts of the GNU licenses it names (GPL-2.0,
+GPL-3.0, LGPL-2.1, LGPL-3.0) are in the zip's `licenses/` folder. Through 0.1.14 the zips
+carried the version in their names (`spindle-browser-0.1.14.zip`).
+
+1. Download
+   [`spindle-browser.zip`](https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip)
+   and unzip it into a folder you will keep. To check it first, take
+   `spindle-browser.zip.sha256` from the same release and run
+   `sha256sum -c spindle-browser.zip.sha256`, or
+   `gh attestation verify spindle-browser.zip -R SiliconState/Spindle`.
 2. Load the folder as below (**Load unpacked**).
 3. To update, unzip the next version over the same folder and click **Reload** on the
    extension's card. The browser derives an unpacked extension's id from its folder, and its
-   threads and keys live under that id, so a different folder is a separate install.
+   threads and keys live under that id, so a different folder is a separate install
+   ([A backup of everything](#a-backup-of-everything) moves them between two).
 
 ## Build and load
 
@@ -1376,6 +1578,7 @@ shows. Environment variables:
 | `SPINDLE_LINUX` | `chrome/linux/dist` | The v86 Linux to carry (must contain `identity`). |
 | `SPINDLE_WASM_LINUX` | unset | The wasm Linux to carry (`build-image.sh` output, or `chrome/wasm-linux/fetch-image.sh`'s: the image `image.json` pins, which releases since 0.1.10 carry). Without it, every command runs on v86. A wasm Linux whose Python differs from the v86 Linux's python3 is carried with a warning (they then share fewer files). |
 | `SPINDLE_WASM_OPT` | `wasm-opt` on `PATH` | Binaryen's `wasm-opt` for the engine wasm (since 0.1.10; releases pin version 133). Without one the build says so and leaves the wasm unoptimized. |
+| `SPINDLE_MAX_BYTES` | 73924608 (70.5 MiB) | Since 0.1.15: the build ends by weighing the package, every file's bytes by part, and fails past this budget. The Linux image is nine tenths of the package, so what an image's packages add shows here before it ships, and making the package larger is a change to this number, on purpose. |
 | `SPINDLE_STORE` | unset | A nonempty value builds without `codex-signin`, checks the output contains no legacy Codex client/options, and sets `build.json.edition` to `store`; otherwise `source`. |
 
 To load it:
@@ -1384,8 +1587,9 @@ To load it:
    and turn on **Developer mode**.
 2. Click **Load unpacked** and choose the built folder.
 3. Click the extension's toolbar button to open the side panel.
-4. In **Settings**, add a key for a provider and save it, or **Sign in** to a provider with a
-   browser sign-in (ChatGPT). Chrome asks for access to that provider's site.
+4. Give it a model: the panel's first screen offers a sign-in (ChatGPT), a model on this
+   computer and a provider's key; each is Settings' own. Chrome asks for access to that
+   provider's site.
 
 Threads live in the storage of the extension's origin (OPFS and IndexedDB), not in the build
 folder, so rebuilding does not touch them.
@@ -1404,16 +1608,16 @@ whole.
 | --- | --- | --- |
 | [`extension_real.mjs`](../spindle/chrome/tests/extension_real.mjs) | a build, `SPINDLE_BROWSER`; a key and `--provider`, or `--scripted`; optional `SPINDLE_BIN` | End to end through the panel in a fresh profile: page reading off and on, steering, a turn finishing with no panel open, Stop, Continue and Retry, Chrome killed mid-turn, moving to native Spindle and back (with `SPINDLE_BIN`), copies and deletes, no key in any bundle, bash in the browser Linux with Spindle calls, a granted site, a site's secret header (added to a script's request, redacted from what comes back, refused when the script sets it, never kept as text or in the thread, removed with the site), TypeScript, attachments and downloads, browsing tools, a host sandbox (with `SPINDLE_BIN`), and (scripted) Before acting (Ask asks and Deny does nothing; Auto asks only before Enter; since 0.1.7, Allow does nothing on a page reloaded since the question), a command stopped while it runs (kept as stopped with what it printed) and a reply going on after it, long threads, rewinds, compaction and, in a build with the wasm Linux, a plain `sh` command there. Since 0.1.13 (scripted): a screenshot reaching the model as a JPEG within 1568 pixels, a camera PNG attached to a message reaching it as one while the panel's bubble shows the message as written, and a command step's hover naming its Linux. Scripted with `SPINDLE_BIN` (and a host whose sandbox works), it also runs a thread on a Spindle host: Connect through the host's page, Run on my host, turns there (steering, Stop, Retry, a page tool this browser answers), the engine restarted mid-turn, the host out of reach and back, a Stop made offline that survives restarts and cannot stop a later turn, Bring back, a picture attached to a hosted message reaching the model (since 0.1.13), and a crash or reload at every step of both moves, leaving one live copy each time. `SPINDLE_ONLY=hosted` runs only that part; `SPINDLE_ONLY=browser` skips it. |
 | [`signin_vault.mjs`](../spindle/chrome/tests/signin_vault.mjs) | a build, `SPINDLE_BROWSER` | Against scripted OAuth and ChatGPT-style services (no account): Sign in through a tab whose loopback redirect is caught and closed, the PKCE exchange, the row naming the signed-in account, Settings fitting a side panel's width, a refresh before the first turn, the token and its account header on the request; keys, sign-ins and a site's secret header sealed in IndexedDB and absent as text from the profile's files; a legacy text key sealed at engine start; a passphrase that locks, refuses a wrong passphrase and a secret header while locked, unlocks, relocks on engine restart, changes and comes off; a token endpoint that is down while the token is good, a refused refresh ending the sign-in, and **Forgot it** deleting the saved keys and secret headers while threads stay. |
-| [`review_browser.mjs`](../spindle/chrome/tests/review_browser.mjs) | a build, `SPINDLE_BROWSER`; Node `node:sqlite` for the storage case | Permission/send ordering, camera permission, covered targets and unknown actions, reset rollback and backup cleanup, one copy per move, move and index updates sharing one strict IndexedDB transaction, Storage's Free, static and contained previews (templates, reparsing, WebRTC, resource hints and DNS netlog), version-scoped script/web choices, background task cards and stopped reports, and messages with files queued for the next turn; since 0.1.7, Word, Excel and PowerPoint files drawn as pages with nothing hidden shown (a damaged or renamed file refused, saying why), and in a tab and on the workspace page a PDF's tab becoming Chrome's viewer of it from the service worker, documents, an SVG without its namespace, an SVG that is not XML drawn as a page, and audio; since 0.1.13, links in a preview (a web link opening one tab while the frame stays, a workspace link opening its file, a page without scripts, a click the page stops, one it cancels, middle clicks, `window.open` on a click and at load; made-up clicks, keys and messages, a replaced `addEventListener` and a caller reached through a replaced event method all opening and printing nothing), links in Word, Excel and PowerPoint previews, a page that tries to print as it loads, a tab a thread's click opened from a workspace page closing with its turn, a part clickable only by the page's script listed and clicked, and a menu opened by `hover`. |
-| [`review_regressions.mjs`](../spindle/chrome/tests/review_regressions.mjs) | Node only | Engine operation ordering, resend preference reads and aborted transactions failing closed before Retry/Continue, malformed consent staying repairable in Settings, first-message/file recovery after preparation failures or Stop, reset rollback, early Stop, a turn stopped part way taking a reply (text alone) and Retry after a stopped step, page-step cancellation, Before acting (Full, Auto, Ask; allowed, denied, ended), site secret headers (names, values, HTTPS only, named to the package without their values), the themes (Dim and Dark, System as Light or Dim), the host `/v1` client (event stream parsing and resuming, commands sent again under their request ID, bundles in and out), Connect's PKCE and state, hosted turns and Stops surviving a lost answer or an engine restart, moves to the host and back cut at every step (one live copy each time), gateway redirect and buffer bounds, IPv6 address checks, dotted CDP request ids, the debugging-bar veto (for tabs vetoed at once, and for actions without the debugger), Before acting kept when site access is taken back, Return asked about as Enter, one action at a time per tab, cut-off actions answering unknown, a message with files waiting for the turn's end (kept on disk until its turn has taken it, restored at start, held, unless taken), a message stopped before its turn began coming back held, a message to a thread that takes none refused at once, the tab a question is about named and pinned, an unreadable Before acting asking, a script's question withdrawn when its command ends, icon buttons named Send asked about, moves rolled back after a lost first request and a refusal only a new key gets (never after a lost answer), a move back waiting on its own export, and a snapshot holding threads as they are when it answers; since 0.1.7, an allowed action held to the page, part or dialog its question showed, a task's page action going on after its parent's Stop, a message coming back only into its own thread's box, and the service worker's PDF address (only a thread's PDFs, its channel closed after each read); since 0.1.13, Space asked about as the click it is (not in a field, asked in a frame), `hover` never asked about under Auto, quoted true and false read as booleans and a loose `accept` dismissing, a host address refused over plain `http://` (no host change), this computer's own addresses in all their forms, names with no public address and IPv6 forms refused by the gateway, a screenshot's answer sent again without its picture to a host from before pictures, and a queued message going with its picture; since 0.1.14, `boot.js` in step with what it copies (`startEngine`'s offscreen document, the modules `panel.mjs` imports and theirs), and `engine-worker.mjs` naming every module it needs (so all are fetched in one round). |
-| [`panel_long_run.mjs`](../spindle/chrome/tests/panel_long_run.mjs) | a build, `SPINDLE_BROWSER` | One long scripted turn in each theme (Paper, Light, Dim, since 0.1.13 Dark, and System in a light and a dark system): step groups, labels, Stop, Latest, the workspace page, label contrast. |
+| [`review_browser.mjs`](../spindle/chrome/tests/review_browser.mjs) | a build, `SPINDLE_BROWSER`; Node `node:sqlite` for the storage case | Permission/send ordering, camera permission, covered targets and unknown actions, reset rollback and backup cleanup, one copy per move, move and index updates sharing one strict IndexedDB transaction, Storage's Free, static and contained previews (templates, reparsing, WebRTC, resource hints and DNS netlog), version-scoped script/web choices, background task cards and stopped reports, and messages with files queued for the next turn; since 0.1.7, Word, Excel and PowerPoint files drawn as pages with nothing hidden shown (a damaged or renamed file refused, saying why), and in a tab and on the workspace page a PDF's tab becoming Chrome's viewer of it from the service worker, documents, an SVG without its namespace, an SVG that is not XML drawn as a page, and audio; since 0.1.13, links in a preview (a web link opening one tab while the frame stays, a workspace link opening its file, a page without scripts, a click the page stops, one it cancels, middle clicks, `window.open` on a click and at load; made-up clicks, keys and messages, a replaced `addEventListener` and a caller reached through a replaced event method all opening and printing nothing), links in Word, Excel and PowerPoint previews, a page that tries to print as it loads, a tab a thread's click opened from a workspace page closing with its turn, a part clickable only by the page's script listed and clicked, and a menu opened by `hover`. Since 0.1.15: a backup of everything written to a folder and restored into a fresh profile, keys only under the passphrase; Go on after a restart, with the alarm made only while a thread runs; the keyboard shortcut and the policy schema as Chrome takes them; a web link from a page kept offline asked first; Auto on a page in another language; a search pattern stopped after 2 seconds. |
+| [`review_regressions.mjs`](../spindle/chrome/tests/review_regressions.mjs) | Node only | Engine operation ordering, resend preference reads and aborted transactions failing closed before Retry/Continue, malformed consent staying repairable in Settings, first-message/file recovery after preparation failures or Stop, reset rollback, early Stop, a turn stopped part way taking a reply (text alone) and Retry after a stopped step, page-step cancellation, Before acting (Full, Auto, Ask; allowed, denied, ended), site secret headers (names, values, HTTPS only, named to the package without their values), the themes (Dim and Dark, System as Light or Dim), the host `/v1` client (event stream parsing and resuming, commands sent again under their request ID, bundles in and out), Connect's PKCE and state, hosted turns and Stops surviving a lost answer or an engine restart, moves to the host and back cut at every step (one live copy each time), gateway redirect and buffer bounds, IPv6 address checks, dotted CDP request ids, the debugging-bar veto (for tabs vetoed at once, and for actions without the debugger), Before acting kept when site access is taken back, Return asked about as Enter, one action at a time per tab, cut-off actions answering unknown, a message with files waiting for the turn's end (kept on disk until its turn has taken it, restored at start, held, unless taken), a message stopped before its turn began coming back held, a message to a thread that takes none refused at once, the tab a question is about named and pinned, an unreadable Before acting asking, a script's question withdrawn when its command ends, icon buttons named Send asked about, moves rolled back after a lost first request and a refusal only a new key gets (never after a lost answer), a move back waiting on its own export, and a snapshot holding threads as they are when it answers; since 0.1.7, an allowed action held to the page, part or dialog its question showed, a task's page action going on after its parent's Stop, a message coming back only into its own thread's box, and the service worker's PDF address (only a thread's PDFs, its channel closed after each read); since 0.1.13, Space asked about as the click it is (not in a field, asked in a frame), `hover` never asked about under Auto, quoted true and false read as booleans and a loose `accept` dismissing, a host address refused over plain `http://` (no host change), this computer's own addresses in all their forms, names with no public address and IPv6 forms refused by the gateway, a screenshot's answer sent again without its picture to a host from before pictures, and a queued message going with its picture; since 0.1.14, `boot.js` in step with what it copies (`startEngine`'s offscreen document, the modules `panel.mjs` imports and theirs), and `engine-worker.mjs` naming every module it needs (so all are fetched in one round). Since 0.1.15: an organisation's policy held to on both sides (with a stand-in for managed storage, which a test browser cannot set); Auto's reading of a control in other languages; the transcript's record. |
+| [`panel_long_run.mjs`](../spindle/chrome/tests/panel_long_run.mjs) | a build, `SPINDLE_BROWSER` | One long scripted turn in each theme (Paper, Light, Dim, since 0.1.13 Dark, and System in a light and a dark system): step groups, labels, Stop, Latest, the workspace page, label contrast. Since 0.1.15: a turn that reaches its step limit shows as paused, with both ways on, and continues; Show thinking and the Thought line; Save the transcript; the context gauge from the first turn, the model page's line and Compact now, and a gauge that drops after a compaction; a first run's ways in. |
 | [`panel_steps.mjs`](../spindle/chrome/tests/panel_steps.mjs) | Node only | `steps.mjs` labels, tenses, retried failures, durations, a group's time on the clock (steps run at once counted once), scratch files; since 0.1.13, tabs marked in `list_tabs` named in later steps, and a `hover` step labelled Pointed at. |
 | [`panel_tree.mjs`](../spindle/chrome/tests/panel_tree.mjs) | a build, `SPINDLE_BROWSER` | Large workspace trees: closed folders draw no descendants, single-child folder chains, counts and change marks, open state across redraws, filtering and next/previous navigation; draw timing and Light, Dim and (since 0.1.13) Dark screenshots. |
 | [`engine_renew.mjs`](../spindle/chrome/tests/engine_renew.mjs) | build's `web/`, Node `--expose-gc` | Fresh wasm instance from one compiled module; old glue drops references, resident memory falls, fresh sessions work. Since 0.1.13 through the package's runtime (`createRuntime`, `drop()`), renewal after renewal, with one session kept through them all. |
 | [`bundle_in.mjs`](../spindle/chrome/tests/bundle_in.mjs) | a build, `SPINDLE_BROWSER`, a `.spindle` bundle | Since 0.1.13: imports a session another host moved out (the one [`embed/tests/pack.sh`](../spindle/embed/tests/pack.sh) makes) through the panel and continues it. |
 | [`linux_warm.mjs`](../spindle/chrome/tests/linux_warm.mjs) | Node only | Stand-in workers: wasm-only warming leaves v86 unstarted, commands start the Linux they need, and `onRun` identifies it; since 0.1.12, a plain command of a thread with network runs on the wasm Linux, and a compiled module reruns on v86 only in a workspace holding compiled code. |
 | [`models_found.mjs`](../spindle/chrome/tests/models_found.mjs) | Node only | Since 0.1.14: providers' own lists read in each form (Codex, OpenAI, Anthropic, Kimi, DeepSeek), and servers on this computer looked at (Ollama, LM Studio, llama.cpp; stopped, refusing, something else answering), the Origin rule written only when it is not as it should be. |
-| [`local_models.mjs`](../spindle/chrome/tests/local_models.mjs) | a build, `SPINDLE_BROWSER`; 127.0.0.1:11434 free (skipped otherwise) | Since 0.1.14, against a scripted Ollama that refuses an extension's origin: Look for local models finds it (its chat models, not its embedding model nor one without tools) and new threads use it; a thread talks to it without an `Origin`; once it stops, sending says so and sends nothing (also when a look begun while the message was written saw it running); an imported provider's own list adds the model its catalog lacked and goes with its key; with nothing chosen, a provider list's own provider that takes no key is used, not a server found beside it. |
+| [`local_models.mjs`](../spindle/chrome/tests/local_models.mjs) | a build, `SPINDLE_BROWSER`; 127.0.0.1:11434 free (skipped otherwise) | Since 0.1.14, against a scripted Ollama that refuses an extension's origin: Look for local models finds it (its chat models, not its embedding model nor one without tools) and new threads use it; a thread talks to it without an `Origin`; once it stops, sending says so and sends nothing (also when a look begun while the message was written saw it running); an imported provider's own list adds the model its catalog lacked and goes with its key; with nothing chosen, a provider list's own provider that takes no key is used, not a server found beside it. Since 0.1.15: a llama-server that asks for a key (the field on its row, a wrong key, a rotated one), and a model swapped on the server. |
 | [`vault_host.mjs`](../spindle/chrome/tests/vault_host.mjs) | Node only | Host token sealed apart, lock/unlock and reset, strict refresh writes, and a pending refresh racing sign-out, replacement (even with the same refresh token), lock or reset. |
 
 **Scripted or real provider.** `extension_real.mjs --scripted` serves a scripted provider from

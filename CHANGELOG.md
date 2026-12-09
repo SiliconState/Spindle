@@ -34,8 +34,9 @@ Each section says what an older build can no longer read.
   is also the way from a build loaded from a folder to another one.
 - **Go on after a restart.** Off until you turn it on (Settings, Your instructions): a
   thread that was running when the browser or Spindle's engine stopped goes on by itself.
-  A request that was cut off, which may have been billed, is still sent again only if
-  you chose that. Turning it on asks for the browser's `alarms` permission; nothing
+  A request that was cut off, which may have been billed, goes again only where **Send
+  a cut-off request again** is on (it is, unless you turned it off); otherwise it waits
+  for your Retry. Turning this on asks for the browser's `alarms` permission; nothing
   else uses it.
 - **A first run that shows the way in.** With no provider set up, the panel offers
   three: sign in, use a model on this computer, or add a provider's key. Then three

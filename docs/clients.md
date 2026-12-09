@@ -133,6 +133,8 @@ Python takes keyword arguments with snake_case names.
 | `continue` | `resume(dir, { expectedHead, until })` | `resume(dir, expected_head=None, until=None)` |
 | `retry` | `retry(dir, { expectedHead })` | `retry(dir, expected_head=None)` |
 | `rewind` | `rewind(dir, revision, { expectedHead })` | `rewind(dir, revision, expected_head=None)` |
+| `compact_history` | `compactHistory(dir, { expectedHead })` | `compact_history(dir, expected_head=None)` |
+| `transcript` | `transcript(dir, title, revision)` | `transcript(dir, title=None, revision=None)` |
 | `stop` | `stop(dir)` | `stop(dir)` |
 | `steer` | `steer(dir, text)` | `steer(dir, text)` |
 | `status` | `status(dir)` | `status(dir)` |
@@ -221,8 +223,15 @@ new HttpClient(baseUrl, token)            // JavaScript, uses global fetch
 ```
 
 ```python
-HttpClient(base_url, token, timeout=60)   # Python, urllib; timeout in seconds per request
+HttpClient(base_url, token, timeout=60, headers=None)   # Python, urllib; timeout in seconds per request
 ```
+
+Neither client follows a redirect (JavaScript's `fetch` with `redirect: 'error'`,
+Python with an opener that follows none), so the token never reaches another address than
+the host's: a redirect is an error. The Python client's `headers` are more headers for every request, for what stands
+before the host (a Cloudflare Access service token's `CF-Access-Client-Id` and
+`CF-Access-Client-Secret`, say); they are text without line breaks, and go to the host's
+address only.
 
 | Route | JavaScript | Python |
 | --- | --- | --- |
@@ -232,6 +241,7 @@ HttpClient(base_url, token, timeout=60)   # Python, urllib; timeout in seconds p
 | `POST /v1/commands` | `command(kind, fields = {}, requestId = random)` | `command(kind, request_id=None, **fields)` |
 | `GET /v1/receipts/{request_id}` | `receipt(requestId)` | `receipt(request_id)` |
 | `GET /v1/sessions/{id}/messages` | `messages(id, revision)` | `messages(session, revision=None)` |
+| `GET /v1/sessions/{id}/transcript` | `transcript(id)` returns `{text}` | `transcript(session)` |
 | `GET /v1/sessions/{id}/files` | `files(id, revision)` | `files(session, revision=None)` |
 | `GET /v1/sessions/{id}/file?path=` | `read(id, path, revision)` returns a `Buffer` | `read(session, path, revision=None)` returns `bytes` |
 | `GET /v1/sessions/{id}/targets` | `targets(id)` returns the `targets` array | `targets(session)` |
