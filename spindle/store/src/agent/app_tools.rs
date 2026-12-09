@@ -190,11 +190,21 @@ pub fn tools_from_json(value: &Value) -> Result<Vec<AppTool>, String> {
 }
 
 /// Applies the app settings `data` names (`tools`, `builtin_tools`, `instructions`,
-/// `resend_unknown`, `tasks`, `compact_tokens`; absent ones stay, null or "" clears
-/// instructions, null or 0 `compact_tokens`) and checks the result.
+/// `resend_unknown`, `tasks`, `compact_tokens`, `max_steps`, `show_thinking`; absent ones
+/// stay, null or "" clears instructions, null or 0 `compact_tokens` and `max_steps`, null
+/// turns `show_thinking` off) and checks the result.
 pub fn apply_json(settings: &mut super::Settings, data: &Value) -> Result<(), String> {
     if let Some(tokens) = data.get("compact_tokens") {
         settings.compact_tokens = super::compact_tokens(tokens)?;
+    }
+    if let Some(steps) = data.get("max_steps") {
+        settings.max_steps = super::max_steps(steps)?;
+    }
+    match data.get("show_thinking") {
+        None => {}
+        Some(Value::Null) => settings.show_thinking = false,
+        Some(Value::Bool(shown)) => settings.show_thinking = *shown,
+        Some(_) => return Err("`show_thinking` must be true or false".into()),
     }
     if let Some(tools) = data.get("tools") {
         settings.tools = tools_from_json(tools)?;

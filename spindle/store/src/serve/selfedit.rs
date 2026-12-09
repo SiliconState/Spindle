@@ -487,12 +487,21 @@ impl ThreadHost {
         let thread = dir.clone();
         let staged = move |root: &str| -> Result<()> {
             sync::record(&thread, root, &snapshot)?;
-            enable_build(&thread, engine.as_deref())
+            ready_build(&thread, engine.as_deref())
+        };
+        // The toolchain is the user's to turn on, as with `settings`: a checkout says
+        // whether it is, and never turns it on itself.
+        let toolchain = if Settings::load(&dir)?.toolchain {
+            "The Rust toolchain is on for this thread"
+        } else {
+            "The Rust toolchain is off for this thread, and only the user can turn it on \
+             (in the thread's settings, or by sending \"toolchain on\"): ask them to before \
+             you build. With it on, commands have cargo"
         };
         Ok(HostResult {
             content: format!(
                 "Checked out Spindle's source (the host runs build {}) into spindle/: {count} \
-                 files, without .git. From your next command the Rust toolchain is available{}. \
+                 files, without .git. {toolchain}{}. \
                  Build and test inside spindle/ (cargo fmt, cargo clippy --all-targets \
                  --all-features, cargo test); build output goes to a cache outside the \
                  workspace. When the change is ready, call spindle_install with a summary: \
@@ -647,11 +656,12 @@ impl ThreadHost {
     }
 }
 
-/// What building Spindle needs, for a thread's next commands: the toolchain and the
-/// dext-engine sources mounted read-only (as a legacy self-edit thread has them).
-fn enable_build(dir: &Path, engine: Option<&Path>) -> Result<()> {
+/// What building Spindle needs besides the toolchain, for a thread's commands once that
+/// is on: the dext-engine sources mounted read-only (as a legacy self-edit thread has
+/// them; a thread without the toolchain mounts none). The toolchain itself stays as the
+/// user set it: a model's call turned it on here before, which only the user may do.
+fn ready_build(dir: &Path, engine: Option<&Path>) -> Result<()> {
     let mut settings = Settings::load(dir)?;
-    settings.toolchain = true;
     if let Some(engine) = engine.filter(|engine| engine.is_dir()) {
         for mount in spindle_store::agent::sources(&[engine.to_path_buf()])? {
             if !settings.sources.contains(&mount) {

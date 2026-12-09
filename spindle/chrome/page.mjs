@@ -5,6 +5,7 @@
 // that cannot reach Spindle or its keys and, where Chrome holds it to a
 // Connection-Allowlist, nothing else either (`POLICY`). view.html (a file in a tab) and
 // the panel (a file in the conversation) share it.
+import { localName } from './shared.mjs';
 
 const TYPES = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml',
@@ -579,15 +580,45 @@ export function containment() {
 export function previewFrame(page, title, { shown = null, refused = null, open = null } = {}) {
   const needs = page.held;
   const key = crypto.randomUUID();
-  const follow = (ref, behind) => {
+  /** The sites the user let this showing of the page open addresses on. */
+  const opened = new Set();
+  let asking = false;
+  const follow = async (ref, behind) => {
     const file = page.local(ref);
-    if (file) open?.(file, behind);
-    else if (/^https?:\/\//.test(ref)) {
-      // (Said first: a tab a thread's own click opened this way is its turn's, as one a
-      // page opens is: background.js `claimOpened`.)
-      chrome.runtime.sendMessage({ type: 'link_opened', url: ref }).catch(() => {});
-      chrome.tabs.create({ url: ref, active: !behind }).catch(() => {});
+    if (file) {
+      open?.(file, behind);
+      return;
     }
+    let to;
+    try {
+      to = new URL(ref);
+    } catch {
+      return;
+    }
+    if (to.protocol !== 'https:' && to.protocol !== 'http:') return;
+    // A page kept offline has one way out: an address the user opens from it, which
+    // can carry what the page shows (and a page draws what the user sees of a link). So
+    // where it goes is shown and asked, once for each site while this showing lasts,
+    // and every time for an address on this computer or its network. A page the user
+    // let reach the web sends what it likes already: its links open as any page's.
+    // (A thread's own click in a page in Spindle's tab is not the user's to answer for:
+    // it is an action of the thread's, under its page-action settings.)
+    const acted = () => chrome.runtime.sendMessage({ type: 'link_acted' }).then((answer) => answer?.acted === true, () => false);
+    if (page.mode !== 'web' && !(await acted())) {
+      const near = localName(to.hostname);
+      if (near || !opened.has(to.host)) {
+        // (One question at a time: a page cannot stack them.)
+        if (asking) return;
+        asking = true;
+        const yes = await askLeave(to, near).finally(() => { asking = false; });
+        if (!yes) return;
+        if (!near) opened.add(to.host);
+      }
+    }
+    // (Said first: a tab a thread's own click opened this way is its turn's, as one a
+    // page opens is: background.js `claimOpened`.)
+    chrome.runtime.sendMessage({ type: 'link_opened', url: to.href }).catch(() => {});
+    chrome.tabs.create({ url: to.href, active: !behind }).catch(() => {});
   };
   let timer = 0;
   let answered = false;
@@ -610,6 +641,53 @@ export function previewFrame(page, title, { shown = null, refused = null, open =
   // put in it is let be).
   if (needs) timer = setTimeout(() => frame.isConnected && ready(false), READY_MS);
   return frame;
+}
+
+/** The most of an address the question shows (the rest is counted, and said). */
+const SHOWN_ADDRESS = 1200;
+/** How long the question is up before its Open takes a click: a page that had the user
+ * click twice in one place does not answer for them. */
+const OPEN_AFTER_MS = 700;
+
+/** Asks whether to open `to` (a URL) from a page a thread made, showing all of it:
+ * its site as the browser reads it (a look-alike name shows in its `xn--` form), then
+ * the address, and how long it is when it is long. `near`: it is on this computer or its
+ * network. Whether the user said to open it. */
+function askLeave(to, near) {
+  const make = (tag, properties = {}) => Object.assign(document.createElement(tag), properties);
+  const dialog = make('dialog', { className: 'leave-dialog' });
+  // (Named by its words, not by an id: two pages shown in one panel may each ask.)
+  dialog.setAttribute('aria-label', `Open ${to.host}?`);
+  const form = make('form', { method: 'dialog' });
+  const address = to.href;
+  const cancel = make('button', { type: 'submit', value: 'no', textContent: 'Cancel' });
+  const go = make('button', { type: 'submit', value: 'yes', className: 'primary', textContent: 'Open in a tab', disabled: true });
+  const actions = make('div', { className: 'confirm-actions' });
+  actions.append(cancel, go);
+  form.append(
+    make('p', { className: 'eyebrow', textContent: 'You are in control' }),
+    make('h2', { textContent: `Open ${to.host}?` }),
+    make('p', { className: 'leave-address', textContent: address.length > SHOWN_ADDRESS ? `${address.slice(0, SHOWN_ADDRESS)}…` : address }),
+    make('p', {
+      className: 'leave-note',
+      textContent: [
+        address.length > SHOWN_ADDRESS ? `The address is ${address.length.toLocaleString('en-US')} characters long; its start is shown.` : '',
+        near ? 'It is on this computer or your local network.' : '',
+        'A page a thread made asks to open this address. An address can carry what the page shows, so open it only if it is one you expect.',
+      ].filter(Boolean).join(' '),
+    }),
+    actions,
+  );
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
+  cancel.focus();
+  const timer = setTimeout(() => { go.disabled = false; }, OPEN_AFTER_MS);
+  return new Promise((resolve) => dialog.addEventListener('close', () => {
+    clearTimeout(timer);
+    dialog.remove();
+    resolve(dialog.returnValue === 'yes');
+  }, { once: true }));
 }
 
 /** What a page's preview leaves out, said in `note` (a paragraph, emptied first) with

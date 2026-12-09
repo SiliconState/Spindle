@@ -4,8 +4,8 @@
 // needs page reading on; acting needs page actions on as well (chrome.debugger: clicks,
 // keys and typing reach the page as the user's would, and a tab's network can be
 // watched).
-import { ACTING_NAMES, BROWSER, PAGE_ACCESS, PICTURE_ACCESS, pageSwitches, pagesRecord, uncertain } from './page-tools.mjs';
-import { REQUESTS, answersFor, keepOriginRule, linuxStateName, read, shownPicture, startEngine, write } from './shared.mjs';
+import { ACTING_NAMES, ASKING_NAMES, BROWSER, PAGE_ACCESS, PICTURE_ACCESS, pageSwitches, pagesRecord, policed, policyOf, uncertain } from './page-tools.mjs';
+import { REQUESTS, answersFor, keepOriginRule, linuxStateName, matchingLines, patternOf, read, shownPicture, startEngine, valuesOf, write } from './shared.mjs';
 
 // (A browser without the side panel API still runs the rest.)
 chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
@@ -21,6 +21,48 @@ if (chrome.declarativeNetRequest) {
     event.addListener(() => { keepOriginRule(); });
   }
 }
+
+// A thread cut off when the browser or the engine stopped goes on by itself where the
+// user asked for that (Settings, "Go on after a restart"; the engine does it as it starts:
+// its `carryOnAfterStart`). So the engine is started when the browser is, if a thread was
+// left running; and, with Chrome's leave for alarms (optional: asked for when the switch
+// goes on), looked for every minute while a thread runs: one that is gone while a thread
+// is marked running (it crashed, or Chrome closed it) is started again. Nothing is
+// started for a thread on the user's host, which runs there.
+const CARRY = 'spindle-carry-on';
+/** Keeps the minute's alarm in step: set while the choice is on and a thread of this
+ * browser is marked running, and cleared otherwise, so nothing wakes this worker each
+ * minute for threads at rest (the engine says when a turn begins: `carry_on`, below).
+ * One that is set is left as it is: made again at each look, it would begin its minute
+ * again each time. Whether there is such a thread to look after. */
+async function carryWatch() {
+  const on = (await read('kv', 'carry-on').catch(() => false)) === true;
+  const left = on && (await valuesOf('threads').catch(() => [])).some((thread) => thread.state === 'running' && !thread.home);
+  if (chrome.alarms) {
+    try {
+      if (!left) await chrome.alarms.clear(CARRY);
+      else if (!(await chrome.alarms.get(CARRY))) await chrome.alarms.create(CARRY, { periodInMinutes: 1 });
+    } catch {}
+  }
+  return left;
+}
+async function carryOnNow() {
+  if (await carryWatch()) await startEngine();
+}
+for (const event of [chrome.runtime.onStartup, chrome.runtime.onInstalled]) {
+  event.addListener(() => { carryOnNow().catch(() => {}); });
+}
+/** Heard once alarms may be used (at this worker's start where they already may; when the
+ * user turns the switch on otherwise: `carry_on`, below). */
+let carryHeard = false;
+function hearCarry() {
+  if (carryHeard || !chrome.alarms) return;
+  carryHeard = true;
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === CARRY) carryOnNow().catch(() => {});
+  });
+}
+hearCarry();
 
 // The switches are kept from the first start: off on a new install. Builds before the
 // switches were Spindle's took page reading to be Chrome's access to sites, so a user
@@ -214,6 +256,14 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     letGo().catch(() => {});
     return false;
   }
+  // A panel changed whether threads go on after a restart (and may have been given
+  // Chrome's leave for alarms just now), or the engine began a thread's turn: the
+  // minute's look follows the choice and whether a thread runs.
+  if (message?.type === 'carry_on' && sender.url?.startsWith(chrome.runtime.getURL(''))) {
+    hearCarry();
+    carryWatch().catch(() => {});
+    return false;
+  }
   // A panel says until when the user writes in its message box (0: no longer).
   if (message?.type === 'typing' && sender.url?.startsWith(chrome.runtime.getURL(''))) {
     const until = Math.min(Number(message.until) || 0, Date.now() + TYPING_MAX_MS);
@@ -230,6 +280,19 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     }
     return false;
   }
+  // A file's tab asks whether a link followed in its page was a thread's own click
+  // there: an action of a thread's that reached that tab, under way or just done. Such
+  // a click is the thread's, under its page-action settings; any other is the user's,
+  // who is shown where the link goes first (page.mjs `previewFrame`).
+  if (message?.type === 'link_acted' && sender.tab && sender.url?.startsWith(chrome.runtime.getURL('view.html'))) {
+    const now = Date.now();
+    const id = sender.tab.id;
+    reply({
+      acted: [...calls.values()].some((control) => control.owner && control.acted && control.tab === id)
+        || actions.some((action) => action.tab === id && now >= action.from && now <= action.to),
+    });
+    return false;
+  }
   // Only the engine's document asks for tools (no page's content, no other extension).
   if (sender.tab || sender.url !== chrome.runtime.getURL('engine.html')) return false;
   if (message?.type === 'page_tool_cancel') {
@@ -242,8 +305,19 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
     closeOpened(String(message.thread ?? ''), { tasks: Boolean(message.tasks) }).catch((error) => console.warn('Spindle: tabs it opened:', error));
     return false;
   }
+  // A step of a thread's turn (or of one of its tasks) began after one that worked on
+  // pages: the tabs it opened that the step before did not use close.
+  if (message?.type === 'cycle') {
+    if (typeof message.thread === 'string' && message.thread && typeof message.path === 'string') {
+      cycleDone(message.thread, message.path).catch((error) => console.warn('Spindle: tabs it opened:', error));
+    }
+    return false;
+  }
   if (message?.type !== 'page_tool') return false;
-  const owner = typeof message.thread === 'string' && message.thread ? { thread: message.thread, task: Boolean(message.task) } : null;
+  // `path`: whose steps the call is of (`cycleDone`): '' its thread's turn, a task's path.
+  const owner = typeof message.thread === 'string' && message.thread
+    ? { thread: message.thread, task: Boolean(message.task), path: typeof message.path === 'string' ? message.path : null }
+    : null;
   run(message.name, message.input ?? {}, message.call, message.allowed, owner).then(reply, (error) => reply({ error: String(error?.message ?? error) }));
   return true;
 });
@@ -252,6 +326,8 @@ const OFF =
   'Spindle may not read pages: page reading is off. The user can turn it on in the Spindle panel (Settings, Pages).';
 const NO_ACTIONS =
   'Spindle may not act on pages: page actions are off. The user can turn them on in the Spindle panel (Settings, Pages).';
+const ASK_FIRST =
+  'the organisation that manages this browser has every action asked about first, and this one came unasked, so it was not done; it can be asked about again';
 
 async function run(name, input, call = crypto.randomUUID(), allowed = null, owner = null) {
   const work = TOOLS[name];
@@ -264,6 +340,9 @@ async function run(name, input, call = crypto.randomUUID(), allowed = null, owne
   // `owner`: the thread (and whether a task of it) the call is for: tabs it opens are its.
   const control = { until: Date.now() + TOOL_MS, cancelled: false, acted: false, allowed, owner };
   calls.set(call, control);
+  // A thread's call: the tabs' records are read (once a service worker life) while the
+  // tool works, not after, when a tab it opened is noted among them.
+  if (owner) tabBook();
   const began = Date.now();
   let tab = Number.isInteger(input?.tab) ? input.tab : null;
   // A window its page opens on this action is the thread's: new tabs are watched for.
@@ -277,21 +356,34 @@ async function run(name, input, call = crypto.randomUUID(), allowed = null, owne
       if (!(await reading())) return { error: OFF };
       const viewing = name === 'navigate' && typeof input?.url === 'string' && input.url.startsWith(chrome.runtime.getURL('view.html?'));
       if (ACTING_NAMES.has(name) && !viewing && name !== 'screenshot' && !(await acting())) return { error: NO_ACTIONS };
+      // Under a policy of asking before every action, one that comes without the user's
+      // answer is not done here either, whatever the engine read of the policy (it asks
+      // by the copy `keepPolicy` leaves it).
+      if (ASKING_NAMES.has(name) && !viewing && !allowed && (await policy()).confirm === 'ask') return { error: ASK_FIRST };
       check(control);
       return work(input, control);
     })(), TOOL_MS, 'the page tool');
     tab = result?.details?.tab ?? tab;
+    // A tab named that Spindle closed after a step that worked on other pages: said so.
+    if (typeof result?.error === 'string') return { ...result, error: await whyGone(result.error, input) };
     return result;
   } catch (error) {
     // A failure once the tool began acting does not say the action did not happen: its
     // outcome is unknown (checked rather than repeated), unless the tool is safe to
     // repeat, such as a read that scrolled. A cancelled or late tool acts no further:
-    // every action checks `control` just before it goes.
-    if (!control.acted) throw error;
+    // every action checks `control` just before it goes. (A tool that read a tab throws
+    // when the tab is gone: said why, as above.)
+    if (!control.acted) {
+      const said = String(error?.message ?? error);
+      const why = await whyGone(said, input);
+      throw why === said ? error : new Error(why);
+    }
     return uncertain(name, `it began acting on the page, then failed (${error?.message ?? error})`);
   } finally {
     control.cancelled = true;
     calls.delete(call);
+    // Used in this step of its owner's: it stays for the next (`cycleDone`).
+    if (owner && tab != null) markUsed(tab);
     // A tab the page opened on this action (a link to a new tab, say) is the thread's too.
     if (watched) {
       opening -= 1;
@@ -305,8 +397,24 @@ async function run(name, input, call = crypto.randomUUID(), allowed = null, owne
  * may reach for its key does not count: without page reading no page is read or listed. */
 async function switches() {
   const access = await chrome.permissions.contains({ origins: PAGE_ACCESS });
-  return pageSwitches(await read('kv', 'pages').catch(() => null), access);
+  return pageSwitches(policed(await read('kv', 'pages').catch(() => null), await policy()), access);
 }
+
+/** What the organisation that manages this browser sets for Spindle, if one does
+ * (`policy.json`): read from Chrome each time, so a change holds at once. */
+const policy = async () => policyOf(await chrome.storage?.managed?.get(null).catch(() => null));
+/** Kept for the engine too, which cannot ask Chrome: it reads it with the Pages record
+ * (written as the service worker starts, and when the policy changes). */
+const keepPolicy = async () => {
+  const now = await policy();
+  await write('kv', 'policy', now).catch(() => {});
+  // Page actions turned off by it end what they hold, as the user's switch does.
+  if (now.acting === false || now.reading === false) letGo().catch(() => {});
+};
+keepPolicy();
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area === 'managed') keepPolicy();
+});
 const reading = async () => (await switches()).reading;
 const acting = async () => (await switches()).acting;
 
@@ -345,6 +453,8 @@ async function pageTab(id, control = null) {
   if (!tab) throw new Error(id != null ? `there is no tab ${id}` : 'no tab is open');
   if (!tab.url) throw new Error(`${BROWSER} gives Spindle no access to tab ${tab.id} (a new tab, a blank page or a browser page)`);
   if (!/^https?:/.test(tab.url) && !viewed(tab)) throw new Error(`${BROWSER} does not let extensions into ${new URL(tab.url).protocol} pages`);
+  // (The tab a call works on, for what asks whether a thread is acting there: `link_acted`.)
+  if (control) control.tab = tab.id;
   return tab;
 }
 
@@ -443,7 +553,7 @@ async function readPage({ tab: id, max_chars: max, scroll: screens, find }, cont
   }), DEADLINE_MS, `tab ${tab.id}`);
   const lines = [`Address: ${result.url}`, `Title: ${result.title}`];
   if (result.selection.trim()) lines.push(`Selected text: ${result.selection}`);
-  if (find) return { content: `${lines.join('\n')}\n\n${matchingLines(result.text, find, limit)}`, details: { tab: tab.id, url: result.url, title: result.title } };
+  if (find) return { content: `${lines.join('\n')}\n\n${await foundLines(result.text, find, limit)}`, details: { tab: tab.id, url: result.url, title: result.title } };
   const more = result.total - result.text.length;
   const text = more > 0 ? `${result.text}\n[${more} more characters: ask again with a larger max_chars]` : result.text;
   return { content: `${lines.join('\n')}\n\n${text}`, details: { tab: tab.id, url: result.url, title: result.title } };
@@ -505,54 +615,22 @@ async function readView(tab, { thread, path }, limit, find) {
   // Read as drawn: what its console said, as a page's tester would look.
   const problems = previews.get(tab.id)?.problems;
   if (how.startsWith('as it shows') && problems) lines.push(...consoleLines(problems));
-  if (find) return { content: `${lines.join('\n')}\n\n${matchingLines(text.text, find, limit)}`, details: { tab: tab.id, url: tab.url, title: tab.title } };
+  if (find) return { content: `${lines.join('\n')}\n\n${await foundLines(text.text, find, limit)}`, details: { tab: tab.id, url: tab.url, title: tab.title } };
   const more = text.total - text.text.length;
   const body = more > 0 ? `${text.text}\n[${more} more characters: ask again with a larger max_chars, or read the file with read_file]` : text.text;
   return { content: `${lines.join('\n')}\n\n${body}`, details: { tab: tab.id, url: tab.url, title: tab.title } };
 }
 
-/** What `find` (a page tool's) matches: `/pattern/flags` as a regular expression (case
- * insensitive unless its flags say), anything else as words, case insensitive. */
-function matcherOf(find) {
-  const text = String(find ?? '');
-  const pattern = /^\/(.+)\/([a-z]*)$/s.exec(text);
-  if (pattern) {
-    try {
-      const flags = pattern[2].includes('i') ? pattern[2] : `${pattern[2]}i`;
-      const regexp = new RegExp(pattern[1], flags);
-      return (line) => regexp.test(line);
-    } catch {
-      // Not a regular expression Chrome takes: looked for as words.
-    }
-  }
-  const needle = text.toLowerCase();
-  return (line) => line.toLowerCase().includes(needle);
-}
-
-/** The lines of `text` that `find` matches, each with the line before and after it
- * (runs apart marked by a lone ellipsis), within `limit` characters. */
-function matchingLines(text, find, limit) {
-  const matches = matcherOf(find);
-  const lines = text.split('\n');
-  const hits = [];
-  lines.forEach((line, at) => { if (line.trim() && matches(line)) hits.push(at); });
-  if (!hits.length) return `[no line matches ${JSON.stringify(String(find))}]`;
-  const keep = new Set();
-  for (const at of hits) for (const near of [at - 1, at, at + 1]) if (near >= 0 && near < lines.length && lines[near].trim()) keep.add(near);
-  const out = [];
-  let last = -2;
-  let size = 0;
-  for (const at of [...keep].sort((a, b) => a - b)) {
-    if (at !== last + 1 && out.length) out.push('…');
-    size += lines[at].length + 1;
-    if (size > limit) {
-      out.push(`[more matches past ${limit} characters: ask with a larger max_chars, or a narrower find]`);
-      break;
-    }
-    out.push(lines[at]);
-    last = at;
-  }
-  return `[${hits.length} matching line${hits.length === 1 ? '' : 's'}, each with its neighbours]\n${out.join('\n')}`;
+/** `matchingLines` without holding this worker. Words are looked for here: their time is
+ * the text's length. A `/pattern/` is run by the engine in a worker of its own, which is
+ * ended when it takes too long (the engine's `find`): a regular expression's time has no
+ * bound of its own (a pattern such as `/(a+)+$/` doubles with each character of a line),
+ * and a worker held by one answers no tab, tool or panel until Chrome ends it. */
+async function foundLines(text, find, limit) {
+  if (!patternOf(find)) return matchingLines(text, find, limit);
+  // (An engine that does not answer is said: the pattern is never run here instead.)
+  return fromEngine('find', { text, find: String(find), limit })
+    .catch((error) => `[the pattern ${JSON.stringify(String(find))} could not be run now (${error.message}): look for plain words, or ask again]`);
 }
 
 /** The text of a page that loads as it scrolls (and drops what scrolled away), read
@@ -609,7 +687,7 @@ async function readScrolling(tab, limit, screens, control, find = null) {
     : quiet >= 2 ? 'the page stopped bringing new text'
     : late ? `scrolled ${scrolled} screen${scrolled === 1 ? '' : 's'} in the time a call has (call again for more)`
     : `scrolled ${scrolled} screen${scrolled === 1 ? '' : 's'}`;
-  const text = find ? matchingLines(kept.join('\n'), find, limit) : kept.join('\n').slice(0, limit);
+  const text = find ? await foundLines(kept.join('\n'), find, limit) : kept.join('\n').slice(0, limit);
   return {
     content: `Address: ${last.url}\nTitle: ${last.title}\nRead while scrolling down (${why}; each line once):\n\n${text}`,
     details: { tab: tab.id, url: last.url, title: last.title, scrolled },
@@ -1142,11 +1220,22 @@ async function closeTab({ tab: id }, control) {
 
 /** Tabs Spindle opened for a thread's work: with navigate's new_tab, or by a page on
  * Spindle's click, key press or choice there (a link to a new tab, say). Kept in
- * Chrome's session storage, one key per tab (`opened:<tab>` -> {thread, task, keep}), so
- * a resting service worker still knows them; each closes once its thread's turn is done
- * (`closeOpened`), unless the model kept it open for the user (`keep_open`) or the user
- * pinned it. Files of a workspace opened for the user to read are not among them. */
+ * Chrome's session storage, one key per tab (`opened:<tab>` -> {thread, task, path, keep,
+ * used}), so a resting service worker still knows them. Each closes once a step of its
+ * opener (`path`: the thread's turn, '', or one of its tasks, `KEY` or `KEY/KEY`) works
+ * on pages without using it (`cycleDone`: open, read, close, every cycle), and at the
+ * latest once its thread's turn is done (`closeOpened`); unless the model kept it open for the user
+ * (`keep_open`) or the user pinned it. Files of a workspace opened for the user to read
+ * are not among them. */
 const OPENED = 'opened:';
+/** The step its opener is at, counting the steps that worked on pages, by opener
+ * (`cycle:<thread>:<path>` -> a count): a tab's `used` is the count when a call last
+ * used it. */
+const CYCLE = 'cycle:';
+const cycleKey = (thread, path) => `${CYCLE}${thread}:${path}`;
+/** Tabs closed after a step that worked on other pages (`swept:<tab>` -> {thread, url}),
+ * so a call naming one later is told why it is gone; forgotten at its thread's turn's end. */
+const SWEPT = 'swept:';
 /** Until when the user writes in a Spindle panel's message box (said by panel.mjs): tabs
  * Spindle opens meanwhile open behind the one showing, as Chrome gives the keys to a tab
  * it shows, which would take them from the box mid-word. */
@@ -1197,14 +1286,78 @@ const ADDRESS_WAIT_MS = 1500;
  * of them may have opened can still come (`watchEnd` ends it then). */
 let opening = 0;
 let watchEnd = null;
-/** Records being written: `closeOpened` waits for them. */
-const noting = new Set();
+/** The tabs' records (`OPENED`, `CYCLE` and `SWEPT` keys), as this service worker holds
+ * them: read from session storage once in its life (it may have rested since they were
+ * written), each change written through (`rewrite`), so a step's bookkeeping waits on
+ * no read. A change is in here as soon as its call's first await is past, before a
+ * later message is handled. */
+let book = null;
+function tabBook() {
+  book ??= chrome.storage.session.get(null).then(
+    (all) => new Map(Object.entries(all).filter(([key]) => key.startsWith(OPENED) || key.startsWith(CYCLE) || key.startsWith(SWEPT))),
+    () => {
+      book = null;
+      return new Map();
+    },
+  );
+  return book;
+}
 
-function noteOpened(tabId, owner) {
-  const write = chrome.storage.session.set({ [`${OPENED}${tabId}`]: { thread: owner.thread, task: Boolean(owner.task), keep: Boolean(owner.keep) } }).catch(() => {});
-  noting.add(write);
-  write.finally(() => noting.delete(write));
-  return write;
+/** Sets `entries` and removes `gone` among the tabs' records (`kept`, the book in hand:
+ * a change read and made with no await between), here and in session storage. */
+function rewrite(kept, entries, gone = []) {
+  for (const [key, value] of Object.entries(entries)) kept.set(key, value);
+  for (const key of gone) kept.delete(key);
+  if (Object.keys(entries).length) chrome.storage.session.set(entries).catch(() => {});
+  if (gone.length) chrome.storage.session.remove(gone).catch(() => {});
+}
+
+async function noteOpened(tabId, owner) {
+  const path = typeof owner.path === 'string' ? owner.path : null;
+  // Used in the step it opened in.
+  const kept = await tabBook();
+  const used = path == null ? null : (kept.get(cycleKey(owner.thread, path)) ?? 0);
+  rewrite(kept, { [`${OPENED}${tabId}`]: { thread: owner.thread, task: Boolean(owner.task), path, keep: Boolean(owner.keep), used } });
+}
+
+/** A call used tab `tabId` (read it, acted on it, opened it): if Spindle opened it, it
+ * counts as used in its opener's step now. */
+async function markUsed(tabId) {
+  const kept = await tabBook();
+  const key = `${OPENED}${tabId}`;
+  const record = kept.get(key);
+  if (!record || typeof record.path !== 'string') return;
+  const now = kept.get(cycleKey(record.thread, record.path)) ?? 0;
+  if (record.used !== now) rewrite(kept, { [key]: { ...record, used: now } });
+}
+
+/** A step of `thread`'s opener `path` began after one that worked on pages (its calls
+ * done; the engine says so only then): the tabs that opener opened that no call used in
+ * that step close, as at its turn's end (`closeOpened`); those used wait for the next
+ * such step to say. */
+async function cycleDone(thread, path) {
+  const counter = cycleKey(thread, path);
+  const kept = await tabBook();
+  const now = kept.get(counter) ?? 0;
+  const unused = [...kept].filter(([key, owner]) => key.startsWith(OPENED) && owner?.thread === thread && owner.path === path
+    && !owner.keep && Number.isInteger(owner.used) && owner.used < now);
+  rewrite(kept, { [counter]: now + 1 }, unused.map(([key]) => key));
+  if (!unused.length) return;
+  const closed = await closeTabs(unused);
+  if (closed.length) rewrite(await tabBook(), Object.fromEntries(closed.map((tab) => [`${SWEPT}${tab.id}`, { thread, url: withoutPart(tab.url || tab.pendingUrl || '') }])));
+}
+
+/** `error`, with why the tab the call named is gone when it says the tab is (`there is
+ * no tab N`) and Spindle closed it after a step that worked on other pages. */
+async function whyGone(error, input) {
+  return Number.isInteger(input?.tab) && error.startsWith(`there is no tab ${input.tab}`) ? `${error}${await sweptNote(input.tab)}` : error;
+}
+
+/** Why a call's tab `tabId` is gone, when Spindle closed it after a step that worked on
+ * other pages ('' otherwise). */
+async function sweptNote(tabId) {
+  const swept = (await tabBook()).get(`${SWEPT}${tabId}`);
+  return swept ? ` (Spindle closed it after a step that worked on other pages without it${swept.url ? `; it showed ${swept.url}` : ''}: open it again with navigate's new_tab)` : '';
 }
 
 /** A tab Chrome made for a window a page opened during (or just after) one of Spindle's
@@ -1278,24 +1431,34 @@ function unwatchTabs() {
   chrome.tabs.onUpdated?.removeListener(tabChanged);
 }
 
-chrome.tabs.onRemoved.addListener((tabId) => { chrome.storage.session.remove(`${OPENED}${tabId}`).catch(() => {}); });
+chrome.tabs.onRemoved.addListener((tabId) => { tabBook().then((kept) => rewrite(kept, {}, [`${OPENED}${tabId}`])); });
 
 /** Closes the tabs Spindle opened for `thread`: its turns' (`tasks`: its background
  * tasks' too). Each is forgotten; one the model kept open for the user, one the user
  * pinned, or one no longer showing a web page is left open. */
 async function closeOpened(thread, { tasks = false } = {}) {
   if (!thread) return;
-  // A tab made just now whose address Chrome has yet to say, and records being written,
-  // may be this turn's: waited on (a moment at most).
+  // A tab made just now whose address Chrome has yet to say may be this turn's: waited
+  // on (a moment at most).
   const pending = born.filter((made) => made.found).map((made) => made.known);
   if (pending.length) await Promise.race([Promise.all(pending), pause(ADDRESS_WAIT_MS + 500)]);
-  await Promise.allSettled([...noting]);
-  const kept = await chrome.storage.session.get(null);
-  const mine = Object.entries(kept).filter(([key, owner]) => key.startsWith(OPENED) && owner?.thread === thread && (tasks || !owner.task));
+  const kept = await tabBook();
+  const mine = [...kept].filter(([key, owner]) => key.startsWith(OPENED) && owner?.thread === thread && (tasks || !owner.task));
+  // Its steps counted afresh next turn (its tasks' too, with them), and what was closed
+  // after a step forgotten.
+  const counted = [...kept.keys()].filter((key) => key.startsWith(`${CYCLE}${thread}:`) && (tasks || key === cycleKey(thread, '')));
+  const swept = [...kept].filter(([key, record]) => key.startsWith(SWEPT) && record?.thread === thread).map(([key]) => key);
+  rewrite(kept, {}, [...mine.map(([key]) => key), ...counted, ...swept]);
   if (!mine.length) return;
-  await chrome.storage.session.remove(mine.map(([key]) => key));
+  await closeTabs(mine);
+}
+
+/** Closes the tabs of `records` (`[key, owner]` of `opened:` records, already forgotten):
+ * one the model kept open for the user, one the user pinned, or one no longer showing a
+ * web page is left open, and a window's last tab. The tabs closed. */
+async function closeTabs(records) {
   let closing = [];
-  for (const [key, owner] of mine) {
+  for (const [key, owner] of records) {
     if (owner.keep) continue;
     const tab = await chrome.tabs.get(Number(key.slice(OPENED.length))).catch(() => null);
     // A web page, or one still loading its first (its address pending until then).
@@ -1312,11 +1475,12 @@ async function closeOpened(thread, { tasks = false } = {}) {
     const stays = here.find((tab) => tab.active) ?? here[0];
     closing = closing.filter((tab) => tab !== stays);
   }
-  closing = closing.map((tab) => tab.id);
-  if (closing.length) await chrome.tabs.remove(closing).catch(async () => {
+  const ids = closing.map((tab) => tab.id);
+  if (ids.length) await chrome.tabs.remove(ids).catch(async () => {
     // One already gone takes the others' close with it: each on its own then.
-    for (const id of closing) await chrome.tabs.remove(id).catch(() => {});
+    for (const id of ids) await chrome.tabs.remove(id).catch(() => {});
   });
+  return closing;
 }
 
 // ---- Chrome's debugger: input as the user's, dialogs, and a tab's network ------------
@@ -1982,7 +2146,9 @@ function inPage(op, args) {
         const pattern = /^\/(.+)\/([a-z]*)$/s.exec(args.find);
         if (pattern) {
           try {
-            const regexp = new RegExp(pattern[1], pattern[2].includes('i') ? pattern[2] : `${pattern[2]}i`);
+            // (Without `g` and `y`: with them a test would begin where the last one ended.)
+            const flags = pattern[2].replace(/[gy]/g, '');
+            const regexp = new RegExp(pattern[1], flags.includes('i') ? flags : `${flags}i`);
             matcher = (text) => regexp.test(text);
           } catch {
             matcher = null;
@@ -2127,7 +2293,18 @@ function inPage(op, args) {
       // A field's words are its label, never what it holds when that is a password.
       const value = element.type === 'password' ? '' : element.value;
       const label = clean(element.innerText || value || element.getAttribute('aria-label') || element.title || '', 120);
-      return { what: describe(element), submits, label, words: wordsOf(element), dest: destOf(element) };
+      // What kind of control it is, where it is no form's submit: one of the page's own
+      // (it does what the page's script says, which nothing on it tells), as against one
+      // that only opens, closes or switches something on the page; and the language its
+      // page says its words are in (`en` of `en-GB`; none said: empty). Where the words
+      // cannot be read, the first is what tells whether to ask (page-tools.mjs clicks).
+      const role = (element.getAttribute('role') ?? '').trim().toLowerCase();
+      const button = element.localName === 'button' ? kind !== 'reset' : element.localName === 'input' ? kind === 'button' : role === 'button' || role === 'menuitem';
+      const shows = element.localName === 'summary'
+        || ['aria-expanded', 'aria-haspopup', 'aria-controls', 'popovertarget', 'commandfor', 'data-toggle', 'data-dismiss', 'data-slide', 'data-bs-toggle', 'data-bs-dismiss', 'data-bs-slide'].some((mark) => element.hasAttribute(mark));
+      let lang = '';
+      for (let at = element; at && !lang; at = at.parentElement ?? at.getRootNode?.()?.host) lang = at.getAttribute?.('lang') ?? '';
+      return { what: describe(element), submits, label, words: wordsOf(element), dest: destOf(element), acts: button && !shows, lang: lang.trim().toLowerCase().split(/[-_]/)[0] };
     };
     if (op === 'target') return { value: clickOn(elementOf(args.ref)) };
     if (op === 'focused') {

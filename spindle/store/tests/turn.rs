@@ -8616,8 +8616,27 @@ fn refused_tool_call_commits_an_error_result_and_never_dispatches() {
         Action::decode(&Action::Extend.encode().unwrap()).unwrap(),
         Action::Extend
     );
+    // Continued under another limit, or none: said exactly, and never one of no steps.
+    for limit in [None, Some(1), Some(1000), Some(u32::MAX)] {
+        let action = Action::ExtendTo { limit };
+        let bytes = action.encode().unwrap();
+        assert!(Action::decode(&bytes).unwrap() == action);
+        for end in 0..bytes.len() {
+            assert!(Action::decode(&bytes[..end]).is_err());
+        }
+        let mut extra = bytes.clone();
+        extra.push(0);
+        assert!(Action::decode(&extra).is_err());
+    }
+    assert!(Action::ExtendTo { limit: Some(0) }.encode().is_err());
+    for field in [&[0u8, 0, 0, 0][..], &[1, 2, 3][..], &[0, 0, 0, 1, 0][..]] {
+        let mut bytes = b"DTA1\x0c".to_vec();
+        bytes.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        bytes.extend_from_slice(field);
+        assert!(Action::decode(&bytes).is_err(), "{field:?}");
+    }
     assert!(
-        state.extend_steps().is_err(),
+        state.extend_steps().is_err() && state.extend_steps_to(None).is_err(),
         "only a step-limit stop extends"
     );
 }

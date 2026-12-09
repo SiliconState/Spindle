@@ -25,8 +25,8 @@ toolchain=$(cd "$1" && pwd)
 out=$(mkdir -p "$2" && cd "$2" && pwd)
 
 TARGET=wasm32-unknown-linux-musl
-PYTHON=3.14.10
-PYTHON_SHA256=de414a57119abef52784d8993e341d53aed635fc2b05c2607d9f98a2c5b72032
+PYTHON=3.14.11
+PYTHON_SHA256=700b6544c39dab58dcde2d9358e77a3408995aa1bf9fa6eb51105432fe4e6335
 ZLIB=1.3.2
 ZLIB_SHA256=bb329a0a2cd0274d05519d61c667c062e06990d72e125ee2dfa8de64f0119d16
 BZIP2=1.0.8
@@ -49,7 +49,9 @@ mkdir -p "$src" "$build" "$deps/include" "$deps/lib"
 # checked by its sha256 all the same).
 fetch() {
     local url=$1 file=$src/$(basename "$1") sha=$2 mirror=${3:-}
-    [ -f "$file" ] || curl -fsSL --retry 3 -o "$file" "$url" || { [ -n "$mirror" ] && curl -fsSL --retry 3 -o "$file" "$mirror"; }
+    # A transfer that gives no byte for a minute is ended and tried again: none waits for good.
+    local get="curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60"
+    [ -f "$file" ] || $get -o "$file" "$url" || { [ -n "$mirror" ] && $get -o "$file" "$mirror"; }
     echo "$sha  $file" | sha256sum -c --quiet -
 }
 unpack() { rm -rf "$build/$2" && mkdir -p "$build/$2" && tar xf "$src/$1" -C "$build/$2" --strip-components=1; }

@@ -11,6 +11,12 @@ pub enum Event<'a> {
     Prompt {
         text: &'a str,
     },
+    /// Older history is being compacted into a summary (the session's model writes it,
+    /// which takes a while); `before` is the history's checkpoint bytes. `Compacted`
+    /// follows, with a digest in the summary's place when none comes.
+    Compacting {
+        before: usize,
+    },
     /// Older history was compacted; sizes are checkpoint bytes. `cleared`: only the long
     /// tool results of its older part were cleared (no summary), the conversation kept.
     Compacted {
@@ -30,6 +36,11 @@ pub enum Event<'a> {
     },
     /// The provider withdrew the text preview it streamed.
     ModelTextWithdrawn,
+    /// The thinking a recorded step kept to read (`protocol::thought_of`), sent before its
+    /// `ModelText`; not sent for a step that kept none.
+    ModelThought {
+        text: &'a str,
+    },
     /// The recorded model text of a step; empty text ends streamed text with a newline.
     ModelText {
         text: &'a str,
@@ -144,9 +155,10 @@ pub enum Event<'a> {
     },
     /// The last turn already finished, so there is nothing to continue.
     NothingToContinue,
-    /// Continue after the step limit granted the turn a fresh step budget.
+    /// Continue after the step limit gave the turn its steps again: as many as the
+    /// session says now (None: it pauses there no more).
     Extended {
-        steps: u32,
+        steps: Option<u32>,
     },
     /// A message sent while the turn ran was given to the model.
     Steered {
@@ -205,6 +217,16 @@ pub struct Settings {
     /// Dollar budget for the thread (None: unlimited). A model request whose worst case
     /// would take the thread's spend past it is not sent; nested calls count too.
     pub max_usd: Option<f64>,
+    /// The model requests a turn makes before it pauses to be continued (None: it never
+    /// does; a session that does not say: `TURN_STEPS`). A turn takes it as it begins,
+    /// and again each time it is continued past its pause.
+    pub max_steps: Option<u32>,
+    /// The thread's reader asked to see the model's thinking. Clients show what a reply
+    /// kept of it, and a chat server's reasoning (which no request need send back unless
+    /// it asked for thinking) is kept with the thread to be shown. Off (a session that
+    /// does not say), clients draw none of it and none is kept beyond what a provider
+    /// must be sent back: the thread is no larger for it.
+    pub show_thinking: bool,
     /// The workspace is Spindle's own source (a self-edit thread of `spindle serve`):
     /// the model is told how its changes reach the host (`self_edit_guidance`).
     pub self_edit: bool,
@@ -484,6 +506,51 @@ pub fn token_bytes(tokens: u64) -> usize {
     usize::try_from(tokens.saturating_mul(3) / 10 * 8).unwrap_or(usize::MAX)
 }
 
+/// The least history kept verbatim before older turns are compacted, however small the
+/// model's window (`shape::history_budget`, `history_room`).
+pub(crate) const HISTORY_MIN: usize = 16 * 1024;
+
+/// The history a request keeps before older turns are compacted: `budget` (the route's,
+/// or less by the session's `compact_tokens`), and, where the model's `window` is known,
+/// no more than it leaves beside the largest `reply` and what the request carries besides
+/// (`offered` bytes: system text and tools, `Env::offered_bytes`), at three bytes a
+/// token, at least `HISTORY_MIN`. The route's budget leaves a fifth of the room beside
+/// the reply for them, which a large window has to spare; a small one (a model on this
+/// computer with 32K tokens, at max effort) may not.
+pub(crate) fn history_room(
+    budget: usize,
+    window: Option<u64>,
+    reply: u32,
+    offered: usize,
+) -> usize {
+    let Some(window) = window else {
+        return budget;
+    };
+    // Their tokens counted high (three bytes each; JSON schemas and prose run longer).
+    let beside = (offered as u64).div_ceil(3);
+    let room = window
+        .saturating_sub(u64::from(reply))
+        .saturating_sub(beside)
+        .saturating_mul(3);
+    budget.min(usize::try_from(room).unwrap_or(usize::MAX).max(HISTORY_MIN))
+}
+
+/// `max_steps` as JSON gives it: a count of model requests, or None (a turn never
+/// pauses) for 0 or null.
+pub fn max_steps(value: &Value) -> Result<Option<u32>> {
+    match value {
+        Value::Null => Ok(None),
+        value => match value.as_u64().map(u32::try_from) {
+            Some(Ok(0)) => Ok(None),
+            Some(Ok(steps)) => Ok(Some(steps)),
+            _ => Err(
+                "`max_steps` must be a whole number of model requests, or 0 or null for no pause"
+                    .into(),
+            ),
+        },
+    }
+}
+
 /// `compact_tokens` as JSON gives it: a count in range, or None for 0 or null.
 pub fn compact_tokens(value: &Value) -> Result<Option<u64>> {
     match value {
@@ -562,6 +629,12 @@ impl Settings {
         }
         let compact_tokens = compact_tokens(&value["compact_tokens"])
             .map_err(|error| format!("stored settings: {error}"))?;
+        // A session that does not say pauses where sessions do (`TURN_STEPS`); one that
+        // says 0 or null never does.
+        let max_steps = match value.get("max_steps") {
+            None => Some(crate::driver::TURN_STEPS),
+            Some(steps) => max_steps(steps).map_err(|error| format!("stored settings: {error}"))?,
+        };
         let settings = Self {
             provider: value["provider"].as_str().unwrap_or_default().into(),
             model: value["model"].as_str().unwrap_or_default().into(),
@@ -592,6 +665,8 @@ impl Settings {
             max_usd: value["max_usd"]
                 .as_f64()
                 .filter(|max| max.is_finite() && *max >= 0.0),
+            max_steps,
+            show_thinking: value["show_thinking"].as_bool().unwrap_or(false),
             self_edit: value["self_edit"].as_bool().unwrap_or(false),
             // Saved tools were checked when they were set; a list that no longer reads
             // as one is refused, not silently dropped.
@@ -664,6 +739,15 @@ impl Settings {
         // Written only when set: a session without it reads as it always did.
         if let Some(tokens) = self.compact_tokens {
             value["compact_tokens"] = json!(tokens);
+        }
+        // Written only when the session says its own (0: no pause): one that does not
+        // keeps the file an older build reads and writes.
+        if self.max_steps != Some(crate::driver::TURN_STEPS) {
+            value["max_steps"] = json!(self.max_steps.unwrap_or(0));
+        }
+        // Written only when on, for the same reason.
+        if self.show_thinking {
+            value["show_thinking"] = json!(true);
         }
         Ok(value)
     }

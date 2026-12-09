@@ -385,7 +385,9 @@ fn killed_runs_keep_the_output_printed_before_the_kill() {
                 "-c".into(),
                 "echo started; sleep 20".into(),
             ],
-            Duration::from_millis(500),
+            // The deadline counts the wait for a sandbox slot too: room for the other
+            // tests of this file holding them, so the command has started before it ends.
+            Duration::from_secs(5),
             &AtomicBool::new(false),
         )
         .unwrap_err();

@@ -13,7 +13,9 @@ use dext_transcript::{Block, Message};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{SUMMARY_BYTES, SUMMARY_TOKENS};
+use super::SUMMARY_BYTES;
+#[cfg(test)]
+use super::{SUMMARY_TOKENS, summary_tokens};
 
 /// Bounds and instructions for the one summary request.
 pub(crate) const SUMMARY_SOURCE: usize = 768 * 1024;
@@ -24,7 +26,7 @@ continues it. Keep everything needed to carry on: the user's goals, requirements
 preferences; decisions made and why; files created or changed and what they hold; commands \
 run and their outcomes, especially failures and how they were fixed; anything still \
 broken, open questions and the next steps. Be specific: exact paths, names, numbers and \
-error messages. At most about 1,500 words.";
+error messages. At most about {words} words.";
 /// Stage prefix of a compaction summary's journal (`summary-<command>`).
 pub(crate) const SUMMARY_STAGE: &str = "summary-";
 
@@ -97,13 +99,25 @@ fn summary_entries(message: &Message, prompt: bool) -> Vec<String> {
 /// the history a recorded reply is for). `dropped` was made with the current request's
 /// place (`prompt`) marked already (`Step::compact_need`).
 pub(crate) fn summary_input(dropped: &super::Dropped, _prompt: Option<usize>) -> (String, Value) {
-    let source = dropped.0.clone();
+    let source = dropped.source.clone();
+    let ask = SUMMARY_PROMPT.replace("{words}", &summary_words(dropped.room));
     let input = json!({
-        "prompt": format!("{SUMMARY_PROMPT}\n\n{source}"),
+        "prompt": format!("{ask}\n\n{source}"),
         "system": SUMMARY_SYSTEM,
-        "max_tokens": SUMMARY_TOKENS,
+        "max_tokens": dropped.tokens,
     });
     (source, input)
+}
+
+/// The words a summary is asked for at most: about 1,500, fewer where the summary's
+/// `room` (bytes) is less (at about eight bytes a word), so that what the model writes
+/// is kept whole and not clipped before its end (where the next steps are).
+fn summary_words(room: usize) -> String {
+    let words = (room / 8 / 100 * 100).clamp(100, 1500);
+    match words {
+        1000.. => format!("{},{:03}", words / 1000, words % 1000),
+        _ => words.to_string(),
+    }
 }
 
 /// What a fresh summary reply used, as a `usage` event counts it (input with cached
@@ -120,14 +134,14 @@ pub(crate) fn summary_usage(reply: &Value) -> Option<(u64, u64)> {
     ))
 }
 
-/// The summary a reply carries, at most `SUMMARY_BYTES`. None (the digest stands in)
-/// for a failure or an empty text.
-pub(crate) fn summary_text(reply: &Value) -> Option<String> {
+/// The summary a reply carries, at most `room` bytes (`Dropped::room`, itself at most
+/// `SUMMARY_BYTES`). None (the digest stands in) for a failure or an empty text.
+pub(crate) fn summary_text(reply: &Value, room: usize) -> Option<String> {
     if reply["ok"] != true {
         return None;
     }
     let text = reply["data"]["text"].as_str()?.trim();
-    (!text.is_empty()).then(|| clip(text, SUMMARY_BYTES))
+    (!text.is_empty()).then(|| clip(text, room.min(SUMMARY_BYTES)))
 }
 
 /// A compaction summary's journal before anything is sent: its stage, and the digest
@@ -257,6 +271,34 @@ mod tests {
         }
         kept.reverse();
         kept.join("\n")
+    }
+
+    #[test]
+    fn a_summary_is_asked_for_in_the_words_its_room_keeps_whole() {
+        // The largest room (a large window) asks as it always did.
+        let dropped = |room| super::super::Dropped {
+            source: "User: [t:x] hello".into(),
+            room,
+            tokens: summary_tokens(16_384),
+        };
+        let (_, input) = summary_input(&dropped(super::super::SUMMARY_BYTES), None);
+        let prompt = input["prompt"].as_str().unwrap();
+        assert!(prompt.contains("error messages. At most about 1,500 words.\n\nUser:"));
+        assert_eq!(input["max_tokens"], SUMMARY_TOKENS);
+        // A small window's (a quarter of its history budget): fewer, never clipped.
+        for (room, words) in [
+            (9_542, "1,100"),
+            (7_999, "900"),
+            (4_096, "500"),
+            (10, "100"),
+        ] {
+            let (_, input) = summary_input(&dropped(room), None);
+            let asked = format!("At most about {words} words.");
+            assert!(input["prompt"].as_str().unwrap().contains(&asked), "{room}");
+        }
+        // The output any request on the route asks for, at most the summary's own cap.
+        assert_eq!(summary_tokens(4_096), 4_096);
+        assert_eq!(summary_tokens(0), 1);
     }
 
     #[test]

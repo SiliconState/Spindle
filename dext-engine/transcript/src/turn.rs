@@ -664,13 +664,30 @@ impl TurnContinuation {
     /// Resumes a turn halted by the step limit with a fresh step count. The limit
     /// stops only between rounds, so history is whole and no effect is pending.
     pub fn extend_steps(&self) -> Result<Self, Error> {
-        if !matches!(self.state, State::Transcript(_)) || !self.pending_effects()?.is_empty() {
+        self.extend_steps_to(self.header.max_iterations)
+    }
+
+    /// As `extend_steps`, the turn going on under `limit` from here (None: none): the
+    /// host's limit may have changed since the turn began. A limit of no steps at all
+    /// is refused (the turn could never ask its model again).
+    pub fn extend_steps_to(&self, limit: Option<u32>) -> Result<Self, Error> {
+        if !matches!(self.state, State::Transcript(_))
+            || !self.pending_effects()?.is_empty()
+            || limit == Some(0)
+        {
             return Err(Error::State);
         }
         let mut next = self.clone();
         next.control = self.control.extend_iterations().map_err(|_| Error::State)?;
+        next.header.max_iterations = limit;
         next.checkpoint()?;
         Ok(next)
+    }
+
+    /// The model requests this turn makes before it stops to be continued (None: no
+    /// limit).
+    pub fn step_limit(&self) -> Option<u32> {
+        self.header.max_iterations
     }
 
     /// Cleanup/reconciliation of outstanding effects remains host-owned.

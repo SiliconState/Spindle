@@ -32,6 +32,67 @@ export function reaches(memory, end) {
 /** Thrown through a replaced image's frames, back to `call`. */
 const RESTART = Symbol('restart at the new image');
 
+/** The program did what no Linux program does (its entry returned: exit is a syscall)
+ * or named a function it does not have: its process ends, as at a trap. */
+class ProgramFault extends Error {}
+
+/** Raised in the kernel (see kernelFault): thrown on out of the worker, so the machine
+ * ends with `message` and the runner boots a fresh one. */
+export class KernelFault extends Error {}
+
+/** The frames V8 keeps of an error's stack in a task (10 unless told): `kernelFault`
+ * reads the innermost wasm frame, which an import the kernel called keeps below its own
+ * JS frames (a few now; a deeper import would leave none in 10, and its fault would be
+ * taken for the program's). Errors are rare here: the cost is nothing. */
+const FAULT_FRAMES = 64;
+
+/** The wasm frames of a V8 stack's text, innermost first: {name, script}
+ * (`at NAME (wasm://wasm/SCRIPT:wasm-function[N]:0xOFFSET)`, or with no NAME). */
+function wasmFrames(stack) {
+  const frames = [];
+  for (const line of String(stack ?? '').split('\n')) {
+    const found = /^\s*at (?:(\S+) \()?(wasm:\/\/wasm\/[^\s:()]+):wasm-function\[\d+\]/.exec(line);
+    if (found) frames.push({ name: found[1] ?? '', script: found[2] });
+  }
+  return frames;
+}
+
+/** Whether `error`, caught where the kernel entered the program (`call`), came out of
+ * the kernel: its innermost wasm frame is the kernel's (`kernelStack`, the stack of
+ * `call` itself, which the kernel called, says which script that is), so kernel code
+ * trapped or an import it called threw. The kernel is then half way through something
+ * (an interrupt entered and never left, a lock held) and must not go on. Returns where
+ * (for the machine's end), or null: raised in the program (the kernel ends its
+ * process), or a stack that does not say. */
+export function kernelFault(error, kernelStack) {
+  if (error instanceof ProgramFault) return null;
+  const [caller] = wasmFrames(kernelStack);
+  if (!caller || wasmFrames(error?.stack)[0]?.script !== caller.script) return null;
+  return faultLine(error);
+}
+
+/** A fault out of the kernel in a line: what it was and the innermost kernel functions
+ * it came out of (up to the program's frames, when a program called it), and, thrown
+ * in an import the kernel called, the file and line that threw; or null when its stack
+ * shows no wasm frame. Outside `call` every wasm frame a worker has is the kernel's
+ * (task.mjs). */
+export function faultLine(error) {
+  const stack = String(error?.stack ?? '');
+  const frames = wasmFrames(stack);
+  if (!frames.length) return null;
+  const { script } = frames[0];
+  const inner = frames.findIndex((frame) => frame.script !== script);
+  // By function: V8 puts the module's name first (`vmlinux.o.NAME` for
+  // wasm://wasm/vmlinux.o-HASH).
+  const module = `${script.slice('wasm://wasm/'.length).replace(/-[0-9a-f]+$/, '')}.`;
+  const where = frames.slice(0, Math.min(3, inner < 0 ? frames.length : inner))
+    .map(({ name }) => (name.startsWith(module) ? name.slice(module.length) : name) || '?');
+  // The innermost frame, when it is JavaScript's: its file's name, line and column.
+  const first = stack.split('\n').find((line) => /^\s*at /.test(line)) ?? '';
+  const thrown = /wasm:\/\//.test(first) ? null : /([^/\s()]+:\d+:\d+)\)?\s*$/.exec(first);
+  return `the kernel faulted (${error?.name ?? 'Error'}: ${error?.message ?? error}) in ${where.join(' < ')}${thrown ? `, thrown at ${thrown[1]}` : ''}`;
+}
+
 /** The memory a program imports ({minimum, maximum, shared}), or null: one memory,
  * `env.memory`, shared, with a maximum (its threads share it; it is made to that size). */
 export function programMemory(bytes) {
@@ -110,9 +171,15 @@ export function userImports(kernelMemory, kernel, image = null) {
   const siginfo = [];
 
   const table = () => instance.exports.__indirect_function_table;
+  /** The program's function `index` (a clone's entry, a signal handler). */
+  const programFunction = (index) => {
+    const found = index < table().length ? table().get(index) : null;
+    if (typeof found !== 'function') throw new ProgramFault(`no function ${index} in the program`);
+    return found;
+  };
   const start = () => {
     instance.exports._start();
-    throw new Error('_start returned without exiting');
+    throw new ProgramFault('_start returned without exiting');
   };
   let entry = start;
 
@@ -213,6 +280,7 @@ export function userImports(kernelMemory, kernel, image = null) {
       },
       instantiate: (fresh) => instantiate(Boolean(fresh)),
       call() {
+        if (!(Error.stackTraceLimit >= FAULT_FRAMES)) Error.stackTraceLimit = FAULT_FRAMES;
         for (;;) {
           try {
             entry();
@@ -220,15 +288,20 @@ export function userImports(kernelMemory, kernel, image = null) {
             if (error === RESTART) continue;
             // The kernel halting this worker (the task died) unwinds through here.
             if (error instanceof Halt) throw error;
-            // A trap (unreachable, a bad access): the kernel ends the process.
+            // Out of the kernel: never back into it. The machine ends (task.mjs), and
+            // its commands run again on a fresh one.
+            const fault = kernelFault(error, new Error().stack);
+            if (fault) throw new KernelFault(fault);
+            // A trap in the program (unreachable, a bad access): the kernel ends the
+            // process.
             return;
           }
         }
       },
       switch_entry(fn, arg) {
         entry = () => {
-          table().get(fn >>> 0)(arg);
-          throw new Error("a thread's function returned without exiting");
+          programFunction(fn >>> 0)(arg);
+          throw new ProgramFault("a thread's function returned without exiting");
         };
       },
       unwind() {
@@ -236,12 +309,12 @@ export function userImports(kernelMemory, kernel, image = null) {
         throw RESTART;
       },
       call_signal_handler(fn, sig) {
-        table().get(fn >>> 0)(sig);
+        programFunction(fn >>> 0)(sig);
       },
       call_siginfo_handler(trampoline, fn, sig) {
         siginfo.push(null);
         try {
-          table().get(trampoline >>> 0)(fn, sig);
+          programFunction(trampoline >>> 0)(fn, sig);
           return siginfo.at(-1) ?? -EINVAL;
         } finally {
           try {

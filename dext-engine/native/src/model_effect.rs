@@ -13,6 +13,7 @@ pub struct LiveRoute {
     identity: Identity,
     headers: HeaderMap,
     capture_reasoning: bool,
+    show_reasoning: bool,
     preserve_timing_cache: bool,
 }
 impl std::fmt::Debug for LiveRoute {
@@ -48,11 +49,18 @@ impl LiveRoute {
             identity,
             headers,
             capture_reasoning: false,
+            show_reasoning: false,
             preserve_timing_cache: false,
         })
     }
     pub fn capture_reasoning(mut self, enabled: bool) -> Self {
         self.capture_reasoning = enabled;
+        self
+    }
+    /// Keeps an OpenAI Chat server's reasoning for a reader where it is not captured
+    /// (`WireAttempt::show_reasoning`).
+    pub fn show_reasoning(mut self, enabled: bool) -> Self {
+        self.show_reasoning = enabled;
         self
     }
     pub fn preserve_timing_cache(mut self, enabled: bool) -> Self {
@@ -111,7 +119,14 @@ impl ModelTransport {
     /// Supported TLS/runtime configuration is host-owned, not a persisted grant.
     pub fn new(deadlines: Deadlines) -> anyhow::Result<Self> {
         deadlines.validate()?;
+        // `localhost` is this computer, whatever a resolver or hosts file says: plain
+        // HTTP is allowed to it (`attempt::endpoint_allowed`), so it is never looked up.
+        let here = [
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, 0)),
+            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, 0)),
+        ];
         let client = reqwest::Client::builder()
+            .resolve_to_addrs(crate::attempt::LOCALHOST, &here)
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never())
@@ -181,11 +196,20 @@ impl ModelTransport {
         if waiting.request().identity() != &route.identity {
             return Err(AttemptError::Unauthorized);
         }
+        // The hosts' own rule (they refuse before reserving; this is the last check).
+        if !crate::attempt::endpoint_allowed(&route.identity.endpoint) {
+            return Err(AttemptError::Invalid);
+        }
         let endpoint =
             reqwest::Url::parse(&route.identity.endpoint).map_err(|_| AttemptError::Invalid)?;
+        // And as the address parses here, which is where the request goes.
         let loopback = endpoint.host_str().is_some_and(|host| {
-            host.parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
+            host == crate::attempt::LOCALHOST
+                || host
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
         });
         if !endpoint.username().is_empty()
             || endpoint.password().is_some()
@@ -199,7 +223,8 @@ impl ModelTransport {
             waiting,
             route.capture_reasoning,
             route.preserve_timing_cache,
-        )?;
+        )?
+        .show_reasoning(route.show_reasoning);
         let mut request = self
             .client
             .post(endpoint)

@@ -15,7 +15,8 @@ sha=$(field sha256)
     || { echo "image.json pins no image yet: run the wasm Linux workflow and commit the image.json it prints" >&2; exit 1; }
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-curl -fsSL --retry 3 -o "$work/image.tar" "$url"
+# A transfer that gives no byte for a minute is ended and tried again: none waits for good.
+curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$work/image.tar" "$url"
 echo "$sha  $work/image.tar" | sha256sum -c --quiet -
 rm -rf "$out"
 mkdir -p "$out"

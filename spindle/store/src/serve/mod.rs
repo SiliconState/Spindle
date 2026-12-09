@@ -45,7 +45,9 @@ const MAX_UPLOAD: usize = 8 * 1024 * 1024;
 const MAX_UPLOADS: u64 = 64 * 1024 * 1024;
 const MAX_ATTACHMENTS: usize = 32;
 /// Finished receipts are kept a week (retries stay idempotent), a deleted thread's an hour.
-const KEEP_RECEIPTS: u64 = 7 * 24 * 3600 * 1000;
+/// A request older than that which names when it was first made is refused where its ID
+/// is no longer held (`v1`'s `request_id_retired`): it may have run already.
+pub(crate) const KEEP_RECEIPTS: u64 = 7 * 24 * 3600 * 1000;
 const KEEP_DELETED: u64 = 3600 * 1000;
 /// A deleted thread's directory stays in HOST_DIR/trash this long, for an operator to
 /// move back (with its `sessions` row).
@@ -381,6 +383,7 @@ impl Observer for Sink {
         self.0.push_api(api);
         let mut data = match event {
             Event::Prompt { text } => json!({"type":"prompt","text":text}),
+            Event::Compacting { before } => json!({"type":"compacting","before":before}),
             Event::Compacted {
                 before,
                 after,
@@ -443,7 +446,7 @@ impl Observer for Sink {
             }
             Event::NothingToContinue => json!({"type":"notice","text":"Nothing to continue"}),
             Event::Extended { steps } => {
-                json!({"type":"notice","text":format!("Continuing past the step limit with {steps} more steps")})
+                json!({"type":"notice","text": spindle_store::driver::extended_words(steps)})
             }
             Event::Steered { text } => json!({"type":"steered","text":text}),
             Event::ReplyCut => {
@@ -779,10 +782,25 @@ fn run_bounded(command: &mut std::process::Command, log: &Path, limit: Duration)
     }
 }
 
-pub fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
-    if args == ["--check"] {
-        return check(root);
+/// What `serve` was asked for, read from its options.
+struct Options {
+    port: u16,
+    origin: Option<String>,
+    source: Option<PathBuf>,
+    access: Option<(String, String)>,
+    resume: bool,
+}
+
+/// Whether `serve` takes these options (`spindle init --service` writes them into a
+/// unit, and says here what `serve` would say at its start).
+pub fn check_options(args: &[String]) -> Result<()> {
+    if args.iter().any(|arg| arg == "--check") {
+        return Err("`--check` starts nothing: it is no option for a unit".into());
     }
+    options(args.to_vec()).map(|_| ())
+}
+
+fn options(args: Vec<String>) -> Result<Options> {
     let mut port = 8790u16;
     let mut origin = None;
     let mut source = None;
@@ -840,6 +858,26 @@ pub fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
         }
         _ => return Err("--access-team and --access-aud go together".into()),
     };
+    Ok(Options {
+        port,
+        origin,
+        source,
+        access,
+        resume,
+    })
+}
+
+pub fn run(root: PathBuf, args: Vec<String>) -> Result<()> {
+    if args == ["--check"] {
+        return check(root);
+    }
+    let Options {
+        port,
+        origin,
+        source,
+        access,
+        resume,
+    } = options(args)?;
     // The team's keys are kept in the host directory, so only once it is checked.
     let started = Host::open(root.clone(), origin, source).and_then(|host| {
         if let Some((team, audience)) = &access {
@@ -1308,6 +1346,7 @@ impl Host {
                 | "say"
                 | "continue"
                 | "retry"
+                | "compact"
                 | "rewind"
                 | "stop"
                 | "promote"
@@ -2019,6 +2058,8 @@ impl Host {
                             }),
                         "continue" if data["until"] == "unknown" => session.resume_until_unknown(),
                         "continue" => session.resume(),
+                        // The history compacted now, as a turn's own compaction is.
+                        "compact" => session.compact_history(),
                         "task_start" => {
                             let task = data["task"]
                                 .as_str()
@@ -2623,6 +2664,8 @@ impl Host {
             let mut phase = "Empty".to_string();
             let mut complete = true;
             let mut stop = None;
+            // (A pause at the step limit: Continue goes on, nothing to recover.)
+            let mut paused = false;
             let mut recorded = false;
             let mut rejected = None;
             let mut follow_up = false;
@@ -2633,7 +2676,8 @@ impl Host {
                 // A session pack's follow-up the host stopped before delivering: Continue.
                 follow_up = complete && revision == head && !busy && view.pack_follow_up(state.execution()).unwrap_or(false);
                 if let Phase::Stopped(kind) = state.control().phase() {
-                    stop = Some(agent::stop_text(kind));
+                    stop = Some(spindle_store::driver::stop_words(kind, state.step_limit()));
+                    paused = kind == Stop::Iterations;
                 }
                 messages = state.transcript().map_err(|_| spindle_store::Error::Incompatible)?.messages;
                 // (A message as it was written: without the engine's line for its pictures.)
@@ -2679,7 +2723,7 @@ impl Host {
                 }
                 targets.push(*step);
             }
-            let halted = stop.is_some() && !complete && revision == head && stop != Some(agent::stop_text(Stop::Iterations));
+            let halted = stop.is_some() && !complete && revision == head && !paused;
             if !halted {
                 recover = None;
             }
@@ -3933,30 +3977,34 @@ fn route(
             // its scripts (and meta refreshes) taken out as a preview token's are, and
             // connecting to nothing.
             if request.query.get("render").map(String::as_str) == Some("1") {
-                // A page as a page; anything else (an SVG) as what it is, never as HTML.
+                // A page as a page, cleaned. An SVG or any other XML, which is a document
+                // of its own to the frame it is shown in and one nothing cleans, as what
+                // shows it and can do nothing (`preview::inert`). Anything else as what
+                // it is.
                 let path = request.query.get("path").map(String::as_str).unwrap_or("");
-                let page = preview::mime(path).starts_with("text/html");
-                let text = if page {
-                    preview::bundle(
-                        &String::from_utf8_lossy(&text),
-                        path,
-                        "",
-                        |_| None,
-                        false,
-                        false,
+                let kind = preview::mime(path);
+                let (kind, text) = if kind.starts_with("text/html") {
+                    (
+                        "text/html; charset=utf-8",
+                        preview::bundle(
+                            &String::from_utf8_lossy(&text),
+                            path,
+                            "",
+                            |_| None,
+                            false,
+                            false,
+                        )
+                        .into_bytes(),
                     )
-                    .into_bytes()
+                } else if preview::xml_document(kind) {
+                    preview::inert(kind, &text)
                 } else {
-                    text
+                    (kind, text)
                 };
                 http::headers_with(
                     stream,
                     200,
-                    if page {
-                        "text/html; charset=utf-8"
-                    } else {
-                        preview::mime(path)
-                    },
+                    kind,
                     &format!(
                         "Content-Disposition: inline\r\nX-DNS-Prefetch-Control: off\r\nConnection-Allowlist: {}\r\n{extra}",
                         http::NOWHERE
@@ -4714,10 +4762,18 @@ mod tests {
             ),
             file("site/data.json", b"{\"ok\":true}"),
             file("site/docs/index.html", b"<p>docs</p>"),
+            file(
+                "site/feed.xml",
+                b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><link rel=\"preconnect\" href=\"//leak.example\"/></head></html>",
+            ),
             file("site/img/logo.png", b"\x89PNG\r\n\x1a\n"),
             file(
                 "site/index.html",
                 b"<!doctype html><link rel=stylesheet href=style.css><script type=module src=app.mjs></script><img src=img/logo.png>",
+            ),
+            file(
+                "site/pic.svg",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"><link xmlns=\"http://www.w3.org/1999/xhtml\" rel=\"preconnect\" href=\"//leak.example\"/></svg>",
             ),
             file("site/style.css", b"body{color:rgb(1,2,3)}"),
             file("site/util.js", b"export const x = 1;"),
@@ -4885,6 +4941,9 @@ mod tests {
             ("site/util.js", "text/javascript; charset=utf-8"),
             ("site/data.json", "application/json"),
             ("site/img/logo.png", "image/png"),
+            // (Asked for as a page's image or a script's fetch is: as they are.)
+            ("site/pic.svg", "image/svg+xml"),
+            ("site/feed.xml", "application/xml"),
         ] {
             let (status, head, bytes) = fetch(&format!("{url}{path}"));
             assert_eq!(status, 200, "{path}: {head}");
@@ -4969,6 +5028,60 @@ mod tests {
             ),
         );
         assert_eq!(status, 403);
+        // An SVG or XML file is a document of its own to a tab or a frame, and one
+        // nothing cleans: a hint written in it in HTML's namespace is read there. Asked
+        // for as a document (what a browser says of a navigation: its Sec-Fetch-Dest,
+        // or an Accept that names text/html), an SVG comes as a page that shows it as an
+        // image, where none is read, and any other XML as its text; asked for as an
+        // image or by a script, as it is.
+        let stored = |path: &str| site.iter().find(|f| f.0 == path).unwrap().1.clone();
+        let asked = |path: &str, says: &str| {
+            exchange(
+                &host,
+                &format!("GET {url}{path} HTTP/1.1\r\nHost: HOST\r\n{says}\r\n"),
+            )
+        };
+        for says in [
+            "Sec-Fetch-Dest: iframe\r\nAccept: */*\r\n",
+            "Sec-Fetch-Dest: document\r\n",
+            "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8\r\n",
+        ] {
+            let (status, head, bytes) = asked("site/pic.svg", says);
+            assert_eq!(status, 200, "{says}: {head}");
+            assert!(
+                head.contains("Content-Type: text/html; charset=utf-8\r\n"),
+                "{says}: {head}"
+            );
+            let page = String::from_utf8(bytes).unwrap();
+            assert!(
+                page.starts_with("<!doctype html>")
+                    && page.contains("<img alt=\"\" src=\"data:image/svg+xml;base64,")
+                    && !page.contains("leak.example")
+                    && !page.contains("<link"),
+                "{says}: {page}"
+            );
+            let (status, head, bytes) = asked("site/feed.xml", says);
+            assert_eq!(status, 200, "{says}: {head}");
+            assert!(
+                head.contains("Content-Type: text/plain; charset=utf-8\r\n"),
+                "{says}: {head}"
+            );
+            assert_eq!(bytes, stored("site/feed.xml"), "{says}");
+        }
+        for says in [
+            "Sec-Fetch-Dest: image\r\nAccept: image/avif,image/webp,image/svg+xml,*/*;q=0.8\r\n",
+            "Sec-Fetch-Dest: empty\r\nAccept: text/html\r\n",
+            "Accept: image/webp,image/svg+xml,image/*,*/*;q=0.8\r\n",
+            "",
+        ] {
+            let (status, head, bytes) = asked("site/pic.svg", says);
+            assert_eq!(status, 200, "{says}: {head}");
+            assert!(
+                head.contains("Content-Type: image/svg+xml\r\n"),
+                "{says}: {head}"
+            );
+            assert_eq!(bytes, stored("site/pic.svg"), "{says}");
+        }
         // The single-file preview (`render=1`, used for SVG) still works with the cookie,
         // its scripts taken out and in a sandbox that would not run one.
         let (status, head, bytes) = exchange(
@@ -4995,6 +5108,33 @@ mod tests {
         assert_eq!(status, 200);
         assert!(head.contains("Content-Type: application/json"), "{head}");
         assert!(!head.contains("api.github.com"));
+        // But an SVG, and any other XML, which the frame it is shown in would read as a
+        // document: it comes as what shows it and can do nothing, whoever asks.
+        for (path, kind, holds) in [
+            (
+                "site/pic.svg",
+                "text/html; charset=utf-8",
+                "<img alt=\"\" src=\"data:image/svg+xml;base64,",
+            ),
+            ("site/feed.xml", "text/plain; charset=utf-8", "<html xmlns="),
+        ] {
+            let (status, head, bytes) = exchange(
+                &host,
+                &format!(
+                    "GET /api/sessions/s/file?revision={revision}&path={path}&render=1 HTTP/1.1\r\nHost: HOST\r\nCookie: spindle={cookie}\r\n\r\n"
+                ),
+            );
+            assert_eq!(status, 200, "{path}: {head}");
+            assert!(
+                head.contains(&format!("Content-Type: {kind}\r\n")),
+                "{path}: {head}"
+            );
+            assert!(
+                head.contains("Content-Security-Policy: sandbox; default-src 'none';"),
+                "{path}: {head}"
+            );
+            assert!(String::from_utf8_lossy(&bytes).contains(holds), "{path}");
+        }
         for invalid in [json!(true), json!("*"), json!(["https://api.github.com"])] {
             assert_eq!(
                 mint(

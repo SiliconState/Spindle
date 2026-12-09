@@ -243,6 +243,42 @@ fn recovery_budget_limits_and_cancel_do_not_silently_restart_or_finish() {
     let stopped = restore(&prepare(&after));
     assert_eq!(stopped.control().phase(), Phase::Stopped(Stop::Iterations));
     assert!(stopped.pending_effects().unwrap().is_empty());
+    assert_eq!(stopped.step_limit(), Some(1));
+    // Continued, it has its steps again: under the limit it had, under another, or
+    // under none (never under a limit of no steps). Only a turn stopped at its limit is.
+    let again = restore(&stopped.extend_steps().unwrap());
+    assert_eq!(again.control().phase(), Phase::Ready);
+    assert_eq!(
+        (again.control().iterations(), again.step_limit()),
+        (0, Some(1))
+    );
+    assert_eq!(
+        again.checkpoint().unwrap(),
+        stopped
+            .extend_steps_to(Some(1))
+            .unwrap()
+            .checkpoint()
+            .unwrap()
+    );
+    let wider = restore(&stopped.extend_steps_to(Some(1000)).unwrap());
+    assert_eq!(wider.step_limit(), Some(1000));
+    let free = restore(&stopped.extend_steps_to(None).unwrap());
+    assert_eq!(free.step_limit(), None);
+    assert!(stopped.extend_steps_to(Some(0)).is_err());
+    assert!(after.extend_steps_to(None).is_err());
+    // Under none it goes on past where it stopped before.
+    let mut going = free;
+    for _ in 0..3 {
+        let wait = prepare(&going);
+        assert_eq!(wait.control().phase(), Phase::ModelWait);
+        let tools = wait
+            .apply_model(&response(&wait, 1, "tool_use"), "route-v1")
+            .unwrap();
+        let Effect::Tool { id, call } = tools.pending_effects().unwrap().remove(0) else {
+            panic!("tool");
+        };
+        going = tools.apply_tool(&id, result(&call.id)).unwrap();
+    }
     let cancelled = restore(&wait.cancel().unwrap());
     assert_eq!(cancelled.control().phase(), Phase::Stopped(Stop::Cancelled));
     assert!(cancelled.pending_effects().unwrap().is_empty());

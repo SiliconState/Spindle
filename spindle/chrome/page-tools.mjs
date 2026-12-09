@@ -21,6 +21,32 @@ export const PAGE_ACCESS = ['https://*/*', 'http://*/*'];
  * do): asked the first time the user takes one, and the tool uses it once given. */
 export const PICTURE_ACCESS = ['<all_urls>'];
 
+/** What an organisation's policy sets (Chrome's managed storage for this extension,
+ * `policy.json`), and nothing it does not: page reading or page actions off, and the
+ * least Before acting may be. Anything else in it is not read. */
+export function policyOf(managed) {
+  const policy = {};
+  if (managed?.PageReading === false) policy.reading = false;
+  if (managed?.PageActions === false) policy.acting = false;
+  if (managed?.BeforeActing === 'ask' || managed?.BeforeActing === 'auto') policy.confirm = managed.BeforeActing;
+  return policy;
+}
+
+/** The Pages record as a policy leaves it: what it turns off is off, and Before acting
+ * asks at least as much as it says (people may choose to be asked more, never less).
+ * Without a policy, the record as it is. */
+export function policed(kept, policy) {
+  if (!policy || !Object.keys(policy).length) return kept;
+  const order = ['full', 'auto', 'ask'];
+  const mode = confirmMode(kept);
+  return {
+    ...(kept ?? {}),
+    reading: policy.reading === false ? false : kept?.reading,
+    acting: policy.reading === false || policy.acting === false ? false : kept?.acting,
+    confirm: order.indexOf(policy.confirm ?? 'full') > order.indexOf(mode) ? policy.confirm : mode,
+  };
+}
+
 /** The switches as kept: each is on only when the user turned it on (Chrome's access to
  * sites alone, which a thread's network asks for too, turns on nothing). */
 export function pageSwitches(kept, access) {
@@ -136,7 +162,7 @@ const ACTING = [
     name: 'navigate',
     description:
       'Go to an address in a tab showing a web page (or in a new tab), or back, forward or reload; waits for ' +
-      'the page to load. Tabs you open (and tabs a page opens on your click) close once this turn is done.',
+      'the page to load. Tabs you open (and tabs a page opens on your click) close once a step of yours works on other pages without using them, and when this turn is done.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -336,6 +362,10 @@ export const CONFIRM_MODES = ['full', 'auto', 'ask'];
 export const ASKING_NAMES = new Set(['navigate', 'click', 'type', 'select', 'press', 'dialog', 'close_tab']);
 /** A control's words that mean a click sends, commits or spends something. */
 const SENDING_WORDS = /\b(send|submit|post|publish|reply|comment|tweet|share|buy|pay|order|checkout|check out|purchase|confirm|delete|remove|transfer|subscribe|donate|book|apply)\b/i;
+/** The commonest of them in other languages (send, buy, pay, delete, publish): a hint
+ * only, for a part that is no button and for a page that does not say its language. A
+ * button named in words not read here is not judged by words at all (`clicks`). */
+const SENDING_ELSEWHERE = /(?<!\p{L})(enviar|envoyer|soumettre|senden|absenden|inviare|invia|verzenden|versturen|skicka|wyślij|gönder|kirim|comprar|pagar|acheter|payer|kaufen|bezahlen|acquista|kopen|betalen|eliminar|excluir|supprimer|löschen|elimina|verwijderen|publicar|publier|veröffentlichen|pubblica|отправить|надіслати|купить|оплатить|удалить|опубликовать|إرسال|भेजें)(?!\p{L})|发送|發送|提交|送出|购买|購買|支付|付款|删除|刪除|发布|發佈|發布|送信|購入|支払|削除|投稿|보내기|전송|제출|구매|결제|삭제|게시/iu;
 
 /** The mode kept with the Pages switches (anything else reads as the default). */
 export function confirmMode(kept) {
@@ -376,9 +406,16 @@ export function sends(name, input, target) {
 }
 
 /** Whether a click on `part` sends: a submit control, or one whose words or accessible
- * name (an icon button labelled "Send") say so. */
+ * name (an icon button labelled "Send") say so. Words say it only where they can be read:
+ * a button of the page's own (`acts`: it does what the page's script says, and is not
+ * one that only opens, closes or switches something there) named in another language
+ * (`lang`, as its page says, or letters that are not English's) counts as sending, as
+ * whatever cannot be told does. */
 function clicks(part) {
-  return part.submits === true || SENDING_WORDS.test(part.label ?? '') || SENDING_WORDS.test(part.what ?? '');
+  if (part.submits === true) return true;
+  const words = `${part.label ?? ''} ${part.what ?? ''}`;
+  if (SENDING_WORDS.test(words) || SENDING_ELSEWHERE.test(words)) return true;
+  return part.acts === true && !(['', 'en'].includes(part.lang ?? '') && !/[^\P{L}a-z]/iu.test(words));
 }
 
 /** The action as the user is asked about it ("Click “Send” (button) on mail.example"). */

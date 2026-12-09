@@ -25,7 +25,8 @@ BISON_SHA256=9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2
 FLEX=flex-2.6.4.tar.gz
 FLEX_SHA256=e87aae032bf07c26f85ac0ed3250998c37621d95f8bd748b31f15b33c45ee995
 
-fetch() { curl -fsSL --retry 3 -o "$2" "$1"; }
+# A transfer that gives no byte for a minute is ended and tried again: none waits for good.
+fetch() { curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"; }
 check() { echo "$2  $1" | sha256sum -c --quiet -; }
 # A clean PATH: a Windows one (WSL) has spaces that break configure.
 export PATH="$tools/llvm:$tools/bin:/usr/local/bin:/usr/bin:/bin"

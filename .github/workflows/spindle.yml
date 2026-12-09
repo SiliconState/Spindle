@@ -175,11 +175,13 @@ jobs:
           # Bound compiler concurrency and leave room for v86's 512 MiB guest and JIT.
           node --max-old-space-size=4096 --wasm-num-compilation-tasks=2 chrome/tests/linux_node.mjs chrome/linux/dist
           # The wasm Linux image chrome/wasm-linux/image.json pins (once the wasm Linux
-          # workflow has made one): Python on it, then carried in the build below, so the
+          # workflow has made one): Python on it, a fault in its kernel ending the machine
+          # (and the command running again), then carried in the build below, so the
           # panel test runs a plain sh command there too.
           if grep -q '"sha256": "[0-9a-f]\{64\}"' chrome/wasm-linux/image.json; then
             chrome/wasm-linux/fetch-image.sh "$RUNNER_TEMP/wasm-linux"
             node chrome/tests/wasm_linux_python.mjs "$RUNNER_TEMP/wasm-linux" chrome/linux/dist/v86.wasm
+            node chrome/tests/wasm_linux_fault.mjs "$RUNNER_TEMP/wasm-linux" chrome/linux/dist/v86.wasm
             export SPINDLE_WASM_LINUX="$RUNNER_TEMP/wasm-linux"
           fi
           # Spindle for Browser, built and driven through its panel in the runner's
@@ -195,10 +197,11 @@ jobs:
           # The focused suites: the engine's own regressions (queued messages, page
           # tools, the gateway), routing between the two Linuxes, the panel's steps,
           # warming, the vault's host token, the v86 Linux's worker with a stand-in
-          # machine, a thread's files as a .zip (read back by Python's zipfile), a
-          # renewed engine giving its memory back, and the review checks in Chrome
-          # (previews, tasks, sends).
-          for test in review_regressions linux_route panel_steps linux_warm vault_host linux_worker zip; do
+          # machine, a fault in the wasm Linux's kernel ending its machine (a stand-in
+          # kernel and program), a thread's files as a .zip (read back by Python's
+          # zipfile), a renewed engine giving its memory back, and the review checks in
+          # Chrome (previews, tasks, sends).
+          for test in review_regressions linux_route panel_steps linux_warm vault_host linux_worker wasm_linux_fault zip; do
             node "chrome/tests/$test.mjs"
           done
           SPINDLE_BROWSER="$(command -v google-chrome)" node chrome/tests/signin_vault.mjs chrome/dist

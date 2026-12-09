@@ -13,6 +13,24 @@ const MAX_DEVICES: i64 = 32;
 /// Cookie lifetime over HTTPS; an active device gets its cookie re-sent once a day.
 const MAX_AGE: u64 = 30 * 24 * 3600;
 const REISSUE: u64 = 24 * 3600 * 1000;
+/// A screen unused this long is paired no more: as long as its cookie lasts over HTTPS
+/// (its browser has dropped the cookie by then; a copy of it taken from there would
+/// otherwise have worked for good).
+const SCREEN_IDLE: i64 = MAX_AGE as i64 * 1000;
+/// An API, runner or browser token unused this long works no more (`spindle token new`,
+/// or Connect again: a browser connection's threads stay under its name).
+pub(super) const TOKEN_IDLE: i64 = 90 * 24 * 3600 * 1000;
+/// An open event stream is use: it moves its device's last-seen time on this often.
+const STREAM_SEEN: i64 = 3600 * 1000;
+
+/// Removes the screens and tokens unused for longer than they are kept (at a lookup that
+/// meets one, and before they are listed).
+pub(super) fn lapse(db: &rusqlite::Connection, now: i64) -> rusqlite::Result<usize> {
+    db.execute(
+        "DELETE FROM devices WHERE seen < CASE WHEN id LIKE 'api:%' THEN ?1 ELSE ?2 END",
+        params![now - TOKEN_IDLE, now - SCREEN_IDLE],
+    )
+}
 
 /// Wrong secrets one source may send per minute (a pairing key, a connect code and its
 /// verifier), before `429 rate_limited`.
@@ -206,6 +224,16 @@ impl Host {
             return Ok(None);
         };
         let now = now_ms() as i64;
+        // Unused for longer than it is kept: gone, as if revoked.
+        let kept = if id.starts_with("api:") {
+            TOKEN_IDLE
+        } else {
+            SCREEN_IDLE
+        };
+        if now - seen > kept {
+            lapse(&db, now).map_err(err)?;
+            return Ok(None);
+        }
         let reissue = now - issued > REISSUE as i64;
         if now - seen > 60_000 || reissue {
             db.execute(
@@ -217,19 +245,26 @@ impl Host {
         Ok(Some((id, reissue)))
     }
 
-    /// Whether a device is still paired (event streams re-check while they last).
+    /// Whether a device is still paired (event streams re-check while they last). A
+    /// stream that stays open is use: it keeps its device from lapsing.
     pub(super) fn paired(&self, id: &str) -> bool {
-        lock(&self.db)
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",
-                [id],
-                |r| r.get(0),
-            )
-            .unwrap_or(false)
+        let db = lock(&self.db);
+        let now = now_ms() as i64;
+        let _ = db.execute(
+            "UPDATE devices SET seen=?2 WHERE id=?1 AND seen<?3",
+            params![id, now, now - STREAM_SEEN],
+        );
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM devices WHERE id=?1)",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap_or(false)
     }
 
     pub(super) fn devices(&self, current: &str) -> Result<Value> {
         let db = lock(&self.db);
+        lapse(&db, now_ms() as i64).map_err(err)?;
         let mut statement = db
             .prepare("SELECT id,label,created,seen FROM devices ORDER BY seen DESC")
             .map_err(err)?;
@@ -360,6 +395,54 @@ mod tests {
             "a revoked screen must pair again"
         );
         assert!(host.paired(&other));
+        // Unused for longer than it is kept, a screen or a token works no more and is
+        // gone (a screen as long as its cookie lasts, a token ninety days); an open
+        // event stream is use.
+        let (idle, idle_token) = host.pair("Linux · Firefox").unwrap();
+        let (kept, kept_token) = host.pair("Mac · Safari").unwrap();
+        let api = crate::serve::random().unwrap();
+        let day = 24 * 3600 * 1000_i64;
+        let now = now_ms() as i64;
+        {
+            let db = lock(&host.db);
+            db.execute(
+                "INSERT INTO devices VALUES('api:ci',?1,'API token ci',?2,?2,?2)",
+                params![hash(api.as_bytes()), now - 31 * day],
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE devices SET seen=?2 WHERE id IN (?1,?3)",
+                params![idle, now - 31 * day, kept],
+            )
+            .unwrap();
+        }
+        // (The stream of one of the two screens looks first: seen again, it stays.)
+        assert!(host.paired(&kept));
+        let none = &mut String::new();
+        assert_eq!(host.authenticate(&idle_token, true, none).unwrap(), None);
+        assert!(!host.paired(&idle), "the idle screen is gone");
+        assert_eq!(
+            host.authenticate(&kept_token, true, none).unwrap(),
+            Some(kept.clone()),
+            "the one with an open stream is not"
+        );
+        assert_eq!(
+            host.authenticate(&api, false, none).unwrap(),
+            Some("api:ci".into()),
+            "a token is kept ninety days"
+        );
+        lock(&host.db)
+            .execute(
+                "UPDATE devices SET seen=?1 WHERE id='api:ci'",
+                [now - 91 * day],
+            )
+            .unwrap();
+        let listed = host.devices(&kept).unwrap();
+        assert!(
+            !listed.to_string().contains("api:ci"),
+            "lapsed, it is not listed: {listed}"
+        );
+        assert_eq!(host.authenticate(&api, false, none).unwrap(), None);
         drop(host);
         std::fs::remove_dir_all(root).unwrap();
     }

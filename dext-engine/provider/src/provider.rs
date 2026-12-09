@@ -3270,6 +3270,43 @@ fn exchange_oauth_refresh_token(oauth: &OAuthFlow, refresh_token: &str) -> Resul
     })
 }
 
+/// One refresh at a time: among this process's threads, and among the processes that
+/// share the auth file (a lock on `auth.json.lock` beside it, held until this is
+/// dropped). Across processes it is as far as the file system goes: where the lock file
+/// cannot be made or locked, a process still takes turns with itself.
+struct RefreshTurn {
+    _process: std::sync::MutexGuard<'static, ()>,
+    _file: Option<std::fs::File>,
+}
+
+fn refresh_turn() -> RefreshTurn {
+    static ONE: Mutex<()> = Mutex::new(());
+    let process = ONE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let file = (|| -> io::Result<std::fs::File> {
+        let path = auth_store_path();
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".lock");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(false).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(path.with_file_name(name))?;
+        file.lock()?;
+        Ok(file)
+    })()
+    .ok();
+    RefreshTurn {
+        _process: process,
+        _file: file,
+    }
+}
+
 fn refresh_oauth_credential_if_needed(
     profile: &ProviderProfile,
     store: &mut AuthStore,
@@ -3309,6 +3346,36 @@ fn refresh_oauth_credential_if_needed(
             profile.id
         );
     };
+    // Whether the auth file still holds the credential this began with.
+    let unchanged = |current: &AuthStore| {
+        current
+            .providers
+            .get(&profile.id)
+            .or_else(|| current.providers.get(&canonical))
+            .is_some_and(|credential| {
+                matches!(
+                    credential,
+                    StoredCredential::OAuth {
+                        access_token: current_access,
+                        refresh_token: Some(current_refresh),
+                        expires_at: Some(current_expires),
+                    } if current_access == &access_token
+                        && current_refresh == &refresh_token
+                        && *current_expires == expires_at
+                )
+            })
+    };
+    // A refresh token is exchanged once. Two turns, or two processes, that found the same
+    // credential about to lapse each exchanged it before: a server that rotates refresh
+    // tokens may refuse the second, or end the sign-in for both. Now they take turns,
+    // and one that waited (or began with a credential another has since renewed) goes
+    // on with what the file holds, exchanging nothing.
+    let _turn = refresh_turn();
+    let current_store = load_auth_store()?;
+    if !unchanged(&current_store) {
+        *store = current_store;
+        return Ok(None);
+    }
     let refreshed = {
         let oauth = profile.oauth_flow.as_ref().ok_or_else(|| {
             anyhow::anyhow!(
@@ -3319,24 +3386,9 @@ fn refresh_oauth_credential_if_needed(
         match exchange_oauth_refresh_token(oauth, &refresh_token) {
             Ok(refreshed) => refreshed,
             Err(error) => {
+                // (One that does not take the turn, an older build, may still have.)
                 let current_store = load_auth_store()?;
-                let credential_changed = current_store
-                    .providers
-                    .get(&profile.id)
-                    .or_else(|| current_store.providers.get(&canonical))
-                    .is_none_or(|credential| {
-                        !matches!(
-                            credential,
-                            StoredCredential::OAuth {
-                                access_token: current_access,
-                                refresh_token: Some(current_refresh),
-                                expires_at: Some(current_expires),
-                            } if current_access == &access_token
-                                && current_refresh == &refresh_token
-                                && *current_expires == expires_at
-                        )
-                    });
-                if credential_changed {
+                if !unchanged(&current_store) {
                     *store = current_store;
                     return Ok(None);
                 }
@@ -3346,23 +3398,7 @@ fn refresh_oauth_credential_if_needed(
     };
 
     let mut current_store = load_auth_store()?;
-    let credential_is_current = current_store
-        .providers
-        .get(&profile.id)
-        .or_else(|| current_store.providers.get(&canonical))
-        .is_some_and(|credential| {
-            matches!(
-                credential,
-                StoredCredential::OAuth {
-                    access_token: current_access,
-                    refresh_token: Some(current_refresh),
-                    expires_at: Some(current_expires),
-                } if current_access == &access_token
-                    && current_refresh == &refresh_token
-                    && *current_expires == expires_at
-            )
-        });
-    if !credential_is_current {
+    if !unchanged(&current_store) {
         *store = current_store;
         return Ok(None);
     }
@@ -4811,6 +4847,262 @@ mod tests {
             );
             Ok(())
         })();
+        if let Some(value) = old_home {
+            unsafe { std::env::set_var("DEXT_HOME", value) };
+        } else {
+            unsafe { std::env::remove_var("DEXT_HOME") };
+        }
+        let _ = std::fs::remove_dir_all(home);
+        result
+    }
+
+    #[test]
+    fn two_refreshes_at_once_exchange_a_refresh_token_once() -> Result<()> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        let _guard = crate::test_env_lock();
+        let home = temp_home("oauth-refresh-once");
+        let old_home = std::env::var_os("DEXT_HOME");
+        unsafe { std::env::set_var("DEXT_HOME", &home) };
+
+        let result = (|| -> Result<()> {
+            // A token server that answers each exchange after a moment (so two begun
+            // together are both under way) and counts those of the old refresh token.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let address = listener.local_addr()?;
+            listener.set_nonblocking(true)?;
+            let stop = Arc::new(AtomicBool::new(false));
+            let exchanged = Arc::new(AtomicUsize::new(0));
+            let server = {
+                let (stop, exchanged) = (stop.clone(), exchanged.clone());
+                std::thread::spawn(move || -> io::Result<()> {
+                    let mut answering = vec![];
+                    while !stop.load(Ordering::SeqCst) {
+                        let mut stream = match listener.accept() {
+                            Ok((stream, _)) => stream,
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                                std::thread::sleep(Duration::from_millis(10));
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        let exchanged = exchanged.clone();
+                        answering.push(std::thread::spawn(move || -> io::Result<()> {
+                            stream.set_nonblocking(false)?;
+                            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+                            // The whole request, however it arrives (its head and its
+                            // body may come apart): an exchange not seen would be one
+                            // not counted.
+                            let mut request = Vec::new();
+                            let mut part = [0u8; 4096];
+                            loop {
+                                let text = String::from_utf8_lossy(&request).to_lowercase();
+                                let whole = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
+                                    let length = head
+                                        .lines()
+                                        .find_map(|line| line.strip_prefix("content-length:"))
+                                        .and_then(|length| length.trim().parse::<usize>().ok())
+                                        .unwrap_or(0);
+                                    body.len() >= length
+                                });
+                                if whole {
+                                    break;
+                                }
+                                match stream.read(&mut part)? {
+                                    0 => break,
+                                    size => request.extend_from_slice(&part[..size]),
+                                }
+                            }
+                            let request = String::from_utf8_lossy(&request);
+                            let nth = if request.contains("old-refresh") {
+                                exchanged.fetch_add(1, Ordering::SeqCst) + 1
+                            } else {
+                                0
+                            };
+                            std::thread::sleep(Duration::from_millis(300));
+                            let body = format!(
+                                r#"{{"access_token":"new-access-{nth}","refresh_token":"new-refresh-{nth}","expires_in":3600}}"#
+                            );
+                            write!(
+                                stream,
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),
+                                body
+                            )
+                        }));
+                    }
+                    for answer in answering {
+                        answer
+                            .join()
+                            .map_err(|_| io::Error::other("answer panicked"))??;
+                    }
+                    Ok(())
+                })
+            };
+
+            let mut profile = built_in_provider_profiles()
+                .into_iter()
+                .find(|profile| profile.id == "anthropic")
+                .context("Anthropic profile")?;
+            profile
+                .oauth_flow
+                .as_mut()
+                .context("Anthropic OAuth")?
+                .token_url = format!("http://{address}/token");
+            let mut store = AuthStore::default();
+            store.providers.insert(
+                "anthropic".to_string(),
+                StoredCredential::OAuth {
+                    access_token: "old-access".to_string(),
+                    refresh_token: Some("old-refresh".to_string()),
+                    expires_at: Some(unix_timestamp_secs()),
+                },
+            );
+            save_auth_store(&store)?;
+
+            // Two requests find the same credential about to lapse, at the same moment.
+            let together = Arc::new(Barrier::new(2));
+            let refreshing: Vec<_> = (0..2)
+                .map(|_| {
+                    let (profile, mut store, together) =
+                        (profile.clone(), store.clone(), together.clone());
+                    std::thread::spawn(move || -> Result<(Option<String>, AuthStore)> {
+                        together.wait();
+                        let token = refresh_oauth_credential_if_needed(&profile, &mut store)?;
+                        Ok((token, store))
+                    })
+                })
+                .collect();
+            let mut outcomes = vec![];
+            for refresh in refreshing {
+                outcomes.push(
+                    refresh
+                        .join()
+                        .map_err(|_| anyhow::anyhow!("a refresh panicked"))??,
+                );
+            }
+            stop.store(true, Ordering::SeqCst);
+            server
+                .join()
+                .map_err(|_| anyhow::anyhow!("OAuth refresh server panicked"))??;
+
+            assert_eq!(
+                exchanged.load(Ordering::SeqCst),
+                1,
+                "a refresh token is exchanged once: a second exchange of it is one a \
+                 server that rotates them may refuse, or answer by ending the sign-in"
+            );
+            // One made the exchange; the other waited and goes on with what it saved.
+            let persisted = load_auth_store()?;
+            let kept = |store: &AuthStore| match store.providers.get("anthropic") {
+                Some(StoredCredential::OAuth {
+                    access_token,
+                    refresh_token,
+                    ..
+                }) => (access_token.clone(), refresh_token.clone()),
+                _ => Default::default(),
+            };
+            assert_eq!(
+                kept(&persisted),
+                (
+                    "new-access-1".to_string(),
+                    Some("new-refresh-1".to_string())
+                )
+            );
+            let mut tokens: Vec<_> = outcomes.iter().map(|(token, _)| token.clone()).collect();
+            tokens.sort();
+            assert_eq!(tokens, [None, Some("new-access-1".to_string())]);
+            for (_, store) in &outcomes {
+                assert_eq!(kept(store), kept(&persisted));
+            }
+            Ok(())
+        })();
+
+        if let Some(value) = old_home {
+            unsafe { std::env::set_var("DEXT_HOME", value) };
+        } else {
+            unsafe { std::env::remove_var("DEXT_HOME") };
+        }
+        let _ = std::fs::remove_dir_all(home);
+        result
+    }
+
+    #[test]
+    fn a_refresh_waits_for_another_process_and_takes_what_it_saved() -> Result<()> {
+        let _guard = crate::test_env_lock();
+        let home = temp_home("oauth-refresh-waits");
+        let old_home = std::env::var_os("DEXT_HOME");
+        unsafe { std::env::set_var("DEXT_HOME", &home) };
+
+        let result = (|| -> Result<()> {
+            // A token server nothing should reach: it counts who does.
+            let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+            let address = listener.local_addr()?;
+            listener.set_nonblocking(true)?;
+            let mut profile = built_in_provider_profiles()
+                .into_iter()
+                .find(|profile| profile.id == "anthropic")
+                .context("Anthropic profile")?;
+            profile
+                .oauth_flow
+                .as_mut()
+                .context("Anthropic OAuth")?
+                .token_url = format!("http://{address}/token");
+            let credential = |access: &str, refresh: &str, lasts: u64| StoredCredential::OAuth {
+                access_token: access.to_string(),
+                refresh_token: Some(refresh.to_string()),
+                expires_at: Some(unix_timestamp_secs() + lasts),
+            };
+            let mut store = AuthStore::default();
+            store.providers.insert(
+                "anthropic".to_string(),
+                credential("old-access", "old-refresh", 0),
+            );
+            save_auth_store(&store)?;
+
+            // Another process is mid-refresh: it holds the lock beside the auth file (a
+            // second handle on the file waits as another process's would).
+            let path = auth_store_path();
+            let other = std::fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path.with_file_name("auth.json.lock"))?;
+            other.lock()?;
+            let refreshing = {
+                let (profile, mut store) = (profile.clone(), store.clone());
+                std::thread::spawn(move || -> Result<(Option<String>, AuthStore)> {
+                    let token = refresh_oauth_credential_if_needed(&profile, &mut store)?;
+                    Ok((token, store))
+                })
+            };
+            std::thread::sleep(Duration::from_millis(300));
+            assert!(
+                !refreshing.is_finished(),
+                "it waits for the other's refresh"
+            );
+            let mut renewed = AuthStore::default();
+            renewed.providers.insert(
+                "anthropic".to_string(),
+                credential("their-access", "their-refresh", 3600),
+            );
+            save_auth_store(&renewed)?;
+            other.unlock()?;
+            let (token, store) = refreshing
+                .join()
+                .map_err(|_| anyhow::anyhow!("the refresh panicked"))??;
+            assert_eq!(token, None, "nothing was exchanged");
+            assert!(matches!(
+                store.providers.get("anthropic"),
+                Some(StoredCredential::OAuth { access_token, .. }) if access_token == "their-access"
+            ));
+            assert!(
+                matches!(listener.accept(), Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+                "and the token server was never asked"
+            );
+            Ok(())
+        })();
+
         if let Some(value) = old_home {
             unsafe { std::env::set_var("DEXT_HOME", value) };
         } else {

@@ -782,6 +782,71 @@ impl Store {
         self.head_root().map(|(revision, _)| revision)
     }
 
+    /// The result recorded for the reply adopted last into `scope`'s history (a receipt
+    /// of an effect of `adapter`'s), when each of `scope`'s commits since is one `keeps`
+    /// takes: a receipt (None), or an admission by its kind and first `tag` bytes. None
+    /// when no reply was adopted, when a commit since is one `keeps` refuses, or when
+    /// more than `after` commits followed it (nothing past them is read).
+    #[cfg(feature = "dext-turn")]
+    pub fn last_reply(
+        &mut self,
+        scope: &str,
+        adapter: &str,
+        (after, tag): (usize, usize),
+        keeps: impl Fn(Option<(&str, &[u8])>) -> bool,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.paused {
+            return Err(Error::Paused);
+        }
+        if !valid_label(scope) || !valid_label(adapter) {
+            return Err(Error::Invalid);
+        }
+        let result = (|| -> Result<Option<Vec<u8>>> {
+            // Receipts newest first (CROSS JOIN keeps that order), back to `after` commits
+            // before the scope's last: the newest reply is a step's results away.
+            let oldest = scope_revision(&self.db, scope)?.saturating_sub(after as u64);
+            let found: Option<(u64, String)> = crate::cached_row(
+                &self.db,
+                "SELECT p.revision,p.attempt FROM applied_receipts p CROSS JOIN attempts a CROSS JOIN intents i
+                 CROSS JOIN revisions v WHERE p.revision>=?3 AND a.id=p.attempt AND i.id=a.effect
+                 AND v.revision=p.revision AND v.scope=?1 AND i.adapter=?2 ORDER BY p.revision DESC LIMIT 1",
+                params![scope, adapter, oldest as i64],
+                |r| Ok((crate::nonnegative_id(r, 0)?, r.get(1)?)),
+            )
+            .optional()?;
+            let Some((reply, attempt)) = found else {
+                return Ok(None);
+            };
+            let mut since = self.db.prepare_cached(
+                "SELECT d.kind,d.payload,EXISTS(SELECT 1 FROM applied_receipts p WHERE p.revision=v.revision)
+                 FROM revisions v LEFT JOIN consumed c ON c.revision=v.revision LEFT JOIN admissions d ON d.sequence=c.admission
+                 WHERE v.scope=?1 AND v.revision>?2 ORDER BY v.revision",
+            )?;
+            let mut rows = since.query(params![scope, reply as i64])?;
+            while let Some(row) = rows.next()? {
+                let kind: Option<String> = row.get(0)?;
+                let kept = match kind {
+                    Some(kind) => {
+                        let start = crate::packed_prefix(&self.db, row, 1, MAX_PAYLOAD, tag)?;
+                        keeps(Some((&kind, &start)))
+                    }
+                    // Neither an admission nor a receipt: nothing `keeps` can say of.
+                    None => row.get::<_, bool>(2)? && keeps(None),
+                };
+                if !kept {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(crate::cached_row(
+                &self.db,
+                "SELECT result FROM receipts WHERE attempt=?1",
+                [&attempt],
+                |r| crate::packed_blob(&self.db, r, 0, MAX_PAYLOAD),
+            )?))
+        })();
+        result.inspect_err(|_| self.paused = true)
+    }
+
     /// Current state for one scope; an uninitialized scope has the empty revision zero.
     /// The realm snapshot remains the global journal tail, not a scheduling baseline.
     pub fn snapshot_scope(&mut self, scope: &str) -> Result<Snapshot> {

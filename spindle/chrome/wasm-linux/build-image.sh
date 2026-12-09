@@ -33,8 +33,8 @@ V86_COMMIT=cc37f35c43bf14865d74ad76879ecf9410f69eb1
 ALPINE=3.24.3
 ALPINE_BRANCH=v3.24
 MINIROOTFS_SHA256=a73bd9ed20a5ed1503a0688957add539e10340c7ca1d9e8c06c34a76ddc5f715
-APK_STATIC=apk-tools-static-3.0.9-r0.apk
-APK_STATIC_SHA256=0a1a0682375f66a83b7b903f6e4638ccfe312547d50d336b5f2be9fc391281be
+APK_STATIC=apk-tools-static-3.0.11-r0.apk
+APK_STATIC_SHA256=4723d45bde5855ed0981547e92c17f4f0328f79fbdfda4aa47d769b9e03ff397
 # v86's tools at V86_COMMIT (chrome/linux/build.sh pins the same), by their sha256.
 V86_FILES="tools/fs2json.py:546b0ce7d0b172fa855587209318a8d473bce6de23fa327ceeb5b6c115fda23f
 tools/copy-to-sha256.py:7bfb94736afbb9753b6deea922184eec2f9b205be0214bc5f9866cf990bfa77c"
@@ -56,7 +56,8 @@ done
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-fetch() { curl -fsSL --retry 3 -o "$2" "$1"; }
+# A transfer that gives no byte for a minute is ended and tried again: none waits for good.
+fetch() { curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"; }
 check() { echo "$2  $1" | sha256sum -c --quiet -; }
 # Runs a command in the Alpine root, as root of a user namespace (this machine's devices
 # and processes seen through), in a clean environment.
@@ -78,13 +79,13 @@ check "$work/minirootfs.tar.gz" "$MINIROOTFS_SHA256"
 fetch "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/main/x86_64/$APK_STATIC" "$work/apk-static.apk"
 check "$work/apk-static.apk" "$APK_STATIC_SHA256"
 alpine=$work/alpine
-mkdir -p "$work/apk" "$alpine" "$work/cache"
+mkdir -p "$work/apk"
 tar xzf "$work/apk-static.apk" -C "$work/apk" sbin/apk.static 2>/dev/null
-tar xzf "$work/minirootfs.tar.gz" -C "$alpine" --no-same-owner
-# Packages are checked against the keys the minirootfs carries (the browser Linux has
-# python3 and python3-pyc, its compiled modules).
-"$work/apk/sbin/apk.static" --root "$alpine" --arch x86 --usermode --no-interactive \
-    --update-cache --cache-dir "$work/cache" add python3 python3-pyc ripgrep tzdata zstd >/dev/null
+# The minirootfs with these packages, which are checked against the keys it carries
+# (the browser Linux has python3 and python3-pyc, its compiled modules); alpine-root.sh
+# also ends an install that stands still.
+"$here/../linux/alpine-root.sh" "$work/apk/sbin/apk.static" "$work/minirootfs.tar.gz" "$work/cache" "$alpine" \
+    python3 python3-pyc ripgrep tzdata zstd
 installed=$("$work/apk/sbin/apk.static" --root "$alpine" info -v 2>/dev/null)
 alpine_python=$(echo "$installed" | sed -n 's/^python3-\([0-9][0-9.]*\)-r[0-9]*$/\1/p')
 [ "$alpine_python" = "$PYTHON" ] || { echo "Alpine's python3 is $alpine_python, build-python.sh's $PYTHON: build $alpine_python (PYTHON there; the two Linuxes run one Python)" >&2; exit 1; }

@@ -67,7 +67,7 @@
       {
         "command_id": "start",
         "kind": "dext-turn-v1",
-        "payload": "0739ce1f6a281f92756d2708",
+        "payload": "98041d0dffb27cb08460b33c",
         "scope": "operator",
         "sequence": 1
       },
@@ -139,22 +139,22 @@
     ],
     "proposals": [
       {
-        "canonical": "83dd220c2d016b986ee6dd8d",
+        "canonical": "f665779d890d4ebc00394ed9",
         "id": "commit-start",
         "revision": 1
       },
       {
-        "canonical": "884f16ef92dce942f26a81a1",
+        "canonical": "ab81d9c06b6c54b8f9ff282c",
         "id": "adopt-r1",
         "revision": 2
       },
       {
-        "canonical": "92d87ce3cd2e17705202eb89",
+        "canonical": "c844d113762fd27ff2d51ada",
         "id": "adopt-r2",
         "revision": 3
       },
       {
-        "canonical": "0dd6e87e05d1ab62577e3564",
+        "canonical": "98ef1cb80f49715b648afdf1",
         "id": "commit-prepare-r3",
         "revision": 4
       }
@@ -180,28 +180,28 @@
         "workspace": null
       },
       {
-        "continuation": "2ec8364b80874bf9142bc5de",
+        "continuation": "c5fbed56e9b684be78560d5e",
         "engine": "dext-turn-v1",
         "revision": 1,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "3997538d734684775175ec0a",
+        "continuation": "c2ae7165736dc3209acf87c6",
         "engine": "dext-turn-v1",
         "revision": 2,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "fcf0f4e33df2e9ba1490904e",
+        "continuation": "89392cdddc70e12d50e0f216",
         "engine": "dext-turn-v1",
         "revision": 3,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "6b64dec7d2406aa51e7c697a",
+        "continuation": "b72c48bb947317f53b3a450d",
         "engine": "dext-turn-v1",
         "revision": 4,
         "scope": "operator",

@@ -324,6 +324,7 @@ impl Actor {
                             let session = self.session.take().expect("opened above");
                             session.retry()
                         }
+                        Op::Compact => self.session()?.compact_history(),
                         Op::Rewind { revision } => self.session()?.rewind(revision),
                         Op::Task {
                             task,
@@ -706,7 +707,7 @@ impl Server {
                         Err(_) => now(Err(failed("the session worker has ended"))),
                     }
                 }
-                "prompt" | "continue" | "retry" | "rewind" | "task_start" => {
+                "prompt" | "continue" | "retry" | "rewind" | "task_start" | "compact_history" => {
                     self.start(method, params, id)?
                 }
                 "stop" => {
@@ -889,6 +890,15 @@ impl Server {
                     params.allow(&["dir"])?;
                     let entry = self.entry(&params.dir()?)?;
                     self.status(&entry, id)
+                }
+                "transcript" => {
+                    params.allow(&["dir", "title", "revision"])?;
+                    let dir = self.existing(&params)?;
+                    now(
+                        super::transcript_of(&dir, params.str("title")?, params.u64("revision")?)
+                            .map(|text| json!({"text": text}))
+                            .map_err(failed),
+                    )
                 }
                 "history" | "files" => {
                     params.allow(&["dir", "revision", "from"])?;

@@ -30,6 +30,22 @@
       <p>Write below to start a thread. It runs here in your browser, on your own provider account, and keeps going
       while this panel is closed. Turn on page reading in Settings and it can read the tabs you are on; turn on a
       thread's network and its commands reach the web.</p>
+      <div id="start" hidden>
+        <p class="start-lead" id="start-lead">First, give it a model to work with:</p>
+        <nav class="menu" aria-labelledby="start-lead">
+          <button id="start-signin" type="button" hidden><span data-icon="signin"></span><span><span id="start-signin-label"></span><small id="start-signin-note"></small></span></button>
+          <button id="start-local" type="button"><span data-icon="monitor"></span><span>Use a model on this computer<small>Ollama, LM Studio or llama.cpp, when one is running</small></span></button>
+          <button id="start-key" type="button"><span data-icon="lock"></span><span>Add a provider's key<small>kept sealed in this browser; pick the provider in Settings</small></span></button>
+        </nav>
+      </div>
+      <div id="starters" hidden>
+        <p class="start-lead" id="starters-lead">Something to try (it goes in the box below, to change or send):</p>
+        <nav class="menu" aria-labelledby="starters-lead">
+          <button type="button" class="starter" data-prompt="Write a Python script that finds the 25 largest files in this workspace and run it. If the workspace is empty, make a few sample files first, then show me the output."><span data-icon="command"></span><span>Write a script and run it<small>in this browser's own Linux; nothing leaves it</small></span></button>
+          <button type="button" class="starter" data-prompt="Build a single-page tip and bill-splitting calculator as one HTML file and show it to me."><span data-icon="code"></span><span>Build a small page and show it<small>it opens beside the conversation</small></span></button>
+          <button type="button" class="starter" data-prompt="Read the tab I am on and tell me what it is about in five lines, then list the links worth following."><span data-icon="globe"></span><span>Read the tab I am on<small>with page reading on (Settings, Pages)</small></span></button>
+        </nav>
+      </div>
     </div>
     <div id="search-box" class="search" hidden>
       <span data-icon="search" data-size="16"></span>
@@ -44,6 +60,7 @@
     <div id="notice" class="notice state" hidden></div>
     <div id="halted" class="halted-actions" hidden>
       <button id="resume" type="button" class="primary" hidden title="Pick up where it left off">Continue</button>
+      <button id="resume-free" type="button" hidden title="Continue, and let this thread's turns run without pausing at a number of model requests (the model page, under Spend limit, sets one again)">Continue, and don’t pause again</button>
       <button id="retry" type="button" hidden title="Send the last model request again">Retry</button>
       <button id="takeback" type="button" hidden title="Take this unfinished turn back: your message returns to the box below">Take back</button>
     </div>
@@ -87,6 +104,7 @@
       <button id="task-chip" type="button" hidden></button>
       <button id="status-go" type="button" class="link-like" hidden></button>
       <span class="grow"></span>
+      <button id="context-chip" type="button" aria-haspopup="dialog" hidden><span class="context-ring" aria-hidden="true"></span><span id="context-words"></span></button>
       <button id="model-chip" type="button" aria-haspopup="dialog"><span id="model-words"></span></button>
     </div>
     <div id="asking" role="status" aria-live="polite" hidden></div>
@@ -145,11 +163,17 @@
         <button id="model-tasks" type="button" role="switch" class="switch" aria-labelledby="tasks-heading" aria-describedby="tasks-note"></button>
       </div>
       <div class="switch-row" id="budget-field">
-        <div><label for="model-budget" id="budget-heading">Spend limit</label><small id="budget-note"></small></div>
+        <div><label for="model-budget" id="budget-heading">Spend limit</label><small id="budget-note"></small>
+          <details id="steps-fold" class="row-fold">
+            <summary id="steps-summary"></summary>
+            <span class="row-fold-body"><span id="steps-heading">Pause a turn after</span><input id="model-steps" type="number" min="0" step="1" inputmode="numeric" placeholder="1000" autocomplete="off" aria-labelledby="steps-heading" aria-describedby="steps-note"><span id="steps-note">model requests (0: never). Nothing fails at a pause: Continue goes on.</span></span>
+          </details>
+        </div>
         <span class="money-input"><span aria-hidden="true">$</span><input id="model-budget" type="number" min="0" step="0.01" inputmode="decimal" placeholder="None" autocomplete="off" aria-describedby="budget-note"></span>
       </div>
       <div class="switch-row" id="compact-field">
-        <div><label for="model-compact" id="compact-heading">Compact history past</label><small id="compact-note">Thousand tokens; empty: the model's whole window. Every message stays in the thread's history.</small></div>
+        <div><label for="model-compact" id="compact-heading">Compact history past</label><small id="compact-note">Thousand tokens; empty: the model's whole window. Past it, old tool results are cleared or earlier messages summarized. The thread keeps everything.</small>
+          <small id="context-line" hidden><span class="context-ring" aria-hidden="true"></span><span id="context-now"></span><button id="compact-now" type="button" class="link-like" hidden>Compact now</button></small></div>
         <span class="money-input"><input id="model-compact" type="number" min="16" step="1" inputmode="numeric" placeholder="Window" autocomplete="off" aria-describedby="compact-note"><span aria-hidden="true">K</span></span>
       </div>
     </div>
@@ -171,7 +195,7 @@
         <p class="fold-note">Keys stay in this browser, encrypted, and go only to their provider.</p>
         <ul id="providers" class="list-card" aria-label="Providers"></ul>
         <p id="models-state" class="fold-note models-state"></p>
-        <p class="fold-note local-heading" title="Model servers on this computer"><strong>Local</strong> Ollama, LM Studio, llama.cpp: their models, no key; Spindle sends nothing elsewhere.</p>
+        <p class="fold-note local-heading" title="Model servers on this computer"><strong>Local</strong> Ollama, LM Studio, llama.cpp: their models, no key unless the server asks for one; Spindle sends nothing elsewhere.</p>
         <ul id="local-servers" class="list-card" aria-label="Local model servers (on this computer)"></ul>
         <div class="fold-actions"><button id="local-look" type="button" title="Look for Ollama, LM Studio and llama.cpp on this computer">Look for local models</button></div>
         <div class="list-card sub-rows">
@@ -208,6 +232,7 @@
           <p class="field-note" id="act-confirm-note"></p></div>
         <p class="warn-note" role="note"><span class="warn-icon" data-icon="warning"></span><span>Acting threads are signed in as you, and a page's text can try to steer them.</span></p>
         <div id="site-rules" hidden></div>
+        <p class="note" id="pages-policy" hidden>Your organisation sets some of this: what it sets cannot be changed here.</p>
         <p class="note" id="site-access"></p>
         <button id="site-access-remove" type="button" class="danger-line" hidden><span data-icon="ban"></span>Remove Chrome's site access</button>
       </div>
@@ -292,6 +317,10 @@
           <button id="resend" type="button" role="switch" class="switch" aria-labelledby="resend-label" aria-describedby="resend-error"></button>
         </div>
         <p id="resend-error" class="note" role="status" hidden></p>
+        <div class="switch-row">
+          <div><strong id="carry-label">Go on after a restart</strong><small id="carry-note">A thread that was running when the browser or Spindle's engine stopped goes on by itself when it starts again: what it did stays, and the request that was cut off goes again only if you chose that above (else it waits for you). Off, the thread waits for your Continue.</small></div>
+          <button id="carry-on" type="button" role="switch" class="switch" aria-labelledby="carry-label" aria-describedby="carry-note"></button>
+        </div>
       </div>
     </details>
     <details class="fold" data-fold="appearance">
@@ -314,6 +343,14 @@
         <ul id="storage" class="list-card" aria-label="Storage"></ul>
         <p id="storage-note" class="fold-note" role="status" hidden></p>
         <div class="confirm-actions storage-actions"><button id="storage-free-all" type="button" class="primary" hidden>Free all</button></div>
+        <p class="fold-note" id="backup-lead">A backup is a folder you choose: one file for each thread and one for your settings. Your keys and sign-ins go into it only with a passphrase, sealed under it.</p>
+        <div class="fold-actions backup-row">
+          <label for="backup-passphrase" class="sr-only">A passphrase for the keys in a backup</label>
+          <input id="backup-passphrase" type="password" placeholder="Passphrase for keys (optional)" autocomplete="new-password" spellcheck="false" aria-describedby="backup-lead">
+          <button id="backup-make" type="button" title="Write every thread and your settings into a folder you choose">Back up…</button>
+          <button id="backup-restore" type="button" title="Bring back the threads and settings of a backup folder">Restore…</button>
+        </div>
+        <p id="backup-note" class="fold-note" role="status" hidden></p>
       </div>
     </details>
     <details class="fold" data-fold="about">
@@ -336,6 +373,8 @@
     <button id="menu-fresh" type="button"><span data-icon="plus"></span><span>New thread with these files<small>its workspace, without the conversation</small></span></button>
     <button id="menu-export" type="button"><span data-icon="download"></span><span>Move to a file<small>.spindle; continue it with spindle import-session</small></span></button>
     <button id="menu-copy" type="button"><span data-icon="copy"></span><span>Export a copy<small>.spindle; this thread stays here</small></span></button>
+    <button id="menu-transcript" type="button" hidden><span data-icon="file"></span><span>Save the transcript<small>.md; everything asked, said, run and read</small></span></button>
+    <button id="menu-thinking" type="button" aria-pressed="false" hidden><span data-icon="eye"></span><span><span id="menu-thinking-label">Show thinking</span><small id="menu-thinking-note"></small></span></button>
     <button id="menu-host" type="button" hidden><span data-icon="monitor"></span><span>Run on my host<small>your Spindle host runs it; this panel still drives it</small></span></button>
     <button id="menu-back" type="button" hidden><span data-icon="browser"></span><span>Bring back to this browser<small>it runs here again, its history and files with it</small></span></button>
   </nav>

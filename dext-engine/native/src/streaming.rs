@@ -75,6 +75,9 @@ struct OpenAiState {
     text: String,
     reasoning: String,
     capture_reasoning: bool,
+    show_reasoning: bool,
+    /// Shown reasoning reached the buffer's cap: what follows is left out.
+    shown_reasoning_full: bool,
     tool_calls: BTreeMap<usize, ToolCallParts>,
     stop_reason: Option<String>,
     usage: Usage,
@@ -88,7 +91,7 @@ struct OpenAiState {
 struct ChatGptState {
     text: String,
     reasoning: String,
-    reasoning_emitted: String,
+    reasoning_shown: ReasoningShown,
     text_in_progress: bool,
     reasoning_in_progress: bool,
     reasoning_items: BTreeMap<String, Value>,
@@ -152,6 +155,19 @@ impl ProviderStreamParser {
     pub fn capture_openai_reasoning(mut self, enabled: bool) -> Self {
         if let ProviderState::OpenAi(state) = &mut self.state {
             state.capture_reasoning = enabled;
+        }
+        self
+    }
+
+    /// Keeps the reasoning an OpenAI Chat server streams for a reader, where
+    /// `capture_openai_reasoning` is off (it reads its one field strictly, for a server
+    /// that must be sent its reasoning back): `reasoning_content` or `reasoning`,
+    /// whichever the server names it, taken when it is a string and passed over when it
+    /// is anything else; what goes past the buffer's cap is left out. Nothing a server
+    /// sends there fails its reply.
+    pub fn show_openai_reasoning(mut self, enabled: bool) -> Self {
+        if let ProviderState::OpenAi(state) = &mut self.state {
+            state.show_reasoning = enabled;
         }
         self
     }
@@ -362,6 +378,20 @@ fn append_capped(
     }
     target.push_str(fragment);
     Ok(())
+}
+
+/// What a chunk's delta gives as reasoning to show (`show_openai_reasoning`): its
+/// `reasoning_content` (llama.cpp's server, vLLM) or `reasoning` (Ollama, OpenRouter),
+/// the first that is a string with something in it.
+fn shown_reasoning(delta: &serde_json::Map<String, Value>) -> Option<&str> {
+    ["reasoning_content", "reasoning"]
+        .into_iter()
+        .find_map(|field| {
+            delta
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+        })
 }
 
 fn append_reasoning_capped(
@@ -1054,6 +1084,21 @@ fn parse_openai_frame(
                     )?;
                     updates.push(StreamUpdate::ThinkingDelta(reasoning.to_string()));
                 }
+            } else if !state.capture_reasoning
+                && state.show_reasoning
+                && !state.shown_reasoning_full
+                && let Some(reasoning) = shown_reasoning(delta)
+            {
+                let room = REASONING_BUFFER_CAP.saturating_sub(state.reasoning.len());
+                let mut end = room.min(reasoning.len());
+                while !reasoning.is_char_boundary(end) {
+                    end -= 1;
+                }
+                state.shown_reasoning_full = end < reasoning.len();
+                if end > 0 {
+                    state.reasoning.push_str(&reasoning[..end]);
+                    updates.push(StreamUpdate::ThinkingDelta(reasoning[..end].to_string()));
+                }
             }
             if let Some(content) = delta.get("content")
                 && !content.is_null()
@@ -1307,7 +1352,7 @@ fn parse_chatgpt_frame(
             append_reasoning_capped(contract, event, "delta", &mut state.reasoning, delta)?;
             state.reasoning_in_progress = true;
             if let Some(visible) =
-                reasoning_summary_stream_delta(&state.reasoning, &mut state.reasoning_emitted)
+                reasoning_summary_stream_delta(&state.reasoning, &mut state.reasoning_shown)
             {
                 updates.push(StreamUpdate::ThinkingDelta(visible));
             }
@@ -1324,7 +1369,7 @@ fn parse_chatgpt_frame(
                 )?;
                 append_reasoning_capped(contract, event, "text", &mut state.reasoning, text)?;
                 if let Some(visible) =
-                    reasoning_summary_stream_delta(&state.reasoning, &mut state.reasoning_emitted)
+                    reasoning_summary_stream_delta(&state.reasoning, &mut state.reasoning_shown)
                 {
                     updates.push(StreamUpdate::ThinkingDelta(visible));
                 }
@@ -1716,7 +1761,7 @@ fn parse_chatgpt_frame(
                     || (discard_all_response_content && !state.reasoning.is_empty());
                 if discard_thinking_preview {
                     state.reasoning.clear();
-                    state.reasoning_emitted.clear();
+                    state.reasoning_shown = ReasoningShown::default();
                     state.reasoning_in_progress = false;
                     updates.push(StreamUpdate::ThinkingBlockComplete(String::new()));
                     updates.push(StreamUpdate::ThinkingPreviewDiscarded);
@@ -1904,6 +1949,29 @@ fn finish_chatgpt(contract: RequestContract, mut state: ChatGptState) -> Result<
 }
 
 pub fn normalize_reasoning_summary_text(text: &str) -> String {
+    normalize_reasoning_from(text, &mut ReasoningMarks::default())
+}
+
+/// Where the Markdown of a reasoning summary stands at a point in it: the code span open
+/// there (its run of backticks), whether bold is open, and whether that bold began its
+/// line. Text normalized from such a point on comes out as it does within the whole
+/// (`ReasoningShown::settle` says at which points).
+#[derive(Clone, Copy, Default)]
+struct ReasoningMarks {
+    code: Option<usize>,
+    bold: bool,
+    bold_started_as_heading: bool,
+}
+
+/// `text` normalized from where `marks` stands, which is left where its end stands.
+fn normalize_reasoning_from(text: &str, marks: &mut ReasoningMarks) -> String {
+    let normalized = without_separator_comments(text, marks.code);
+    separate_adjacent_reasoning_headings(&normalized, marks)
+}
+
+/// The empty comments that part a summary's sections taken out (a paragraph break in
+/// their place); `code` is the code span open where `text` begins.
+fn without_separator_comments(text: &str, code: Option<usize>) -> String {
     let mut normalized = String::with_capacity(text.len());
     let mut remaining = text;
     while let Some(start) = remaining.find("<!--") {
@@ -1916,7 +1984,7 @@ pub fn normalize_reasoning_summary_text(text: &str) -> String {
             .filter(|ch| *ch == '\n')
             .count()
             >= 2;
-        let in_markdown_code = markdown_code_span_open(&normalized);
+        let in_markdown_code = markdown_code_span_open(code, &normalized);
         let Some(end) = comment.find("-->") else {
             let heading_separator = ends_with_reasoning_heading(&normalized);
             if !in_markdown_code
@@ -1927,7 +1995,7 @@ pub fn normalize_reasoning_summary_text(text: &str) -> String {
             } else {
                 normalized.push_str(&remaining[start..]);
             }
-            return separate_adjacent_reasoning_headings(&normalized);
+            return normalized;
         };
         let after = &comment[end + "-->".len()..];
         let empty_heading_separator = !in_markdown_code
@@ -1940,7 +2008,7 @@ pub fn normalize_reasoning_summary_text(text: &str) -> String {
         {
             normalized.truncate(normalized.trim_end().len());
             if after.trim().is_empty() {
-                return separate_adjacent_reasoning_headings(&normalized);
+                return normalized;
             }
             normalized.push_str("\n\n");
             remaining = if empty_heading_separator {
@@ -1957,7 +2025,35 @@ pub fn normalize_reasoning_summary_text(text: &str) -> String {
         remaining = after;
     }
     normalized.push_str(remaining);
-    separate_adjacent_reasoning_headings(&normalized)
+    normalized
+}
+
+/// The last point in `text` (which begins outside a comment) that a summary's text can
+/// be settled up to: the start of a line that a letter or digit begins (of any script: a
+/// summary in Chinese or Russian settles as one in English does), outside every comment,
+/// closed or still open (`ReasoningShown::settle`).
+fn reasoning_settle_point(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut found = None;
+    let mut from = 0;
+    loop {
+        let comment = text[from..].find("<!--").map(|start| from + start);
+        let outside = from.max(1)..comment.unwrap_or(text.len());
+        // (After a newline, `at` is the start of a character.)
+        if let Some(at) = outside.rev().find(|&at| {
+            bytes[at - 1] == b'\n' && text[at..].chars().next().is_some_and(char::is_alphanumeric)
+        }) {
+            found = Some(at);
+        }
+        let Some(comment) = comment else {
+            return found;
+        };
+        let inside = comment + "<!--".len();
+        match text[inside..].find("-->") {
+            Some(end) => from = inside + end + "-->".len(),
+            None => return found,
+        }
+    }
 }
 
 fn ends_with_reasoning_heading(text: &str) -> bool {
@@ -1994,18 +2090,20 @@ fn advance_markdown_code_delimiter(delimiter: &mut Option<usize>, text: &str) {
     }
 }
 
-fn markdown_code_span_open(text: &str) -> bool {
-    let mut delimiter = None;
+/// Whether a code span is open after `text`, `delimiter` being the one open before it.
+fn markdown_code_span_open(mut delimiter: Option<usize>, text: &str) -> bool {
     advance_markdown_code_delimiter(&mut delimiter, text);
     delimiter.is_some()
 }
 
-fn separate_adjacent_reasoning_headings(text: &str) -> String {
+fn separate_adjacent_reasoning_headings(text: &str, marks: &mut ReasoningMarks) -> String {
     let mut separated = String::with_capacity(text.len());
     let mut remaining = text;
-    let mut in_bold = false;
-    let mut bold_started_as_heading = false;
-    let mut code_delimiter = None;
+    let ReasoningMarks {
+        code: mut code_delimiter,
+        bold: mut in_bold,
+        mut bold_started_as_heading,
+    } = *marks;
     while let Some(marker) = remaining.find("**") {
         let before_marker = &remaining[..marker];
         separated.push_str(before_marker);
@@ -2039,13 +2137,105 @@ fn separate_adjacent_reasoning_headings(text: &str) -> String {
         }
     }
     separated.push_str(remaining);
+    advance_markdown_code_delimiter(&mut code_delimiter, remaining);
+    *marks = ReasoningMarks {
+        code: code_delimiter,
+        bold: in_bold,
+        bold_started_as_heading,
+    };
     separated
 }
 
-fn reasoning_summary_stream_delta(raw: &str, emitted: &mut String) -> Option<String> {
-    let mut visible = normalize_reasoning_summary_text(raw);
+/// How much more of a summary must have arrived before a later point to settle at is
+/// looked for.
+#[cfg(not(test))]
+const REASONING_SETTLE_EVERY: usize = 4096;
+/// (Small under test, so that every test of the preview settles many times.)
+#[cfg(test)]
+const REASONING_SETTLE_EVERY: usize = 24;
+
+/// What of a reasoning summary has been shown as it streams, and how far its text is
+/// settled, so that a delta costs what arrived since and not the whole summary again
+/// (normalizing all of it for each delta made a long one cost its length squared).
+#[derive(Default)]
+struct ReasoningShown {
+    /// The visible text sent so far.
+    emitted: String,
+    /// The raw text before this offset is settled: whatever follows, its visible form
+    /// is the first `out` bytes of `emitted`.
+    raw: usize,
+    out: usize,
+    /// Where the Markdown stands at `raw`.
+    marks: ReasoningMarks,
+    /// The raw length at which a later point to settle at was last looked for.
+    looked: usize,
+    /// What was sent and what the settled text came to have parted for good: nothing
+    /// further can extend what was sent, so nothing more is.
+    apart: bool,
+}
+
+impl ReasoningShown {
+    /// Moves the settled point on, to the last start of a line that a letter or digit
+    /// begins, outside every comment. At such a point nothing later reaches back and
+    /// nothing earlier reaches on, beyond what `marks` carries: no token straddles it
+    /// (a newline before, a letter or digit after); the checks made at a comment (the
+    /// blank line before it, the heading it follows, what follows it) and at a closed
+    /// heading (the next one after its whitespace) stop at the letter or digit or at
+    /// the line's start; and what is taken back as a comment or star arrives is
+    /// whitespace, never that first character (none of these reads a letter or digit
+    /// as anything else, whatever its script). (Inside a comment it would not hold: an
+    /// empty comment written within one is text there, and a separator on its own.) So
+    /// the text before it is normalized here as it stands within the whole, with one
+    /// such character after it, and the rest from `marks` on its own.
+    fn settle(&mut self, raw: &str) {
+        if self.apart || raw.len() < self.looked.saturating_add(REASONING_SETTLE_EVERY) {
+            return;
+        }
+        self.looked = raw.len();
+        let tail = &raw[self.raw..];
+        let Some(at) = reasoning_settle_point(tail) else {
+            return;
+        };
+        let mut before = String::with_capacity(at + 1);
+        before.push_str(&tail[..at]);
+        before.push('a');
+        let mut marks = self.marks;
+        let mut settled = normalize_reasoning_from(&before, &mut marks);
+        settled.pop();
+        let sent = &self.emitted[self.out..];
+        if sent.starts_with(&settled) {
+            self.raw += at;
+            self.out += settled.len();
+            self.marks = marks;
+        } else if !settled.starts_with(sent) {
+            self.apart = true;
+        }
+    }
+}
+
+/// How many bytes at the end of `text` may be the start of the `-->` that closes a
+/// comment empty so far: one or two dashes after a `<!--` and whitespace. They are held
+/// back until what follows says: shown, they made the comment one with text in it, which
+/// was sent, and the separator it closed into could then never extend what was sent (the
+/// preview stopped for the rest of the reply).
+fn partial_comment_end(text: &str) -> usize {
+    ["--", "-"]
+        .into_iter()
+        .find(|dashes| {
+            text.strip_suffix(dashes)
+                .is_some_and(|before| before.trim_end().ends_with("<!--"))
+        })
+        .map_or(0, str::len)
+}
+
+/// What of a summary still arriving is shown: `text` normalized from where `marks`
+/// stands, less what its end may yet take back (a comment's start or end arriving in
+/// parts, trailing blanks, a star that may open the next heading).
+fn reasoning_preview(text: &str, marks: ReasoningMarks) -> String {
+    let text = &text[..text.len() - partial_comment_end(text)];
+    let mut visible = normalize_reasoning_from(text, &mut { marks });
     for partial_comment_start in ["<!-", "<!", "<"] {
-        if raw.ends_with(partial_comment_start) && visible.ends_with(partial_comment_start) {
+        if text.ends_with(partial_comment_start) && visible.ends_with(partial_comment_start) {
             visible.truncate(visible.len() - partial_comment_start.len());
             break;
         }
@@ -2059,9 +2249,22 @@ fn reasoning_summary_stream_delta(raw: &str, emitted: &mut String) -> Option<Str
             visible.truncate(stable.len());
         }
     }
-    let delta = visible.strip_prefix(emitted.as_str())?.to_string();
-    *emitted = visible;
-    (!delta.is_empty()).then_some(delta)
+    visible
+}
+
+fn reasoning_summary_stream_delta(raw: &str, shown: &mut ReasoningShown) -> Option<String> {
+    if shown.apart {
+        return None;
+    }
+    let visible = reasoning_preview(&raw[shown.raw..], shown.marks);
+    let delta = visible
+        .strip_prefix(&shown.emitted[shown.out..])
+        .map(str::to_string);
+    if let Some(delta) = &delta {
+        shown.emitted.push_str(delta);
+    }
+    shown.settle(raw);
+    delta.filter(|delta| !delta.is_empty())
 }
 
 #[cfg(test)]
@@ -3297,6 +3500,254 @@ mod tests {
                 && name == "read_file"
                 && input == &serde_json::json!({"path": "README.md"})
         ));
+    }
+
+    /// The preview with nothing settled: the whole summary normalized for each delta, as
+    /// it was made before. What `reasoning_summary_stream_delta` must still send.
+    fn whole_summary_delta(raw: &str, emitted: &mut String) -> Option<String> {
+        let visible = reasoning_preview(raw, ReasoningMarks::default());
+        let delta = visible.strip_prefix(emitted.as_str())?.to_string();
+        *emitted = visible;
+        (!delta.is_empty()).then_some(delta)
+    }
+
+    /// `text` arriving a few bytes at a time (`step` says how many next): what the
+    /// preview sends must be what the whole text normalized each time would send.
+    /// Returns how far the text was settled.
+    fn assert_preview_as_whole(text: &str, mut step: impl FnMut() -> usize, what: &str) -> usize {
+        let (mut raw, mut was) = (String::new(), String::new());
+        let mut shown = ReasoningShown::default();
+        let mut at = 0;
+        while at < text.len() {
+            let mut end = (at + step().max(1)).min(text.len());
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
+            raw.push_str(&text[at..end]);
+            at = end;
+            let expected = whole_summary_delta(&raw, &mut was);
+            let sent = reasoning_summary_stream_delta(&raw, &mut shown);
+            assert_eq!(sent, expected, "{what}, after {raw:?}");
+            assert_eq!(shown.emitted, was, "{what}, after {raw:?}");
+        }
+        shown.raw
+    }
+
+    #[test]
+    fn a_reasoning_preview_settles_what_it_sent_and_sends_what_the_whole_text_would() {
+        // Every mark the normalizing reads, whole and in parts, among plain lines (which
+        // give it points to settle at): made-up summaries, the same ones each run.
+        let pieces = [
+            "**",
+            "*",
+            "`",
+            "```",
+            "<!--",
+            "-->",
+            "<!-- -->",
+            "<!---->",
+            "<!-- note -->",
+            "\n",
+            "\n\n",
+            " ",
+            "\t",
+            "word",
+            "Heading",
+            "x",
+            "2**10",
+            "é",
+            "<",
+            "<!",
+            "<!-",
+            "-",
+            "**Plan**",
+            "**Next step**\n\n",
+            "**A**\n**B**",
+            "a line of plain words here\n",
+            "then another line\n\n",
+            "\n这一行是中文。\n",
+            "\nСтрока по-русски\n",
+            "\n١٢٣ digits of another script\n",
+            "`code` ",
+            "- item\n",
+            "1. first\n",
+            "\n<!-- -->\n\n",
+            "\n\n<!--\nabc\n\n<!-- -->\n\ndef",
+            "*\n",
+            "** \n",
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % below as u64) as usize
+        };
+        let mut settled = 0;
+        for round in 0..6000 {
+            let mut text = String::new();
+            for _ in 0..(10 + next(110)) {
+                text.push_str(pieces[next(pieces.len())]);
+            }
+            let most = 1 + next(12);
+            let far = assert_preview_as_whole(&text, || 1 + next(most), &format!("round {round}"));
+            settled += usize::from(far > 0);
+        }
+        assert!(settled > 3000, "most of them settle some: {settled}");
+
+        // A long summary as a model writes one: its cost stays with what is new, the
+        // text settled to within a few lines of its end.
+        let section = "**Checking the build**\n\nThe build reads `Cargo.toml` first, then each \
+            crate in turn.\nIt stops at the first error.\n\n<!-- -->\n\n**Next**\n\nRun the \
+            tests: 2**10 of them, and `cargo test` again.\n\n";
+        let long = section.repeat(60);
+        let mut chunk = 0;
+        let far = assert_preview_as_whole(
+            &long,
+            || {
+                chunk = chunk % 11 + 1;
+                chunk
+            },
+            "a long summary",
+        );
+        assert!(
+            long.len() - far < 2 * section.len(),
+            "{} of {}",
+            far,
+            long.len()
+        );
+        // One whose lines no ASCII letter begins settles as far (it never settled, so a
+        // long summary in such a script cost its length squared still).
+        let section = "**检查构建**\n\n先读取 `Cargo.toml`，然后依次读取每个包。\n遇到第一个错误就停止。\n\n\
+            <!-- -->\n\n**Дальше**\n\nЗапустить тесты ещё раз.\n\n";
+        let long = section.repeat(60);
+        let far = assert_preview_as_whole(&long, || 7, "a long summary in other scripts");
+        assert!(
+            long.len() - far < 2 * section.len(),
+            "{} of {}",
+            far,
+            long.len()
+        );
+
+        // Sent text that the settled text parts from is never extended again, as before:
+        // the whitespace between two headings is rewritten once the second arrives (here
+        // it was sent first, its eight bytes being one delta).
+        let far = assert_preview_as_whole(
+            &format!(
+                "**A**\n \n**B**\n\n{}",
+                "plain words on a line\n".repeat(20)
+            ),
+            || 8,
+            "text that parts from what was sent",
+        );
+        assert_eq!(far, 0);
+
+        // A separator's `-->` arriving in parts shows nothing of it, wherever it is cut,
+        // and what follows is still shown (a dash shown early stopped the preview for
+        // the rest of the reply).
+        let parted = "**One**\n\nfirst words.\n\n<!-- -->\n\n**Two**\n\nlast words.";
+        let comment = parted.find("<!--").unwrap();
+        for cut in comment..comment + "<!-- -->".len() + 1 {
+            let (mut raw, mut shown) = (String::new(), ReasoningShown::default());
+            let mut sent = String::new();
+            for part in [&parted[..cut], &parted[cut..]] {
+                raw.push_str(part);
+                sent.extend(reasoning_summary_stream_delta(&raw, &mut shown));
+                assert!(
+                    !sent.contains("<!") && !sent.contains("->"),
+                    "cut at {cut}: {sent:?}"
+                );
+            }
+            assert_eq!(
+                sent, "**One**\n\nfirst words.\n\n\n\n**Two**\n\nlast words.",
+                "cut at {cut}"
+            );
+        }
+        assert_eq!(partial_comment_end("a\n\n<!-- -"), 1);
+        assert_eq!(partial_comment_end("a\n\n<!-- --"), 2);
+        assert_eq!(partial_comment_end("a <!---"), 1);
+        assert_eq!(partial_comment_end("a <!--"), 0);
+        assert_eq!(partial_comment_end("a <!-- note --"), 0);
+        assert_eq!(partial_comment_end("a -- "), 0);
+    }
+
+    #[test]
+    fn openai_reasoning_shown_is_lenient_and_never_fails_a_reply() {
+        let contract = RequestContract::OpenAiChatCompletions;
+        let frame = |data: String| SseFrame {
+            event: None,
+            data: Some(data),
+        };
+        // Either name a server gives it; a value that is no string is passed over.
+        let mut parser = ProviderStreamParser::new(contract, false).show_openai_reasoning(true);
+        let mut updates = Vec::new();
+        for data in [
+            r#"{"choices":[{"delta":{"reasoning_content":"plan "},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{"reasoning":"then act"},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":{"secret":"kept out"}},"finish_reason":null}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"","reasoning":null,"content":"answer"},"finish_reason":"stop"}]}"#,
+        ] {
+            updates.extend(parser.push_frame(frame(data.to_string())).unwrap());
+        }
+        assert_eq!(
+            updates,
+            [
+                StreamUpdate::ThinkingDelta("plan ".to_string()),
+                StreamUpdate::ThinkingDelta("then act".to_string()),
+                StreamUpdate::TextDelta("answer".to_string()),
+            ]
+        );
+        let parsed = parser.finish().unwrap();
+        assert!(matches!(
+            parsed.blocks.as_slice(),
+            [Block::Thinking { text, signature: None }, Block::Text { text: answer }]
+                if text == "plan then act" && answer == "answer"
+        ));
+
+        // Past the cap the rest is left out, on a character's boundary, and the reply stands.
+        let mut long = ProviderStreamParser::new(contract, false).show_openai_reasoning(true);
+        let fill = "x".repeat(REASONING_BUFFER_CAP - 1);
+        for reasoning in [fill.as_str(), "éé", "more"] {
+            long.push_frame(frame(format!(
+                r#"{{"choices":[{{"delta":{{"reasoning_content":"{reasoning}"}},"finish_reason":null}}]}}"#
+            )))
+            .unwrap();
+        }
+        long.push_frame(frame(
+            r#"{"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}"#.to_string(),
+        ))
+        .unwrap();
+        let parsed = long.finish().unwrap();
+        assert!(matches!(
+            parsed.blocks.as_slice(),
+            [Block::Thinking { text, signature: None }, Block::Text { text: answer }]
+                if text.len() == REASONING_BUFFER_CAP - 1 && answer == "done"
+        ));
+
+        // The strict reading stays as it was where it is asked for, whatever this says.
+        let mut strict = ProviderStreamParser::new(contract, false)
+            .capture_openai_reasoning(true)
+            .show_openai_reasoning(true);
+        assert!(
+            strict
+                .push_frame(frame(
+                    r#"{"choices":[{"delta":{"reasoning":"other name"},"finish_reason":null}]}"#
+                        .to_string()
+                ))
+                .unwrap()
+                .is_empty()
+        );
+        let error = strict
+            .push_frame(frame(
+                r#"{"choices":[{"delta":{"reasoning_content":7},"finish_reason":"stop"}]}"#
+                    .to_string(),
+            ))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("delta.reasoning_content must be a string"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -282,10 +282,15 @@ impl Serve {
 
     /// A new thread with `text` as its first prompt, run to its end: its id.
     fn new_thread(&self, request: &str, text: &str) -> String {
+        self.new_thread_with(request, text, false)
+    }
+
+    /// A new thread as the user makes one, the toolchain as they set it.
+    fn new_thread_with(&self, request: &str, text: &str, toolchain: bool) -> String {
         let (status, head, body) = self.http(
             "POST",
             "/api/commands",
-            Some(&json!({"request_id": request, "kind": "new", "name": "thread", "provider": "local", "text": text})),
+            Some(&json!({"request_id": request, "kind": "new", "name": "thread", "provider": "local", "text": text, "toolchain": toolchain})),
         );
         assert_eq!(status, 202, "{head}");
         let session = serde_json::from_slice::<Value>(&body).unwrap()["session"]
@@ -417,7 +422,8 @@ fn any_thread_checks_out_spindle_asks_to_install_and_updates_its_checkout() {
             }
         } else if prompt.contains("UPDATE_SPINDLE") && step == 0 {
             Step::Call("spindle_source", json!({"action": "update"}))
-        } else if prompt.contains("CHECKOUT_AGAIN") && step == 0 {
+        } else if (prompt.contains("CHECKOUT_AGAIN") || prompt.contains("SOURCE_ONLY")) && step == 0
+        {
             Step::Call("spindle_source", json!({"action": "checkout"}))
         } else if prompt.contains("REQUEST_AGAIN") && step == 0 {
             Step::Call(
@@ -432,8 +438,9 @@ fn any_thread_checks_out_spindle_asks_to_install_and_updates_its_checkout() {
     let serve = Serve::start(&root, &source, fake_provider(script, seen.clone()));
 
     // An ordinary thread (not created as a self-edit thread) checks out the source,
-    // changes it and asks to install.
-    let session = serve.new_thread("new-1", "CHANGE_SPINDLE: make a.txt say thread");
+    // changes it and asks to install. The user made it with the toolchain on: a checkout
+    // does not turn it on (below).
+    let session = serve.new_thread_with("new-1", "CHANGE_SPINDLE: make a.txt say thread", true);
     let snapshot = serve.snapshot(&session);
     let head = snapshot["head"].as_u64().unwrap();
     assert_eq!(snapshot["complete"], true, "{snapshot}");
@@ -489,7 +496,7 @@ fn any_thread_checks_out_spindle_asks_to_install_and_updates_its_checkout() {
         json!([{"path": "dext-engine", "target": "/dext-engine"}]),
         "{files}"
     );
-    // Building Spindle is on for the thread's next commands.
+    // The toolchain is on as the user set it, and the engine's sources are mounted.
     let settings: Value = serde_json::from_slice(
         &std::fs::read(
             root.join("host/sessions")
@@ -525,11 +532,8 @@ fn any_thread_checks_out_spindle_asks_to_install_and_updates_its_checkout() {
         assert!(!system.contains("This is a self-edit thread"), "{system}");
         assert!(!system.contains("Settings"), "{system}");
         let tools = |n: usize| seen[n]["tools"].to_string();
-        assert!(!tools(0).contains("cargo/rustc are available"));
-        assert!(
-            tools(1).contains("cargo/rustc are available"),
-            "the toolchain is on from the call after the checkout"
-        );
+        assert!(tools(0).contains("cargo/rustc are available"));
+        assert!(tools(1).contains("cargo/rustc are available"));
         let names: Vec<&str> = seen[0]["tools"]
             .as_array()
             .unwrap()
@@ -693,6 +697,47 @@ fn any_thread_checks_out_spindle_asks_to_install_and_updates_its_checkout() {
     let self_edit = serve.snapshot(&session)["self_edit"].clone();
     assert!(self_edit["request"].is_null(), "{self_edit}");
     assert_eq!(self_edit["prefix"], "spindle/");
+    // A checkout in a thread whose toolchain is off leaves it off: turning it on is the
+    // user's, and the model is told to ask them (it turned it on itself before). The
+    // engine's sources are readied for when it is.
+    let asked = seen.lock().unwrap().len();
+    let plain = serve.new_thread("new-plain", "SOURCE_ONLY: look at the source");
+    let plain_snapshot = serve.snapshot(&plain);
+    let said = tool_results(&plain_snapshot)[0]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(said.starts_with("Checked out Spindle's source"), "{said}");
+    assert!(
+        said.contains(
+            "The Rust toolchain is off for this thread, and only the user can turn it on"
+        ),
+        "{said}"
+    );
+    let plain_settings: Value = serde_json::from_slice(
+        &std::fs::read(root.join("host/sessions").join(&plain).join("session.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(plain_settings["toolchain"], false, "{plain_settings}");
+    assert!(
+        plain_settings["sources"][0]
+            .as_str()
+            .unwrap()
+            .ends_with("dext-engine"),
+        "{plain_settings}"
+    );
+    {
+        let seen = seen.lock().unwrap();
+        assert!(seen.len() > asked + 1);
+        for request in &seen[asked..] {
+            assert!(
+                !request["tools"]
+                    .to_string()
+                    .contains("cargo/rustc are available"),
+                "no toolchain after the checkout either"
+            );
+        }
+    }
     drop(serve);
     clean(&root);
 }

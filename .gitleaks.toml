@@ -13,3 +13,8 @@ regexes = ['^9d1c250a-e61b-44d9-88ed-5944d1962f5e$']
 description = "Synthetic task key used by bundle tests"
 regexTarget = "secret"
 regexes = ['^0123456789abcdef0123$']
+
+[[rules.allowlists]]
+description = "Made-up keys a stand-in local model server is given in the browser tests"
+regexTarget = "secret"
+regexes = ['^llama-key-0123456789$', '^rotated-key-0123456789$']

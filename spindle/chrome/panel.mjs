@@ -2,14 +2,14 @@
 // offscreen document's worker) runs them, and this page asks it over the channel and
 // draws what it reports. Closing the panel never stops a turn.
 import { fileTree, markdown, size } from './text.js';
-import { BROWSER, PAGE_ACCESS, PICTURE_ACCESS, confirmMode, pageSwitches, pagesRecord } from './page-tools.mjs';
+import { BROWSER, PAGE_ACCESS, PICTURE_ACCESS, confirmMode, pageSwitches, pagesRecord, policed, policyOf } from './page-tools.mjs';
 import { bundleFacts } from './clients/embedded.mjs';
 import { zip } from './zip.mjs';
 import { BUNDLE_MOST } from './host-moves.mjs';
 import { FRAMED, containment, documentFrame, downloadName, kindOf, pageOf, pdfShows, pictureBlob, previewFrame, previewNote, saveFile, svgPage, typeOf } from './page.mjs';
 import { MAX_DOCUMENT, documentPage } from './documents.mjs';
-import { mdNodes } from './markdown.mjs';
-import { CHANNEL, THIS_COMPUTER, accessFor, keepOriginRule, keepPreviewChoice, keepsSecrets, keysOf, merge, onThisComputer, previewChoice, read, remove, startEngine, take, write, REQUESTS, answersFor } from './shared.mjs';
+import { mdNodes, mdRedraw } from './markdown.mjs';
+import { CHANNEL, THIS_COMPUTER, accessFor, hasModel, keepOriginRule, keepPreviewChoice, keepsSecrets, keysOf, merge, onThisComputer, previewChoice, read, remove, sameServer, startEngine, take, write, REQUESTS, answersFor } from './shared.mjs';
 import { CHATGPT_USAGE, connectInTab, flowOf, planSignIn, signInInTab, signInSites } from './signin.mjs';
 import { clock, describe, duration, elapsed, isNotes, isScratch, isSpan, partsFrom, retried, shownName, tabsFrom, taskTitle } from './steps.mjs';
 
@@ -381,15 +381,52 @@ let choice = loadChoice();
 
 const providers = () => engine?.catalog?.providers ?? [];
 const profileOf = (id) => providers().find((p) => p.id === id) ?? null;
-const nameOf = (id) => profileOf(id)?.display_name ?? id;
+const nameOf = (id) => profileOf(id)?.display_name ?? serverOf(id)?.name ?? id;
 const needsKey = (profile) => profile.requires_api_key !== false;
-/** Whether a provider is a local model server, one on this computer taking no key
- * (Ollama, LM Studio, llama.cpp): listed apart, looked for rather than set up. */
-const isLocal = (profile) => Boolean(profile) && !needsKey(profile) && onThisComputer(profile.base_url);
+/** Whether a provider is on this computer: looked at before anything is sent to it. */
+const isHere = (profile) => Boolean(profile) && onThisComputer(profile.base_url);
+/** Whether it is a local model server, one there taking no key (Ollama, LM Studio,
+ * llama.cpp): listed apart, looked for rather than set up. (One of your provider list that
+ * takes a key is listed with the providers.) */
+const isLocal = (profile) => isHere(profile) && !needsKey(profile);
 /** A server on this computer as the engine last looked at it (null: not one). */
 const serverOf = (id) => engine?.found?.local?.find((server) => server.id === id) ?? null;
+/** The local model servers (`isLocal`) as the engine last looked at them. */
+const localServers = () => (engine?.found?.local ?? []).filter((server) => !server.takesKey);
 /** Whether such a server answers with its models (`running` alone: something answers). */
 const serving = (server) => Boolean(server?.running && !server.error && server.models.length);
+/** The provider your list names at a local server's own address (null: none): one address
+ * is one entry, and that is the one (the engine looks for no other there). */
+const insteadOf = (profile) => (isLocal(profile) && engine?.found && !serverOf(profile.id)
+  ? providers().find((p) => p !== profile && sameServer(p.base_url, profile.base_url)) ?? null : null);
+/** Whether `server` has `model` of `profile` (`hasModel`), by the name it is asked for by (a
+ * provider list may give a model other names). */
+const offers = (server, profile, model) => hasModel(server, profile.model_aliases?.[String(model ?? '').trim().toLowerCase().replace(/[_ ]/g, '-')] ?? model);
+/** What took the place of `model` of `provider` on this computer, where it is not to be
+ * had any more: `{provider, model, why}`, or null. Your list names another provider at its
+ * address (that one is looked at and has the key there, this one no longer); or the server
+ * has other models now: llama.cpp would answer as the one it runs, under the old one's name. */
+function replaced(provider, model) {
+  const profile = profileOf(provider);
+  const instead = insteadOf(profile);
+  if (instead) {
+    const same = instead.models?.includes(model) && offers(serverOf(instead.id), instead, model);
+    return {
+      provider: instead.id, model: same ? model : instead.default_model,
+      why: `${instead.display_name} is what your provider list names at ${new URL(profile.base_url).host}.`,
+    };
+  }
+  const server = isHere(profile) ? serverOf(provider) : null;
+  if (!server || offers(server, profile, model)) return null;
+  const now = server.models.map((one) => one.id);
+  return {
+    // (Its default, where that is one it has.)
+    provider, model: offers(server, profile, profile.default_model) ? profile.default_model : now[0] ?? profile.default_model,
+    why: `${server.name} does not offer ${model} now. It has ${now.slice(0, 3).join(', ')}${now.length > 3 ? ` and ${now.length - 3} more` : ''}.`,
+  };
+}
+/** What a local server that asks for a key wants, in a few words (null: it asks for none). */
+const askState = (server) => (!server?.asks ? null : !keyed.has(server.id) ? 'asks for a key' : engine?.vault?.locked ? 'its key is locked' : 'refused its key');
 /** Whether Chrome lets Spindle reach servers on this computer. */
 const thisComputerAllowed = () => chrome.permissions.contains({ origins: THIS_COMPUTER }).catch(() => false);
 /** The rule that lets Ollama take Spindle's requests is seen to be set, once for this
@@ -428,6 +465,7 @@ function onFound({ found, catalog } = {}) {
   engine.found = found;
   engine.catalog = catalog;
   renderBar();
+  if ($('model-dialog')?.open) loadEfforts();
   // (Not the providers' own rows: a key being typed in one stays.)
   if ($('settings-dialog')?.open) renderFound();
 }
@@ -453,20 +491,29 @@ const signingIn = new Set();
 
 /** The provider and model a new thread starts with: the one chosen last, else the
  * catalog's active provider or the first with a saved key, else the active one. */
+/** Whether `profile` is set up to send to: a key or sign-in saved, or a local server found
+ * with a model (one not running now says so when sent to). The provider the catalog
+ * itself names is set up when it takes no key: nothing is missing for it, whatever server
+ * is found beside it. */
+function isSetUp(profile) {
+  return keyed.has(profile.id) || Boolean(isLocal(profile) && serverOf(profile.id)?.models.length)
+    || (profile === profileOf(engine?.catalog?.active_provider) && !needsKey(profile));
+}
+
 function chosen() {
   const list = providers();
   const active = profileOf(engine?.catalog?.active_provider);
-  // Nothing chosen yet: the first that is set up (a key or sign-in saved, or a local
-  // server found with a model; one not running now says so when sent to). The provider
-  // the catalog itself names is set up when it takes no key: nothing is missing for it,
-  // whatever server is found beside it.
-  const setUp = (p) => keyed.has(p.id) || (isLocal(p) && serverOf(p.id)?.models.length) || (p === active && !needsKey(p));
+  // Nothing chosen yet: the first that is set up.
+  const setUp = isSetUp;
   const profile = profileOf(choice.provider)
     ?? [active, ...list].find((p) => p && setUp(p))
     ?? active
     ?? list[0];
   if (!profile) return { provider: null, model: null, effort: 'default' };
   const same = choice.provider === profile.id && choice.model;
+  // One not to be had any more gives way to what took its place.
+  const now = replaced(profile.id, same ? choice.model : profile.default_model);
+  if (now) return { provider: now.provider, model: now.model, effort: 'default' };
   return { provider: profile.id, model: same ? choice.model : profile.default_model, effort: same && choice.effort ? choice.effort : 'default' };
 }
 
@@ -505,6 +552,22 @@ function apply(snapshot) {
 /** States in which a thread's last turn stopped before it finished: it waits on the user
  * (Continue, Retry or Take back). */
 const HALTED = new Set(['stopped', 'failed', 'interrupted']);
+
+/** Turns the model's replies stopped (the engine's words for each): Continue has nothing
+ * to go on from, and Retry asks again from before those replies. */
+const REPLY_HALTS = new Map([
+  ['stopped: too many incomplete responses', 'The model’s reply was cut off unfinished four times in a row (the first and three tries again): its output, or its context window, ran out before it was done. Retry asks again from before the first of them; Take back returns your message to the box.'],
+  ['stopped by the provider\'s content filter', 'The provider’s content filter stopped the model’s reply. Retry asks again from before it; Take back returns your message to the box.'],
+]);
+
+/** A turn paused at its step limit (the engine's words for it begin so, and name the
+ * number of model requests: the thread's own, 1,000 unless it says another or none):
+ * nothing failed. Continue gives it as many again, or goes on without pausing again
+ * (`resume-free`: the thread's number set to none first); there is no request for Retry
+ * to send again, and taking the message back would undo the turn's work (the back arrow
+ * beside the message still does, asked for). */
+const STEP_LIMIT = /^stopped: step limit reached(?:\D*(\d+) model requests?)?/;
+const stepLimit = (thread) => (thread?.state === 'stopped' ? STEP_LIMIT.exec(thread.note ?? '') : null);
 
 /** What each running thread was last seen doing (from its events, while this panel is
  * open): {text, step, of}. */
@@ -567,6 +630,7 @@ function threadState(thread) {
   }
   if (thread.state === 'moved') return 'Moved to a file';
   if (thread.state === 'failed') return `Failed${thread.note ? `: ${explain(thread.note).split('\n')[0].replace(/^failed:?\s*/i, '')}` : ''}`;
+  if (stepLimit(thread)) return 'Paused at its step limit: continue';
   if (thread.state === 'stopped') return 'Stopped part way: continue, retry or take back';
   if (thread.state === 'interrupted') return 'Cut off part way: continue, retry or take back';
   if (unread(thread)) return `Finished · new reply · ${thread.model}`;
@@ -842,7 +906,13 @@ function showHome() {
 let live = null;
 /** Tool cards waiting for their result, oldest first. */
 let pendingCards = [];
+/** What the step just recorded thought (`model_thought`), until what it led to shows: the
+ * reply being written, or the first step it calls. */
+let pendingThought = null;
 let status = null;
+/** Whether the open thread shows the model's thinking (its `show_thinking` setting, off
+ * unless the user turned it on in the thread's menu): off, nothing of it is drawn. */
+const thinks = () => Boolean(status?.settings?.show_thinking);
 /** The object URL of a moved thread's kept file, while its view is open. */
 let keptUrl = null;
 
@@ -868,6 +938,7 @@ function loadSpend(id, soon = false) {
 
 /** The header's spend button and the bar under it (what it spent against its limit). */
 function renderSpend(spend) {
+  renderContext(spend);
   const button = $('spend');
   const bar = $('spend-bar');
   const limit = spend?.max_usd ?? null;
@@ -885,6 +956,93 @@ function renderSpend(spend) {
 }
 $('spend').onclick = () => openModel('budget');
 
+/** Tokens in thousands or millions, as the gauge says them. */
+const tokensSaid = (tokens) => tokens >= 1_000_000 ? `${(tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1)}M` : `${Math.max(1, Math.round(tokens / 1000))}K`;
+
+/** How full a thread's context is, read from what the engine says of it
+ * (`spend.context`). The larger of two shares: the tokens the provider counted at the
+ * last reply, of the model's window (the engine gives none once the history was
+ * compacted after that reply, until the next one counts it as it is); and the history's
+ * size, of the room it has before its older turns are compacted (the measure a
+ * compaction goes by). `said` is the whole of it in words and `brief` the same in a
+ * line; null before the thread's first turn and where the engine says neither (a thread
+ * on a host). */
+function contextFill(context) {
+  const share = (part, whole) => (Number.isFinite(part) && Number.isFinite(whole) && whole > 0 ? Math.min(1, part / whole) : null);
+  const ofWindow = share(context?.tokens, context?.window);
+  const ofRoom = share(context?.history, context?.room);
+  if (ofWindow == null && ofRoom == null) return null;
+  const full = Math.max(ofWindow ?? 0, ofRoom ?? 0);
+  // (Never "0%" of a thread that holds something.)
+  const percent = Math.max(1, Math.round(full * 100));
+  const way = ofRoom != null && Math.max(1, Math.round(ofRoom * 100));
+  const counted = [
+    ofWindow != null && `at its last reply the provider counted ${tokensSaid(context.tokens)} tokens of the model's ${tokensSaid(context.window)}`,
+    ofRoom != null && `its history is at ${way}% of where it compacts`,
+  ].filter(Boolean);
+  const brief = [
+    ofWindow != null && `${tokensSaid(context.tokens)} of ${tokensSaid(context.window)} tokens at its last reply`,
+    ofRoom != null && `${way}% of the way to compacting`,
+  ].filter(Boolean);
+  // (The danger colour goes by the figure shown: "85%" is never in the quiet one.)
+  return { full, percent, near: percent >= 85, said: `Context ${percent}% full: ${counted.join('; ')}`, brief: `Now ${brief.join(', ')}.` };
+}
+
+/** What the open thread's context holds (`contextFill`), as last read: the gauge shows
+ * it, and the question before a compaction says it. */
+let contextNow = null;
+
+/** The gauge beside the model: how full the thread's context is (`contextFill`), a small
+ * ring and a percentage from the thread's first turn, in the danger colour from 85%;
+ * clicked, it offers to compact the history now (`compactNow`). The model page says the
+ * same in words, under where history compacts. */
+function renderContext(spend) {
+  const chip = $('context-chip');
+  contextNow = contextFill(spend?.context);
+  chip.hidden = !contextNow;
+  if (!contextNow) return;
+  chip.style.setProperty('--full', `${contextNow.percent}%`);
+  chip.classList.toggle('near', contextNow.near);
+  $('context-words').textContent = `${contextNow.percent}%`;
+  chip.setAttribute('aria-label', contextNow.said);
+  chip.title = `${contextNow.said}. Once full, the history compacts by itself: old tool results are cleared, or earlier messages folded into a summary the model goes on from; every message stays in the thread. Compact it now`;
+}
+$('context-chip').onclick = () => compactNow();
+$('compact-now').onclick = () => {
+  $('model-dialog').close();
+  compactNow();
+};
+
+/** Compacts the open thread's history now, once the user says so: what it does is said
+ * first, with what the thread holds (`contextNow`). As a compaction made by itself, it
+ * clears the long tool results of earlier steps where that alone makes room, and asks
+ * the model for a summary otherwise (one request); either changes what the model reads
+ * from then on, and the thread's own history keeps every message. */
+async function compactNow() {
+  const id = current;
+  const thread = threads.get(id);
+  if (!thread) return;
+  if (thread.home) {
+    toast('This thread runs on your host: its history compacts there by itself.');
+    return;
+  }
+  if (thread.state === 'running') {
+    toast('The turn compacts its history by itself as it goes; compact it yourself once the turn has ended.');
+    return;
+  }
+  if (!(await confirmed('Compact the history now?',
+    `${contextNow ? `${contextNow.said}. ` : ''}Long tool results of earlier steps are cleared where that alone makes room; otherwise earlier messages are folded into a summary the model writes (one request to it) and goes on from. The newest stay as they are. Every message stays in the thread, to read above the summary or in a saved transcript. Where it compacts by itself is on the model page, under Compact history past.`,
+    'Compact now'))) return;
+  try {
+    await ask('compactHistory', { id });
+    // (Which of the two it was, the thread's own notice says, with the sizes.)
+    toast('History compacted. The thread says what was cleared or folded.');
+  } catch (error) {
+    toast(explain(error.message));
+  }
+  if (current === id) loadSpend(id);
+}
+
 async function openThread(id) {
   const paint = ++historyPaint;
   dropKept();
@@ -892,8 +1050,10 @@ async function openThread(id) {
   restoreCameBack(id);
   live = null;
   pendingCards = [];
+  pendingThought = null;
   status = null;
   shown = { total: 0, prompts: [], turnFrom: null, compacted: false };
+  compacting = null;
   carry(null);
   renderQueued(null);
   renderTasks(null, []);
@@ -923,6 +1083,8 @@ async function openThread(id) {
     status = data.status;
     renderQueued(data.queued);
     renderHistory(data);
+    // Opened while its history is being compacted.
+    if (data.running && data.compacting != null) showCompacting(data.compacting);
     // Its tasks, for the line above the box and the cards and reports in its history.
     if ((data.thread ?? thread)?.tasks || data.status?.background || $('history').querySelector('.task-block, .task-report')) loadTasks(id, true);
   } catch (error) {
@@ -1109,10 +1271,18 @@ function renderMessages(box, thread, messages, offset, { running = false, revisi
     for (const block of message.content ?? []) if (block.type === 'tool_result') results.set(block.tool_use_id, block);
   }
   const pictures = [];
+  const showing = thinks();
   messages.forEach((message, index) => {
     const at = offset + index;
+    // What the model thought (its thinking, or the summary a reasoning item carries) goes
+    // with what it led to: the reply written next, or the first step called. Only in a
+    // thread that shows thinking.
+    let thought = '';
     for (const block of message.content ?? []) {
-      if (block.type === 'text' && message.role === 'user') {
+      if (block.type === 'thinking' || block.type === 'reasoning') {
+        const text = showing && message.role === 'assistant' && typeof block.text === 'string' ? block.text.trim() : '';
+        if (text) thought += `${thought ? '\n\n' : ''}${text}`;
+      } else if (block.type === 'text' && message.role === 'user') {
         if (block.report) box.append(reportNode(block));
         else if (typeof block.steer === 'string') box.append(steerNode(block.steer, true));
         else if (block.text.startsWith(COMPACTED)) box.append(compactionNode(thread, block.text, revision));
@@ -1130,11 +1300,14 @@ function renderMessages(box, thread, messages, offset, { running = false, revisi
           pictures.push(...picturesWith(thread.id, block.text, box));
         }
       } else if (block.type === 'text' && block.text.trim()) {
-        box.append(messageNode('assistant', block.text));
+        box.append(messageNode('assistant', block.text, undefined, thought));
+        thought = '';
       } else if (block.type === 'tool_use') {
         const result = results.get(block.id);
         const waits = !result && running && main;
         const card = toolCard(block.name, block.input, block.id, false, { labelled: waits });
+        if (thought) giveThought(card, thought);
+        thought = '';
         const steps = stepsIn(box);
         steps.list.append(card);
         // Its run of steps is counted once all of it is drawn (below), not again with each
@@ -1151,6 +1324,8 @@ function renderMessages(box, thread, messages, offset, { running = false, revisi
         }
       }
     }
+    // Thinking that led to nothing said or done (a reply cut short, or an empty one).
+    if (thought) box.append(messageNode('assistant', '', undefined, thought));
   });
   // Every run of steps shut, but the one a running turn is in.
   const groups = [...box.children].filter((child) => child.classList.contains('steps'));
@@ -1524,12 +1699,16 @@ function picturesWith(id, text, box) {
   });
 }
 
-function messageNode(role, text, label) {
+function messageNode(role, text, label, thought) {
   // A message sent while a turn ran (`label`) is a bubble of its own, at the right.
   if (label) return steerNode(text, true);
   const article = el('article', `message-wrap ${role}`);
   const head = el('span', 'role-label', role === 'user' ? 'YOU' : 'SPINDLE');
   article.append(head);
+  // What the model thought before writing it (`thought`), a quiet line above the reply.
+  if (thought) article.append(thoughtNode(thought));
+  // Thinking alone (no `text`): nothing was written after it.
+  if (role === 'assistant' && !text.trim() && thought) return article;
   const body = el('div', `message ${role}${role === 'assistant' ? ' md' : ''}`);
   if (role === 'assistant') {
     mdNodes(body, markdown(text));
@@ -1540,6 +1719,46 @@ function messageNode(role, text, label) {
   }
   article.append(body);
   return article;
+}
+
+/** The model's thinking before a reply: a line that opens to all of it, as it was written
+ * (plain text), with a button copying it. Filled when first opened: a long history's
+ * thinking costs nothing until it is read. */
+function thoughtNode(text) {
+  const details = el('details', 'thought');
+  const summary = el('summary', 'thought-head');
+  const chevron = el('span', 'group-chevron');
+  chevron.append(icon('next', 10));
+  summary.append(chevron, el('span', '', 'Thought'));
+  summary.title = 'What the model thought before writing this: show or hide it';
+  const body = el('div', 'thought-body');
+  details.append(summary, body);
+  details.addEventListener('toggle', () => {
+    if (!details.open || body.firstChild) return;
+    body.append(el('div', 'thought-text', text), copyButton(() => text, 'Copy the thinking'));
+  });
+  return details;
+}
+
+/** What the model thought before a step, kept with its card: opened, the card shows a
+ * line of it above its input, and all of it with its full input and output. Drawn when
+ * the card is first opened (a history's hundreds of steps cost nothing until then). */
+function giveThought(card, text) {
+  card.thought = text;
+  if (card.open) showThought(card);
+}
+function showThought(card) {
+  if (!card.thought || card.thoughtLine) return;
+  const first = card.thought.split('\n').find((line) => line.trim())?.trim() ?? '';
+  const line = el('span', 'tool-thought');
+  line.append(el('span', 'thought-tag', 'Thought'), document.createTextNode(first));
+  line.title = 'What the model thought before this step; the eye shows all of it';
+  card.thoughtLine = line;
+  card.lines.prepend(line);
+  const box = el('div', 'tool-input thought-full');
+  box.append(el('pre', 'thought', card.thought), copyButton(() => card.thought, 'Copy the thinking'));
+  card.full.prepend(box);
+  card.sayView();
 }
 
 /** Messages sent to the running turn, shown before it picked them up (a check marks them
@@ -1667,23 +1886,30 @@ function toolCard(name, input, id = null, live = false, { labelled = true } = {}
     event.stopPropagation();
     full.hidden = !full.hidden;
     view.replaceChildren(icon(full.hidden ? 'eye' : 'eye-off'));
-    const said = full.hidden ? 'Show all of its input and output' : 'Hide its full input and output';
-    view.title = said;
-    view.setAttribute('aria-label', said);
+    card.sayView();
     view.setAttribute('aria-expanded', String(!full.hidden));
   });
+  // What the eye shows, in its words: the step's thinking too where it kept some.
+  card.sayView = () => {
+    const holds = `${card.thought ? 'thinking, ' : ''}input and output`;
+    const said = full.hidden ? `Show all of its ${holds}` : `Hide its full ${holds}`;
+    view.title = said;
+    view.setAttribute('aria-label', said);
+  };
   view.setAttribute('aria-expanded', 'false');
   actions.append(view);
   lines.append(inLine, outLine, actions);
   detail.append(lines, full);
   card.append(detail);
   card.detail = detail;
+  card.lines = lines;
   card.full = full;
   card.outLine = outLine;
   card.actions = actions;
-  // Opened, the steps merged into its row show too.
+  // Opened, the steps merged into its row show too, and what the model thought before it.
   card.addEventListener('toggle', () => {
     for (const follower of card.followers ?? []) follower.classList.toggle('shown', card.open);
+    if (card.open) showThought(card);
   });
   // `labelled` false: settled at once (a history's step), which labels it then.
   if (labelled) relabel(card);
@@ -1880,8 +2106,8 @@ let drawing = 0;
 function drawLive() {
   drawing = 0;
   if (!live) return;
-  live.body.replaceChildren();
-  mdNodes(live.body, markdown(live.text));
+  // (From the first part of it that changed: `mdRedraw`.)
+  live.parts = mdRedraw(live.body, markdown(live.text), live.parts);
   scrollDown();
 }
 
@@ -1895,9 +2121,9 @@ function startLive() {
 
 function endLive(text) {
   if (!live) return;
-  const node = live.node;
+  const { node, thought } = live;
   live = null;
-  if (text != null && text.trim()) node.replaceWith(messageNode('assistant', text));
+  if (text != null && text.trim()) node.replaceWith(messageNode('assistant', text, undefined, thought));
   else node.remove();
 }
 
@@ -1906,6 +2132,7 @@ function endLive(text) {
 function noteActivity(id, event) {
   const now = activity.get(id) ?? { text: 'Working', step: 0, of: 0 };
   if (event.type === 'model_step') Object.assign(now, { text: 'Writing', step: 0, of: 0 });
+  else if (event.type === 'compacting') Object.assign(now, { text: 'Compacting history', step: 0, of: 0 });
   else if (event.type === 'tool_call') {
     now.of += 1;
     now.step = now.of;
@@ -1920,6 +2147,23 @@ function renderThreadSoon() {
     threadsDue = 0;
     if (!current) renderThreads();
   }, 500);
+}
+
+/** The notice saying the open thread's history is being compacted (its model writes the
+ * summary, which can take as long as a reply), until `compacted` takes its place. */
+let compacting = null;
+function showCompacting(before) {
+  compacting?.remove();
+  compacting = el('p', 'notice compacting', `Compacting history${before ? ` (${Math.round(before / 1024)} KiB)` : ''}: the model is summarizing earlier messages so the conversation fits its context window…`);
+  $('history').append(compacting);
+  phase('Compacting history…', 'busy');
+  $('phase').title = 'The model is writing a summary of earlier messages; the turn goes on from it';
+  scrollDown();
+}
+/** A compaction no `compacted` followed (the turn stopped or failed meanwhile). */
+function endCompacting() {
+  compacting?.remove();
+  compacting = null;
 }
 
 function onEvent(id, event) {
@@ -1962,6 +2206,8 @@ function onEvent(id, event) {
       waitingOnTasks = false;
       renderSend();
       endLive(live?.text);
+      // (Thinking that led to nothing shown shows with the history, when the turn ends.)
+      pendingThought = null;
       startLive();
       phase('Working', 'busy');
       loadSpend(id, true);
@@ -1977,12 +2223,25 @@ function onEvent(id, event) {
         drawLive();
       }
       break;
+    case 'model_thought':
+      // What the step just recorded thought, before its text (below) and its calls: it
+      // goes with the reply where one was written, else with the first step called.
+      pendingThought = thinks() && typeof event.text === 'string' && event.text.trim() ? event.text.trim() : null;
+      if (pendingThought && live?.text.trim()) {
+        live.thought = pendingThought;
+        pendingThought = null;
+      }
+      return;
     case 'model_text':
       // The step's text is in. After a streamed reply it comes empty: what streamed
       // stands (a tool call or the turn's end keeps it; a retry or a cut takes it back).
       if (event.text?.trim()) {
         if (!live) startLive();
         live.text = event.text;
+        if (pendingThought) {
+          live.thought = pendingThought;
+          pendingThought = null;
+        }
         drawLive();
       }
       break;
@@ -1992,6 +2251,8 @@ function onEvent(id, event) {
     case 'tool_call': {
       endLive(live?.text);
       const card = toolCard(event.name, event.input, event.id ?? null, true);
+      if (pendingThought) giveThought(card, pendingThought);
+      pendingThought = null;
       pendingCards.push(card);
       const steps = stepsIn(box, true);
       steps.list.append(card);
@@ -2026,6 +2287,7 @@ function onEvent(id, event) {
       break;
     case 'stopped':
       endLive(live?.text);
+      endCompacting();
       break;
     case 'nested': {
       // A task's own steps, start and end show on its card; what else befalls it is said
@@ -2039,12 +2301,21 @@ function onEvent(id, event) {
       (steps?.list ?? box).append(el('p', 'notice nested', said ? `${taskLabel(said[1])}: ${said[2]}` : event.label));
       break;
     }
-    case 'compacted':
-      shown.compacted = true;
-      box.append(el('p', 'notice', event.cleared
-        ? `History made room (${Math.round(event.before / 1024)} → ${Math.round(event.after / 1024)} KiB): long tool results of earlier steps were cleared; the conversation is kept.`
-        : `History compacted (${Math.round(event.before / 1024)} → ${Math.round(event.after / 1024)} KiB): earlier messages are folded into a summary the model goes on from.`));
+    case 'compacting':
+      endLive(live?.text);
+      showCompacting(event.before);
       break;
+    case 'compacted': {
+      shown.compacted = true;
+      const node = el('p', 'notice', event.cleared
+        ? `History made room (${Math.round(event.before / 1024)} → ${Math.round(event.after / 1024)} KiB): long tool results of earlier steps were cleared; the conversation is kept.`
+        : `History compacted (${Math.round(event.before / 1024)} → ${Math.round(event.after / 1024)} KiB): earlier messages are folded into a summary the model goes on from.`);
+      // In the place of the notice that said it was under way.
+      if (compacting?.isConnected) compacting.replaceWith(node);
+      else box.append(node);
+      compacting = null;
+      break;
+    }
     default:
       return;
   }
@@ -2060,6 +2331,7 @@ async function onTurnEnd(id, unsent) {
   if (threads.get(id)?.tasks) loadTasks(id, true);
   const paint = ++historyPaint;
   endLive(live?.text);
+  endCompacting();
   // Messages the turn ended before reading go back in the box, to send as the next one.
   if (unsent.length && !$('prompt').value.trim()) {
     $('prompt').value = unsent.join('\n\n');
@@ -2072,12 +2344,14 @@ async function onTurnEnd(id, unsent) {
     const from = shown.compacted ? 0 : (shown.turnFrom ?? shown.prompts.at(-1) ?? 0);
     let data = await ask('open', { id, ...(from && { from }) });
     if (current !== id || historyPaint !== paint) return;
+    // (Before its history is drawn: what shows goes by the thread's settings.)
+    status = data.status;
     if (!renderHistory(data, { from })) {
       data = await ask('open', { id });
       if (current !== id || historyPaint !== paint) return;
+      status = data.status;
       renderHistory(data);
     }
-    status = data.status;
   } catch {}
   renderBar();
 }
@@ -2669,15 +2943,48 @@ function stoppedNote() {
  * its turn has run, its tasks at work, a report waiting with Continue), the model and its
  * effort on the right (the model page). A stopped turn's notice and its buttons go at the
  * end of the conversation. */
+/** A first run's way in, in the welcome text (which goes with the first thread): with no
+ * provider set up, the three ways to give Spindle a model, each the one Settings has (a
+ * sign-in where a provider offers one, the look for a model on this computer, a key);
+ * once one is set up, things to try, put in the box to change or send. */
+function renderStart() {
+  // (Set up: some provider can be sent to. One merely chosen, its key not yet there, is not.)
+  const ready = Boolean(engine && providers().some(isSetUp));
+  $('start').hidden = !engine || ready;
+  $('starters').hidden = !ready;
+  const signin = engine ? providers().find((profile) => flowOf(profile)) : null;
+  $('start-signin').hidden = !signin;
+  if (signin) {
+    const plan = planSignIn(signin);
+    $('start-signin-label').textContent = plan ? 'Sign in with ChatGPT' : `Sign in to ${signin.display_name}`;
+    $('start-signin-note').textContent = plan ? 'your ChatGPT plan pays for its requests; no key' : 'in a tab of its own; no key';
+    $('start-signin').disabled = signingIn.has(signin.id);
+    $('start-signin').onclick = () => signInTo(signin, $('start-signin')).finally(() => renderBar());
+  }
+}
+$('start-local').onclick = () => $('local-look').click();
+$('start-key').onclick = () => openSettings("Add a provider's key, or sign in, to begin.");
+for (const starter of document.querySelectorAll('#starters .starter')) {
+  starter.onclick = () => {
+    $('prompt').value = starter.dataset.prompt;
+    autosize();
+    $('prompt').focus();
+  };
+}
+
 function renderBar() {
+  renderStart();
   renderAsking();
   const thread = current ? threads.get(current) : null;
   // What the box sends: a reply, or a message the running turn reads as it goes.
   if (thread) $('prompt').placeholder = thread.state === 'running' ? 'Steer the running turn…' : takesReply(thread) ? 'Reply to go on…' : 'Reply…';
-  $('retry').title = thread && takesReply(thread) && status?.phase !== 'model_wait'
-    ? 'Ask the model again from before the step you stopped'
-    : 'Send the last model request again';
-  const show = { resume: false, retry: false, takeback: false };
+  const halt = thread && HALTED.has(thread.state) ? REPLY_HALTS.get(thread.note) : undefined;
+  $('retry').title = halt
+    ? 'Ask the model again from before the replies that stopped it'
+    : thread && takesReply(thread) && status?.phase !== 'model_wait'
+      ? 'Ask the model again from before the step you stopped'
+      : 'Send the last model request again';
+  const show = { resume: false, retry: false, takeback: false, free: false };
   const notice = $('notice');
   notice.hidden = true;
   let go = null;
@@ -2696,18 +3003,38 @@ function renderBar() {
     }
   } else if (thread.state === 'running') {
     if (!$('phase').textContent || $('bar').dataset.mode !== 'busy') phase('Working', 'busy');
-  } else if (HALTED.has(thread.state)) {
+  } else if (stepLimit(thread)) {
+    // A pause, not a failure, said plainly: Continue, or Continue with no such pause again.
+    // What the turn pauses at (the count begins again each time it is continued), and
+    // what the thread says now (a number, null for none; not known for a thread on a
+    // host that does not say): Continue goes by the latter.
+    const every = Number(stepLimit(thread)[1]) || null;
+    const now = status?.settings != null && 'max_steps' in status.settings ? status.settings.max_steps : undefined;
+    const count = (steps) => `${steps.toLocaleString('en-US')} model ${steps === 1 ? 'request' : 'requests'}`;
     show.resume = true;
+    // (The thread's number can be set to none where it has one to set.)
+    show.free = Number.isInteger(now) && now > 0;
+    phase('Paused at its step limit', 'stopped');
+    notice.className = 'notice state';
+    notice.textContent = `Nothing failed: this turn paused for you to look${every ? `, as it does every ${count(every)}` : ''}, `
+      + 'since a turn that long may be going in circles and each request can cost. '
+      + (show.free ? `Continue gives it ${now.toLocaleString('en-US')} more; or it goes on without pausing again. The number is this thread’s, under Spend limit on the model page.`
+        : now === null ? 'Continue goes on, with no such pause again: this thread’s number (under Spend limit on the model page) is none now.'
+        : 'Continue goes on.');
+    notice.hidden = false;
+  } else if (HALTED.has(thread.state)) {
+    show.resume = !halt;
     show.retry = true;
     show.takeback = true;
     phase({ stopped: 'Stopped part way', failed: 'Failed', interrupted: 'Cut off part way' }[thread.state], 'stopped');
     notice.className = 'notice state warning';
     const note = explain(thread.note ?? STATES[thread.state]);
-    notice.textContent = takesReply(thread)
-      ? stoppedNote()
-      : /Retry|Continue/.test(note)
-        ? note
-        : `${note}\n\nContinue picks up where it left off; Retry sends the last model request again.`;
+    notice.textContent = halt
+      ?? (takesReply(thread)
+        ? stoppedNote()
+        : /Retry|Continue/.test(note)
+          ? note
+          : `${note}\n\nContinue picks up where it left off; Retry sends the last model request again.`);
     notice.hidden = false;
     // A ChatGPT plan's usage limit (refused at once, or ended in the reply's stream):
     // where the user reviews it comes first.
@@ -2748,9 +3075,12 @@ function renderBar() {
   if (go) {
     [goButton.textContent, goButton.title, goButton.onclick] = go;
   }
-  $('halted').hidden = !show.resume;
+  $('halted').hidden = !(show.resume || show.retry || show.takeback);
   $('resume').hidden = !show.resume;
+  $('resume-free').hidden = !show.free;
   $('retry').hidden = !show.retry;
+  // Without Continue, Retry is the way on.
+  $('retry').classList.toggle('primary', show.retry && !show.resume);
   $('takeback').hidden = !show.takeback;
   const chip = thread ? { provider: thread.provider, model: thread.model, effort: thread.effort ?? 'default' } : chosen();
   const networked = thread ? thread.network && thread.runner !== 'none' : choice.network && choice.runner !== 'none';
@@ -3008,7 +3338,7 @@ const LOOKED_FOR = 10_000;
 function lookWhileWriting() {
   const thread = current ? threads.get(current) : null;
   const profile = thread?.home ? null : profileOf(thread ? thread.provider : chosen().provider);
-  if (!isLocal(profile) || (written?.id === profile.id && Date.now() - written.at < LOOKED_FOR)) return;
+  if (!isHere(profile) || (written?.id === profile.id && Date.now() - written.at < LOOKED_FOR)) return;
   const begun = { id: profile.id, at: Date.now(), heard: null, look: null };
   // (Only where Chrome lets Spindle reach it already: nothing is asked of the user here.)
   begun.look = chrome.permissions.contains({ origins: [accessFor(profile)] })
@@ -3019,6 +3349,40 @@ function lookWhileWriting() {
       return look;
     });
   written = begun;
+}
+
+/** Whether `server`, just looked at, is not running. (One of your provider list that takes a
+ * key may only be slow to list its models, as a proxy asking others is.) */
+const isStopped = (server) => server.running === false && !(server.takesKey && server.slow);
+
+/** Whether `look` (`lookForModels`' answer) shows that a message to `model` of `profile`, on
+ * this computer, would be held back (or no such look was had of a local server). */
+function wouldHold(look, profile, model) {
+  const server = look?.found?.local?.find((one) => one.id === profile.id);
+  return server ? isStopped(server) || server.refused || !offers(server, profile, model) : isLocal(profile);
+}
+
+/** Says what keeps a message from `model` of `profile`, on this computer, as just looked at,
+ * and opens where that is set right: the server's key asked for, refusing or not running,
+ * or `model` not there any more. False: nothing does. `then`: what to do after ("send
+ * again"). */
+function heldBack(profile, model, then) {
+  const server = serverOf(profile.id);
+  if (server?.asks && server.refused) {
+    askServerKey(server);
+    return true;
+  }
+  if (server && (isStopped(server) || server.refused)) {
+    toast(server.error ?? `${server.name} is not running on this computer. ${server.start ?? 'Start it'}, then ${then}.`, { ms: 12_000 });
+    return true;
+  }
+  // The model page opens on what there is in its place.
+  const now = model && replaced(profile.id, model);
+  if (!now) return false;
+  openModel(now);
+  // (A halted turn goes on by that page's own button.)
+  toast(`${now.why} ${sheet.halted ? 'Go on with this, or choose another.' : `Save this, then ${then}.`}`, { ms: 12_000 });
+  return true;
 }
 
 function send() {
@@ -3039,14 +3403,20 @@ function send() {
   // browser's is needed to send to it.
   const hosted = Boolean(thread?.home);
   if (!profile && !hosted) {
-    toast(provider ? `${provider} is not in your provider list` : 'Choose a provider first');
+    // (A server whose last model was taken off makes no provider.)
+    const server = serverOf(provider);
+    if (server) {
+      openModel();
+      toast(`${server.name} has no model Spindle can use now: choose another for this thread, or download one in ${server.name}.`, { ms: 12_000 });
+    } else toast(provider ? `${provider} is not in your provider list` : 'Choose a provider first');
     return;
   }
   if (!hosted && needsKey(profile) && !keyed.has(profile.id)) {
     openSettings(flowOf(profile) ? `Sign in to ${profile.display_name} to send.` : `Add your ${profile.display_name} key to send.`);
     return;
   }
-  if (!hosted && needsKey(profile) && engine?.vault?.locked) {
+  // (A local server's key, where it asks for one, is among them.)
+  if (!hosted && (needsKey(profile) || keyed.has(profile.id)) && engine?.vault?.locked) {
     openSettings('Your keys are locked: unlock them to send.');
     return;
   }
@@ -3061,15 +3431,15 @@ function send() {
   sending = sendId;
   // A model server on this computer is looked at before it is sent to (below), beginning
   // now, while Chrome answers for its leave.
-  const local = !hosted && isLocal(profile);
+  const here = !hosted && isHere(profile);
   const looked = () => originRuleKept().then(() => ask('lookForModels', { local: [profile.id] })).catch(() => null);
   // (One begun while this message was written is this send's, and no later message's;
   // not one answered before the panel last heard something new of that server.)
-  const begun = local && written?.id === profile.id && Date.now() - written.at < LOOKED_FOR
+  const begun = here && written?.id === profile.id && Date.now() - written.at < LOOKED_FOR
     && !(written.heard && serverChangedAt.get(profile.id) > written.heard);
   // (Whether Chrome's leave was there as a look begins here: one from before it sees nothing.)
-  const had = !local || begun ? null : chrome.permissions.contains({ origins: [accessFor(profile)] }).catch(() => false);
-  const early = !local ? null : begun ? written.look : looked();
+  const had = !here || begun ? null : chrome.permissions.contains({ origins: [accessFor(profile)] }).catch(() => false);
+  const early = !here ? null : begun ? written.look : looked();
   written = null;
   (hosted ? Promise.resolve(true) : reachable(profile, sites)).then(async (granted) => {
     // Access to sites declined for a thread with network: it still talks to its provider
@@ -3085,22 +3455,20 @@ function send() {
     // A model server on this computer is looked at first: one not running (how to start
     // it) or refusing Spindle (what lets it in) is said so rather than sent to; one with
     // too little context, warned of.
-    if (local) {
-      // Looked at again where the server was not seen running by a look that may not
-      // hold any more: one begun while the message was written (it may have been
+    if (here) {
+      // Looked at again where what was seen would hold the message back and may not be so
+      // any more: by a look begun while the message was written (the server may have been
       // started since), or one from before Chrome gave its leave (it saw nothing). Not
       // one begun at this Send with the leave there: the server is asked once.
-      const seen = (look) => look?.found?.local?.find((server) => server.id === profile.id);
-      let look = await early;
-      if (seen(look)?.running !== true && (begun || !(await had))) look = await looked();
-      if (look) onFound(look);
-      // (A look that could not be had holds nothing back.)
-      const server = look && serverOf(profile.id);
-      if (server && (server.running === false || server.refused)) {
-        toast(server.error ?? `${server.name} is not running on this computer. ${server.start ?? 'Start it'}, then send again.`, { ms: 12_000 });
-        return;
-      }
       const sentTo = thread ? thread.model : model;
+      let look = await early;
+      if (wouldHold(look, profile, sentTo) && (begun || !(await had))) look = await looked();
+      if (look) onFound(look);
+      if (current !== target) return;
+      // (A look that could not be had holds nothing back; a turn at work goes on with the
+      // model it began with.)
+      if (look && heldBack(profile, thread && threads.get(thread.id)?.state === 'running' ? null : sentTo, 'send again')) return;
+      const server = look && serverOf(profile.id);
       const thin = server?.warnings?.find((warning) => warning.context && (!warning.model || warning.model === sentTo));
       if (thin) toast(thin.text, { ms: 12_000 });
     }
@@ -3141,7 +3509,7 @@ function send() {
         }
         if (answer.queued) toast('It goes when this turn ends: a running turn takes text only, not files.');
       } else {
-        const { id } = await ask('create', { provider, model, ...(effort && effort !== 'default' && { effort }), text, runner, network, ...(choice.tasks && { tasks: true }), ...(choice.max_usd != null && { max_usd: choice.max_usd }), ...(choice.compact_tokens !== undefined && { compact_tokens: choice.compact_tokens }), ...(files.length && { files }), ...(from && { from }) });
+        const { id } = await ask('create', { provider, model, ...(effort && effort !== 'default' && { effort }), text, runner, network, ...(choice.tasks && { tasks: true }), ...(choice.max_usd != null && { max_usd: choice.max_usd }), ...(choice.compact_tokens !== undefined && { compact_tokens: choice.compact_tokens }), ...(choice.max_steps !== undefined && { max_steps: choice.max_steps }), ...(files.length && { files }), ...(from && { from }) });
         sending = null;
         if (current === target) {
           carry(null);
@@ -3204,11 +3572,36 @@ $('prompt').addEventListener('input', () => {
   renderSend();
   lookWhileWriting();
 });
-const again = (op) => () => {
+/** Retry and Continue: to a server on this computer, once it is looked at, as a message is.
+ * One at a time for a thread (`goingAgain`: the threads at it). */
+const goingAgain = new Set();
+const again = (op, first = null) => async () => {
   const id = current;
-  if (id) ask(op, { id }).catch((error) => toast(error.message));
+  if (!id || goingAgain.has(id)) return;
+  goingAgain.add(id);
+  try {
+    const thread = threads.get(id);
+    const profile = thread?.home ? null : profileOf(thread?.provider);
+    // (Where Chrome lets Spindle reach it; a look that could not be had holds nothing back.)
+    if (isHere(profile) && (await chrome.permissions.contains({ origins: [accessFor(profile)] }).catch(() => false))) {
+      const look = await originRuleKept().then(() => ask('lookForModels', { local: [profile.id] })).catch(() => null);
+      if (look) onFound(look);
+      if (current !== id) return;
+      if (look && heldBack(profile, thread.model, `press ${op === 'retry' ? 'Retry' : 'Continue'}`)) return;
+    }
+    // (What the way on changes first: the thread's own setting, kept whatever follows.)
+    if (first) await first(id);
+    await ask(op, { id });
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    goingAgain.delete(id);
+  }
 };
 $('resume').onclick = again('resume');
+// Past its step limit, and no pause at one again: the thread's number set to none, which
+// Continue then goes by.
+$('resume-free').onclick = again('resume', (id) => ask('settings', { id, changes: { max_steps: null } }));
 $('retry').onclick = again('retry');
 $('home').onclick = () => (document.body.dataset.view === 'workspace' ? closeWorkspace() : showHome());
 
@@ -3250,7 +3643,7 @@ const sentence = (text) => text.charAt(0).toUpperCase() + text.slice(1);
  * menu to fall off a narrow panel). The list filters as one types; with `free`, what
  * is typed may be chosen as it is. Arrows, Enter and Escape work it as a select's do.
  * `items()` gives [{value, label, detail, group}]; `chose(value)` hears a choice. */
-function picker(host, { label, items, free = false, placeholder, chose }) {
+function picker(host, { label, items, named = String, free = false, placeholder, chose }) {
   const field = el('button', 'picker-field');
   field.type = 'button';
   field.setAttribute('aria-haspopup', 'listbox');
@@ -3287,7 +3680,7 @@ function picker(host, { label, items, free = false, placeholder, chose }) {
   let active = -1;
   const show = () => {
     const item = items().find((entry) => entry.value === value);
-    main.textContent = item?.label ?? value ?? 'Choose…';
+    main.textContent = item?.label ?? (value ? named(value) : 'Choose…');
     sub.textContent = item?.sub ?? '';
     ok.hidden = !item?.ok;
     field.title = [item?.label ?? value, item?.detail].filter(Boolean).join(' · ');
@@ -3395,7 +3788,8 @@ const dollars = (n) => `$${+Number(n).toFixed(n < 1 ? 3 : 2)}`;
 function providerItems() {
   const ready = (profile) => !needsKey(profile) || keyed.has(profile.id);
   const list = providers().filter((profile) => !isLocal(profile));
-  const local = providers().filter(isLocal);
+  // (One whose address your provider list gives another provider is that one.)
+  const local = providers().filter((profile) => isLocal(profile) && !insteadOf(profile));
   const localItem = (profile) => {
     const server = serverOf(profile.id);
     // (Its models as the catalog has them: the server's, or its own where the server
@@ -3404,10 +3798,11 @@ function providerItems() {
     return {
       value: profile.id,
       label: profile.display_name,
-      detail: server?.running ? `running · ${count} model${count === 1 ? '' : 's'}`
-        : server?.running === false ? 'not running: start it, then send' : 'Settings, Providers: Look for local models',
+      detail: server?.asks ? `${askState(server)}: Settings, Providers`
+        : server?.running ? `running · ${count} model${count === 1 ? '' : 's'}`
+          : server?.running === false ? 'not running: start it, then send' : 'Settings, Providers: Look for local models',
       group: 'Local',
-      ok: server?.running !== false,
+      ok: server?.running !== false && !server?.asks,
     };
   };
   return [...list.filter(ready), ...list.filter((profile) => !ready(profile))].map((profile) => ({
@@ -3461,6 +3856,7 @@ const providerPicker = picker($('model-provider'), {
   label: 'Provider',
   placeholder: 'Filter providers',
   items: providerItems,
+  named: nameOf,
   chose: () => {
     modelPicker.value = profileOf(providerPicker.value)?.default_model ?? '';
     loadEfforts();
@@ -3609,11 +4005,16 @@ for (const button of $('model-scope').querySelectorAll('button')) {
 }
 
 /** The model page, for the open thread (or new threads); `focus`: 'budget' to go to the
- * spend limit. */
+ * spend limit, or a `{provider, model}` to have chosen there in place of the thread's. */
 function openModel(focus = null) {
   lookAround(false);
   const thread = current ? threads.get(current) : null;
   loadSheet(thread && thread.state !== 'moved' ? 'thread' : 'new');
+  if (focus?.provider) {
+    providerPicker.value = focus.provider;
+    modelPicker.value = focus.model;
+    loadEfforts();
+  }
   $('model-dialog').showModal();
   if (focus === 'budget' && !$('budget-field').hidden) {
     $('model-budget').focus();
@@ -3670,8 +4071,32 @@ function renderBudget(thread) {
   sheet.compactTyped = false;
   const shownCompact = (tokens) => (tokens ? String(Math.round(tokens / 1000)) : '');
   $('model-compact').value = '';
+  // What the thread holds now, once the engine says, and the link that compacts it (for
+  // the open thread, in this browser, between its turns): one line, shown with either.
+  $('compact-now').hidden = !thread || Boolean(thread.home) || thread.state === 'running' || thread.state === 'moved';
+  $('context-now').textContent = '';
+  $('context-line').removeAttribute('title');
+  $('context-line').classList.remove('near');
+  $('context-line').querySelector('.context-ring').hidden = true;
+  $('context-line').hidden = $('compact-now').hidden;
   $('budget-note').textContent = 'Per thread, tasks included';
+  // The model requests a turn makes before it pauses (0: never; the engine's own, 1,000,
+  // where nothing was set): shown once known, and not at all for a thread on a host
+  // that does not say its own.
+  sheet.steps = undefined;
+  sheet.stepsTyped = false;
+  // (Emptied: what an earlier opening left in it is not read for this one.)
+  $('model-steps').value = '';
+  $('steps-fold').open = false;
+  $('steps-fold').hidden = Boolean(thread);
+  const showSteps = (steps) => {
+    sheet.steps = steps;
+    if (!sheet.stepsTyped) $('model-steps').value = String(steps);
+    $('steps-fold').hidden = false;
+    saySteps();
+  };
   if (!thread) {
+    showSteps(choice.max_steps ?? TURN_STEPS);
     sheet.compact = choice.compact_tokens === undefined ? 256_000 : choice.compact_tokens;
     $('model-compact').value = shownCompact(sheet.compact);
     sheet.budget = choice.max_usd ?? null;
@@ -3682,14 +4107,47 @@ function renderBudget(thread) {
     if (sheet.thread !== thread.id) return;
     sheet.compact = spend.compact_tokens ?? null;
     sheet.budget = spend.max_usd ?? null;
+    if (spend.max_steps !== undefined) showSteps(spend.max_steps ?? 0);
     // What the user typed meanwhile stays.
     if (!sheet.compactTyped) $('model-compact').value = shownCompact(sheet.compact);
     if (!sheet.budgetTyped) $('model-budget').value = spend.max_usd ?? '';
+    const fill = contextFill(spend.context);
+    if (fill) {
+      $('context-now').textContent = fill.brief;
+      $('context-line').style.setProperty('--full', `${fill.percent}%`);
+      $('context-line').classList.toggle('near', fill.near);
+      $('context-line').title = fill.said;
+      $('context-line').querySelector('.context-ring').hidden = false;
+      $('context-line').hidden = false;
+    }
     const others = [spend.subscription && `${spend.subscription} by subscription`, spend.unpriced && `${spend.unpriced} with no known price`, spend.unknown && `${spend.unknown} whose outcome is unknown`].filter(Boolean);
     $('budget-note').textContent = `Per thread, tasks included · ${money(spend.usd)} spent`;
     $('budget-note').title = `Spent so far: US$${spend.usd.toFixed(4)} over ${spend.calls} model ${spend.calls === 1 ? 'call' : 'calls'}${others.length ? ` (${others.join(', ')})` : ''}. With a limit, a request that could pass it is not sent.`;
   }).catch(() => {});
 }
+
+/** The model requests a turn makes before it pauses where nothing says (the engine's
+ * `TURN_STEPS`). */
+const TURN_STEPS = 1000;
+/** What the field under the spend limit holds: a whole number of model requests (0:
+ * a turn never pauses; empty: the engine's own number), or null for what is neither. */
+function typedSteps() {
+  const typed = $('model-steps').value.trim();
+  if (typed === '') return TURN_STEPS;
+  const steps = Number(typed);
+  return !$('model-steps').validity.badInput && Number.isInteger(steps) && steps >= 0 && steps <= 4_000_000_000 ? steps : null;
+}
+/** The fold's own line: what the field says now. */
+function saySteps() {
+  const steps = typedSteps();
+  $('steps-summary').textContent = steps == null ? 'A turn pauses after a number of model requests'
+    : steps === 0 ? 'A turn never pauses, however many model requests it makes'
+    : `A turn pauses after ${steps.toLocaleString('en-US')} model ${steps === 1 ? 'request' : 'requests'}`;
+}
+$('model-steps').oninput = () => {
+  sheet.stepsTyped = true;
+  saySteps();
+};
 
 $('model-chip').onclick = () => openModel();
 $('model-usage').onclick = openUsage;
@@ -3720,6 +4178,12 @@ $('model-apply').onclick = () => {
     toast('Compact history past takes thousands of tokens, from 16 to 100,000 (empty for the model\'s whole window).');
     return;
   }
+  // The model requests a turn makes before it pauses: a whole number, 0 for never.
+  const steps = typedSteps();
+  if (steps == null) {
+    toast('A turn pauses after a whole number of model requests (0 for never; empty for 1,000).');
+    return;
+  }
   // Asked now, in the click: a thread's next turn uses it, and network through Chrome
   // needs Chrome's access to sites (a new thread asks again when it is sent).
   const sites = network && runner === 'app' && !engine?.relay;
@@ -3732,7 +4196,8 @@ $('model-apply').onclick = () => {
     const effort = sheet.efforts.some((entry) => entry.effort === sheet.effort) ? sheet.effort : 'default';
     const what = `${profile.display_name} · ${model}${effortOn(provider, model, effort) ? `, ${effortOn(provider, model, effort).short}` : ''}`;
     if (!thread) {
-      choice = { provider, model, effort, runner, network, tasks: sheet.tasks, max_usd: budget, compact_tokens: compactAt };
+      // (The engine's own number is not kept as a choice: new threads then follow it.)
+      choice = { provider, model, effort, runner, network, tasks: sheet.tasks, max_usd: budget, compact_tokens: compactAt, ...(steps !== TURN_STEPS && { max_steps: steps }) };
       try { localStorage.setItem('spindle-new', JSON.stringify(choice)); } catch {}
       renderBar();
       if (!(await granted)) toast(`Without ${BROWSER}'s access to sites, new threads' commands reach no website; ${BROWSER} asks again when you send.`);
@@ -3751,10 +4216,23 @@ $('model-apply').onclick = () => {
     const budgetChanged = sheet.budget === undefined ? budget != null : budget !== sheet.budget;
     const tasksChanged = sheet.tasks !== Boolean(thread.tasks);
     const compactChanged = sheet.compact === undefined ? compactAt != null : compactAt !== sheet.compact;
-    const changes = { provider, model, effort, ...(moved && { runner }), ...(networkChange && { network }), ...(budgetChanged && { max_usd: budget }), ...(compactChanged && { compact_tokens: compactAt }), ...(tasksChanged && { tasks: sheet.tasks }) };
-    const limit = `${budgetChanged ? (budget == null ? ', no spending limit' : `, a US$${budget} spending limit`) : ''}${compactChanged ? (compactAt ? `, history compacting past ${compactAt / 1000}K tokens` : ', history compacting at the model\'s window') : ''}`;
+    // Its turns' pause, when the user changed it (never for a thread that does not say its own).
+    const stepsChanged = sheet.steps !== undefined && steps !== sheet.steps;
+    const changes = { provider, model, effort, ...(moved && { runner }), ...(networkChange && { network }), ...(budgetChanged && { max_usd: budget }), ...(compactChanged && { compact_tokens: compactAt }), ...(stepsChanged && { max_steps: steps }), ...(tasksChanged && { tasks: sheet.tasks }) };
+    const limit = `${budgetChanged ? (budget == null ? ', no spending limit' : `, a US$${budget} spending limit`) : ''}${compactChanged ? (compactAt ? `, history compacting past ${compactAt / 1000}K tokens` : ', history compacting at the model\'s window') : ''}`
+      + `${stepsChanged ? (steps ? `, turns pausing after ${steps.toLocaleString('en-US')} model requests` : ', turns never pausing') : ''}`;
     const also = `${moved ? `, ${where}` : ''}${networkChange ? (network ? ', commands with network' : ', commands without network') : ''}${tasksChanged ? (sheet.tasks ? ', tasks on' : ', tasks off') : ''}${limit}.${refused ? ` ${BROWSER} did not give access to sites, so the thread's network stays off.` : ''}`;
-    if (halted) {
+    // A turn paused at its step limit, and only limits changed (they shape no request):
+    // kept as they are for Continue to go by, the turn's last request not asked again.
+    const limitsOnly = stepLimit(thread) && !moved && !networkChange && !tasksChanged && !compactChanged
+      && provider === thread.provider && model === thread.model && effort === (thread.effort ?? 'default');
+    if (halted && limitsOnly) {
+      const kept = { ...(budgetChanged && { max_usd: budget }), ...(stepsChanged && { max_steps: steps }) };
+      if (Object.keys(kept).length) await ask('settings', { id: thread.id, changes: kept });
+      // (The pause's notice says what Continue gives now.)
+      if (current === thread.id) await openThread(thread.id);
+      toast(Object.keys(kept).length ? `Kept${limit.replace(/^,/, ':')}. Continue goes on with it.` : 'Nothing changed.');
+    } else if (halted) {
       const { from } = await ask('restart', { id: thread.id, changes });
       // The conversation as it is now: from the stopped request, or the turn started over.
       if (current === thread.id) await openThread(thread.id);
@@ -3853,6 +4331,7 @@ function renderInstructionsSummary() {
   summary.textContent = engine?.standing ? 'Set' : 'Add';
   summary.classList.toggle('add', !engine?.standing);
   $('resend').setAttribute('aria-checked', String(engine?.resend === true));
+  $('carry-on').setAttribute('aria-checked', String(engine?.carryOn === true));
   const error = $('resend-error');
   error.textContent = engine?.resendError ? `Automatic resend is unavailable: ${engine.resendError}. Choose a setting again to replace the saved choice.` : '';
   error.hidden = !engine?.resendError;
@@ -3867,6 +4346,63 @@ $('resend').onclick = async () => {
     toast(error.message);
   }
 };
+
+$('carry-on').onclick = async () => {
+  const on = engine?.carryOn !== true;
+  // Chrome's leave to look every minute whether the engine still runs, asked in the click
+  // itself (it needs the gesture) and not waited for: the choice holds without it, a
+  // cut-off thread then going on when the browser starts or the panel opens.
+  const leave = on ? chrome.permissions.request({ permissions: ['alarms'] }).catch(() => false) : Promise.resolve(false);
+  try {
+    apply(await ask('carryOn', { on }));
+    renderInstructionsSummary();
+    toast(engine.carryOn ? `A thread cut off by a restart goes on by itself when ${BROWSER} starts again.` : 'A cut-off thread waits for your Continue.');
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  // The background keeps its minute's look in step with the choice, now and once Chrome
+  // has answered.
+  const tell = () => chrome.runtime.sendMessage({ type: 'carry_on' }).catch(() => {});
+  tell();
+  if (await leave) {
+    tell();
+    if (engine?.carryOn) toast(`A thread cut off by a restart goes on by itself: when ${BROWSER} starts again, and within a minute if Spindle's engine stops while it runs.`);
+  }
+};
+
+/** A key's field in `row`, under the button (in `actions`) that opens it: `save(key, input)`
+ * once one is given, and Remove while one is saved (`has`). Returned: `open(shown)`. */
+function keyField(row, actions, { id, display_name: name }, has, save) {
+  const toggle = iconButton(has ? 'pencil' : 'plus', has ? `Change ${name} key` : `Add ${name} key`, null, `icon-button${has ? '' : ' add'}`);
+  toggle.dataset.act = 'key';
+  actions.append(toggle);
+  const form = el('form', 'provider-key');
+  const input = el('input');
+  input.type = 'password';
+  input.autocomplete = 'off';
+  input.placeholder = `${name} key`;
+  input.setAttribute('aria-label', `${name} key`);
+  const forget = forgetButton({ id }, 'Remove', `${name} key removed.`);
+  forget.hidden = !has;
+  form.append(input, el('button', 'primary', 'Save'), forget);
+  row.append(form);
+  const open = (shown) => {
+    form.hidden = !shown;
+    toggle.setAttribute('aria-expanded', String(shown));
+  };
+  open(false);
+  toggle.onclick = () => {
+    open(form.hidden);
+    if (!form.hidden) input.focus();
+  };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const key = input.value.trim();
+    if (key) save(key, input);
+  };
+  return open;
+}
 
 /** Providers, one row each: a filled square (ready) or a hollow one (no key), its name and
  * site (or sign-in), and icons to change, add, sign in again or sign out; a key is typed
@@ -3924,31 +4460,7 @@ function renderProviders() {
       }
       if (has) actions.append(forgetButton(profile, `Sign out of ${profile.display_name}`, `Signed out of ${profile.display_name}.`, 'signout'));
     } else if (needsKey(profile) || has) {
-      const toggle = iconButton(has ? 'pencil' : 'plus', has ? `Change ${profile.display_name} key` : `Add ${profile.display_name} key`, null, `icon-button${has ? '' : ' add'}`);
-      toggle.dataset.act = 'key';
-      toggle.setAttribute('aria-expanded', 'false');
-      actions.append(toggle);
-      const form = el('form', 'provider-key');
-      form.hidden = true;
-      const input = el('input');
-      input.type = 'password';
-      input.autocomplete = 'off';
-      input.placeholder = `${profile.display_name} key`;
-      input.setAttribute('aria-label', `${profile.display_name} key`);
-      const save = el('button', 'primary', 'Save');
-      const forget = forgetButton(profile, 'Remove', `${profile.display_name} key removed.`);
-      forget.hidden = !has;
-      form.append(input, save, forget);
-      row.append(form);
-      toggle.onclick = () => {
-        form.hidden = !form.hidden;
-        toggle.setAttribute('aria-expanded', String(!form.hidden));
-        if (!form.hidden) input.focus();
-      };
-      form.onsubmit = (event) => {
-        event.preventDefault();
-        const key = input.value.trim();
-        if (!key) return;
+      keyField(row, actions, profile, has, (key, input) => {
         const granted = reachable(profile);
         ask('saveKey', { provider: profile.id, key }).then(async (snapshot) => {
           input.value = '';
@@ -3957,7 +4469,7 @@ function renderProviders() {
           else toast(`${profile.display_name} key saved.`);
           renderProviders();
         }, (error) => toast(`The key was not saved: ${error.message}`));
-      };
+      });
     }
     box.append(row);
   }
@@ -3968,8 +4480,8 @@ function renderProviders() {
 /** What Settings, Providers shows of what was found live: how many are ready, when the
  * lists were asked, the local servers. */
 function renderFound() {
-  const saved = providers().filter((profile) => keyed.has(profile.id)).length;
-  const local = (engine?.found?.local ?? []).filter(serving).length;
+  const saved = providers().filter((profile) => keyed.has(profile.id) && !isLocal(profile)).length;
+  const local = localServers().filter(serving).length;
   $('providers-summary').textContent = engine?.vault?.locked ? 'Locked'
     : [saved && `${saved} ready`, local && `${local} local`].filter(Boolean).join(', ') || 'None set up yet';
   renderModelsState();
@@ -4013,12 +4525,56 @@ function renderModelsState() {
   box.append(now);
 }
 
+/** Keeps `key` for a local server that asks for one, then looks at the server with it: what
+ * it makes of the key is said at once. */
+async function saveServerKey(server, key, input) {
+  // Out of the field at once (the rows are drawn again before this ends, with what is being
+  // typed in them); back in it if it could not be kept.
+  input.value = '';
+  input.blur();
+  let kept = false;
+  try {
+    apply(await ask('saveKey', { provider: server.id, key }));
+    kept = true;
+    await originRuleKept();
+    onFound(await ask('lookForModels', { local: [server.id] }));
+    const now = serverOf(server.id);
+    const count = now?.models.length ?? 0;
+    toast(serving(now) ? `${server.name} takes the key: ${count} model${count === 1 ? '' : 's'}.`
+      : now?.asks ? `${server.name} refused that key.` : `${server.name} key saved.`);
+  } catch (error) {
+    toast(kept ? `${server.name} key saved; it could not be looked at: ${error.message}` : `The key was not saved: ${error.message}`);
+  }
+  renderFound();
+  const field = document.querySelector(`#local-servers [data-server="${CSS.escape(server.id)}"] .provider-key input`);
+  if (!kept && field && !field.value) field.value = key;
+}
+
+/** Settings, at the key field of a local server that asks for a key to be sent to. */
+async function askServerKey(server) {
+  const state = askState(server);
+  if (state === 'its key is locked') {
+    await openSettings('Your keys are locked: unlock them to send.');
+    return;
+  }
+  await openSettings(state === 'refused its key' ? `${server.name} refused the key saved for it: change it to send.` : `${server.name} asks for a key: add it to send.`);
+  const row = document.querySelector(`#local-servers [data-server="${CSS.escape(server.id)}"]`);
+  row?.scrollIntoView({ block: 'center' });
+  row?.querySelector('.provider-key input')?.focus();
+}
+
 /** The local model servers, one row each: running (a filled square) with its models, or
- * not running with how to start it; what it warns of beneath. */
+ * not running with how to start it; what it warns of beneath. One that asks for a key has
+ * its field open; a key being typed there stays, whatever redraws the rows. */
 function renderLocal() {
   const box = $('local-servers');
+  const typing = new Map([...box.children].map((row) => {
+    const input = row.querySelector('.provider-key:not([hidden]) input');
+    const at = input && document.activeElement === input ? [input.selectionStart, input.selectionEnd] : null;
+    return [row.dataset.server, input?.value || at ? { value: input.value, at } : null];
+  }));
   box.replaceChildren();
-  for (const server of engine?.found?.local ?? []) {
+  for (const server of localServers()) {
     const row = el('li', 'provider');
     row.dataset.server = server.id;
     const running = server.running === true;
@@ -4033,9 +4589,13 @@ function renderLocal() {
       host = new URL(server.base).host;
     } catch {}
     const count = server.models.length;
-    const detail = el('span', 'provider-detail', listing ? `${host} · ${count} model${count === 1 ? '' : 's'}` : looked && !running ? `${host} · not running` : host);
+    const has = keyed.has(server.id);
+    const locked = has && Boolean(engine?.vault?.locked);
+    const asks = askState(server);
+    const detail = el('span', 'provider-detail', asks ? `${host} · ${asks}`
+      : listing ? `${host} · ${count} model${count === 1 ? '' : 's'}${has ? ' · key saved' : ''}` : looked && !running ? `${host} · not running` : host);
     detail.title = server.models.map((model) => model.id).join(', ') || host;
-    const state = el('span', 'provider-state', listing ? 'running' : !looked ? 'not looked for yet' : running ? 'gave no model list' : 'not running');
+    const state = el('span', 'provider-state', asks ?? (listing ? 'running' : !looked ? 'not looked for yet' : running ? 'gave no model list' : 'not running'));
     const actions = el('span', 'provider-actions');
     if (!running && server.get) {
       const get = iconButton('external', `Get ${server.name}`, () => chrome.tabs.create({ url: server.get }));
@@ -4044,7 +4604,9 @@ function renderLocal() {
     }
     row.append(mark, el('span', 'provider-label', server.name), detail, state, actions);
     const notes = [];
-    if (server.error) notes.push([server.error, 'error']);
+    // (Asking for a key it has not been given is no error.)
+    if (server.error) notes.push([server.error, server.asks && !has ? null : 'error']);
+    else if (server.wants) notes.push([server.wants, 'error']);
     else if (looked && !running && server.start) notes.push([`${server.start}, then look again.`]);
     if (listing && !count && !server.warnings?.length) notes.push(['No model yet: download one in it, then look again.']);
     for (const warning of server.warnings ?? []) notes.push([warning.text]);
@@ -4055,6 +4617,18 @@ function renderLocal() {
       row.append(note);
     }
     box.append(row);
+    // Where it asks for a key, or has one: its field, under what it says of it.
+    if ((!server.asks && !has) || locked) continue;
+    const open = keyField(row, actions, { id: server.id, display_name: server.name }, has, (key, input) => saveServerKey(server, key, input));
+    const typed = typing.get(server.id);
+    open(Boolean(server.asks || typed));
+    if (!typed) continue;
+    const input = row.querySelector('.provider-key input');
+    input.value = typed.value;
+    if (typed.at) {
+      input.focus();
+      input.setSelectionRange(...typed.at);
+    }
   }
 }
 
@@ -4071,10 +4645,15 @@ $('local-look').onclick = async () => {
     // Ollama refuses an extension's origin: the rule taking it off is set before the look.
     await originRuleKept();
     onFound(await ask('lookForModels', { local: true, force: true }));
-    const up = (engine.found?.local ?? []).filter(serving);
-    toast(up.length
+    const up = localServers().filter(serving);
+    const asking = localServers().find((server) => server.asks);
+    // (One of your provider list that takes a key has its row among the providers.)
+    const listed = (engine.found?.local ?? []).filter((server) => server.takesKey && server.running).map((server) => server.name);
+    const wants = { 'asks for a key': 'asks for a key: add it in its row', 'its key is locked': 'asks for its key: unlock your keys', 'refused its key': 'refused its key: change it in its row' };
+    toast(!up.length && asking ? `${asking.name} is running and ${wants[askState(asking)]}.` : up.length
       ? `Found ${up.map((server) => `${server.name} (${server.models.length} model${server.models.length === 1 ? '' : 's'})`).join(', ')}: choose a model in the model page.`
-      : 'No local model server is running: start one, then look again.');
+      : listed.length ? `${listed.join(', ')} ${listed.length === 1 ? 'is' : 'are'} running, in your provider list above; no other local model server is.`
+        : 'No local model server is running: start one, then look again.');
   } catch (error) {
     toast(error.message);
   } finally {
@@ -4090,6 +4669,8 @@ function forgetButton(profile, label, done, name = null) {
     try {
       const after = await ask('forget', { provider: profile.id });
       apply(after);
+      // A local server is looked at again without it.
+      if (localServers().some((server) => server.id === profile.id)) onFound(await ask('lookForModels', { local: [profile.id] }));
       toast(after.unconfirmed ? `${done} OpenAI did not confirm the session ended: to be sure, disconnect Spindle in ChatGPT's settings.` : done);
     } catch (error) {
       toast(error.message);
@@ -4197,6 +4778,9 @@ function renderVault() {
       action('Unlock', 'primary', async () => {
         apply(await ask('unlock', { passphrase: pass.value }, 120_000));
         toast('Keys unlocked.');
+        // A local server asking for its key has it now.
+        const waiting = localServers().filter((server) => server.asks && keyed.has(server.id)).map((server) => server.id);
+        if (waiting.length) onFound(await ask('lookForModels', { local: waiting }));
       }),
     ]));
     const forgot = action('Forgot it', 'link-like', async () => {
@@ -4565,7 +5149,10 @@ $('standing-form').onsubmit = async (event) => {
  * which page reading asks for and which the Linux's network through Chrome uses too. */
 async function renderPages() {
   const access = await chrome.permissions.contains({ origins: PAGE_ACCESS });
-  const kept = await read('kv', 'pages').catch(() => null);
+  // What an organisation that manages this browser sets shows as set, and cannot be
+  // changed here (`policy.json`; the service worker and the engine hold to it).
+  const policy = policyOf(await chrome.storage?.managed?.get(null).catch(() => null));
+  const kept = policed(await read('kv', 'pages').catch(() => null), policy);
   const now = pageSwitches(kept, access);
   // The switches change together; what Before acting says is kept with them. Written
   // over the record as it is now (the service worker, or another panel, may have changed
@@ -4581,6 +5168,9 @@ async function renderPages() {
   const acting = $('page-actions');
   reading.setAttribute('aria-checked', String(now.reading));
   acting.setAttribute('aria-checked', String(now.acting));
+  reading.disabled = policy.reading === false;
+  acting.disabled = policy.reading === false || policy.acting === false;
+  $('pages-policy').hidden = !Object.keys(policy).length;
   // Turning one on asks Chrome first, in the click; off takes nothing from Chrome.
   reading.onclick = () => {
     if (now.reading) {
@@ -4601,8 +5191,10 @@ async function renderPages() {
   // Before acting: Auto (the default) asks before it sends or submits; Ask before every
   // action that changes a page; Full acts without asking.
   const mode = confirmMode(kept);
+  const order = ['full', 'auto', 'ask'];
   for (const button of $('act-confirm').querySelectorAll('button')) {
     button.setAttribute('aria-checked', String(button.dataset.value === mode));
+    button.disabled = order.indexOf(button.dataset.value) < order.indexOf(policy.confirm ?? 'full');
     button.onclick = () => set({ confirm: button.dataset.value });
   }
   $('act-confirm-note').textContent = {
@@ -5014,6 +5606,176 @@ function removeSnapshot() {
   });
 }
 
+// ---- A backup of everything, and its restore -----------------------------------------
+
+/** The file that makes a folder a backup: written last, so one cut short is not one. */
+const BACKUP_FILE = 'spindle-backup.json';
+/** What of the panel's own a backup carries (its local storage): how it looks, which of
+ * Settings' sections are open, what a new thread starts with. */
+const LOCAL_KEPT = ['spindle-new', 'spindle-theme', 'spindle-texture', 'spindle-scratch', 'spindle-folds'];
+
+/** `bytes` as file `name` of `dir`: in place of one there only once all of it is written
+ * (a write cut short, by a full disk say, leaves the file as it was: closing it then
+ * would have left half a thread where an earlier backup's whole one stood). */
+async function writeIn(dir, name, bytes) {
+  const out = await (await dir.getFileHandle(name, { create: true })).createWritable();
+  try {
+    await out.write(bytes);
+  } catch (error) {
+    await out.abort().catch(() => {});
+    throw error;
+  }
+  await out.close();
+}
+const readIn = async (dir, name) => new Uint8Array(await (await (await dir.getFileHandle(name)).getFile()).arrayBuffer());
+
+/** Writes a backup of everything into `dir` (a folder the user chose): an exact copy of
+ * each thread that lives and rests in this browser (`threads/ID.spindle`, each a file
+ * native Spindle imports too), then the file naming them with the settings and, when
+ * `passphrase` is given, the keys and sign-ins sealed under it. `said(text)` tells how
+ * far it is. What it came to: {threads, skipped: [{title, why}], keys, large: [title]}. */
+async function backupTo(dir, passphrase, said = () => {}) {
+  const plan = await ask('backupPlan');
+  // The settings first: a passphrase the vault refuses (too short, or the keys locked) is
+  // found before the long part.
+  const settings = await ask('backupSettings', { passphrase: passphrase || null });
+  const folder = await dir.getDirectoryHandle('threads', { create: true });
+  const kept = [];
+  const skipped = [...plan.skipped];
+  for (const [at, entry] of plan.threads.entries()) {
+    said(`Backing up ${at + 1} of ${plan.threads.length}: ${entry.title || 'Untitled'}`);
+    try {
+      const { thread, bytes } = await ask('backupThread', { id: entry.id });
+      await writeIn(folder, `${entry.id}.spindle`, bytes);
+      kept.push({ id: thread.id, title: thread.title, created: thread.created, updated: thread.updated, provider: thread.provider, model: thread.model, file: `threads/${entry.id}.spindle`, bytes: bytes.byteLength });
+    } catch (error) {
+      skipped.push({ id: entry.id, title: entry.title, why: error.message });
+    }
+  }
+  const local = Object.fromEntries(LOCAL_KEPT.map((key) => [key, localStorage.getItem(key)]).filter(([, value]) => value != null));
+  const manifest = {
+    spindle_backup: 1, made: new Date().toISOString(), from: { version: engine?.info?.version ?? null, browser: BROWSER },
+    threads: kept, skipped, settings: { kv: settings.kv, local }, keys: settings.keys,
+  };
+  await writeIn(dir, BACKUP_FILE, new TextEncoder().encode(JSON.stringify(manifest, null, 1)));
+  // (A thread's file past what a browser brings in is whole, and native Spindle imports
+  // it: said, since a restore here will leave it.)
+  return { threads: kept.length, skipped, keys: Boolean(settings.keys), large: kept.filter((one) => one.bytes > BUNDLE_MOST).map((one) => one.title) };
+}
+
+/** What the backup in `dir` holds (its file, read and checked), or an error saying the
+ * folder is none. */
+async function backupIn(dir) {
+  let manifest;
+  try {
+    manifest = JSON.parse(new TextDecoder().decode(await readIn(dir, BACKUP_FILE)));
+  } catch {
+    throw new Error(`this folder holds no Spindle backup (there is no ${BACKUP_FILE} in it)`);
+  }
+  if (manifest?.spindle_backup !== 1 || !Array.isArray(manifest.threads)) throw new Error('this backup is not one this version of Spindle reads');
+  return manifest;
+}
+
+/** Brings a backup back from `dir`: its settings in place of this browser's and, with
+ * `passphrase`, its keys (first: a wrong passphrase stops it before anything changed);
+ * then each thread that is not here already, under its own id, name and dates. The engine
+ * is restarted at the end, to read the settings. What it came to: {threads, here,
+ * failed: [{title, why}], settings, keys, withoutKeys}. */
+async function restoreFrom(dir, passphrase, said = () => {}) {
+  const manifest = await backupIn(dir);
+  const sealed = manifest.keys?.sealed ? manifest.keys : null;
+  said('Restoring your settings');
+  const settled = await ask('restoreSettings', { kv: manifest.settings?.kv ?? {}, keys: passphrase ? sealed : null, passphrase: passphrase || null });
+  for (const [key, value] of Object.entries(manifest.settings?.local ?? {})) {
+    if (LOCAL_KEPT.includes(key) && typeof value === 'string') {
+      try { localStorage.setItem(key, value); } catch {}
+    }
+  }
+  const folder = await dir.getDirectoryHandle('threads').catch(() => null);
+  // (Page actions the backup has off end what they hold, as the switch here does.)
+  chrome.runtime.sendMessage({ type: 'pages' }).catch(() => {});
+  const outcome = { threads: 0, here: 0, failed: [], settings: settled.settings.length, unread: settled.unread ?? [], keys: settled.keys, withoutKeys: Boolean(sealed && !passphrase) };
+  for (const [at, entry] of manifest.threads.entries()) {
+    said(`Restoring ${at + 1} of ${manifest.threads.length}: ${entry.title || 'Untitled'}`);
+    try {
+      if (!folder || !/^[0-9a-f]{16}$/.test(String(entry.id))) throw new Error('its file is not in the backup');
+      const { here } = await ask('restoreThread', { bytes: await readIn(folder, `${entry.id}.spindle`), thread: entry });
+      outcome[here ? 'here' : 'threads'] += 1;
+    } catch (error) {
+      outcome.failed.push({ title: entry.title, why: error.message });
+    }
+  }
+  return outcome;
+}
+
+/** Runs a backup or a restore from its button: the others wait, and its note says how far
+ * it is and what it came to. Whether it was done (not refused part way). */
+async function backing(work) {
+  const note = $('backup-note');
+  const buttons = [$('backup-make'), $('backup-restore')];
+  for (const button of buttons) button.disabled = true;
+  note.hidden = false;
+  try {
+    note.textContent = await work((text) => { note.textContent = `${text}…`; });
+    return true;
+  } catch (error) {
+    note.textContent = explain(error.message);
+    return false;
+  } finally {
+    for (const button of buttons) button.disabled = false;
+    $('backup-passphrase').value = '';
+  }
+}
+/** The folder the user picks (null: they picked none, or this browser has no picker). */
+async function pickFolder(mode) {
+  if (typeof showDirectoryPicker !== 'function') {
+    toast(`${BROWSER} has no folder picker here: open Spindle in a tab (Settings, About) and try again.`);
+    return null;
+  }
+  return showDirectoryPicker({ id: 'spindle-backup', mode }).catch(() => null);
+}
+const counted = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+$('backup-make').onclick = async () => {
+  const passphrase = $('backup-passphrase').value;
+  const dir = await pickFolder('readwrite');
+  if (!dir) return;
+  // A folder that holds a backup already takes this one over it, once the user says so.
+  const held = await backupIn(dir).catch(() => null);
+  if (held && !(await confirmed('Write over the backup in this folder?', `It holds a backup made ${new Date(held.made).toLocaleString()} with ${counted(held.threads.length, 'thread')}. This one takes its place; threads only that one has stay in the folder.`, 'Write over it'))) return;
+  backing(async (said) => {
+    const made = await backupTo(dir, passphrase, said);
+    const left = made.skipped.length ? ` Left out: ${made.skipped.map((one) => `${one.title || 'Untitled'} (${one.why})`).join('; ')}.` : '';
+    const large = made.large.length ? ` Too large for a browser to bring back (over ${size(BUNDLE_MOST)}; native Spindle imports the file): ${made.large.map((title) => title || 'Untitled').join('; ')}.` : '';
+    return `Backed up ${counted(made.threads, 'thread')} and your settings${made.keys ? ', with your keys sealed under the passphrase (it is not in the backup: without it the keys cannot be read)' : '; your keys were left out (no passphrase was given)'}.${left}${large}`;
+  });
+};
+
+$('backup-restore').onclick = async () => {
+  const passphrase = $('backup-passphrase').value;
+  const dir = await pickFolder('read');
+  if (!dir) return;
+  let held;
+  try {
+    held = await backupIn(dir);
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  const keys = held.keys?.sealed ? (passphrase ? 'its keys and sign-ins are taken in with the passphrase you typed' : 'its keys are left where they are: type its passphrase first to take them in') : 'it holds no keys';
+  if (!(await confirmed('Restore this backup?',
+    `Made ${new Date(held.made).toLocaleString()} with ${counted(held.threads.length, 'thread')}. Threads not here already are brought in; those here stay as they are. Its settings take the place of this browser's (pages, your instructions, sites, the provider list), and ${keys}. The engine restarts at the end.`,
+    'Restore'))) return;
+  const restored = await backing(async (said) => {
+    const done = await restoreFrom(dir, passphrase, said);
+    const failed = done.failed.length ? ` Not brought in: ${done.failed.map((one) => `${one.title || 'Untitled'} (${one.why})`).join('; ')}.` : '';
+    const unread = done.unread.length ? ` Left as they are here, since the backup's are not as this version of Spindle reads them: ${done.unread.join(', ')}.` : '';
+    return `Restored ${counted(done.threads, 'thread')}${done.here ? ` (${done.here} already here)` : ''} and your settings${done.keys ? `, with ${counted(done.keys, 'key or sign-in', 'keys and sign-ins')}` : done.withoutKeys ? '; its keys were left (no passphrase was typed)' : ''}.${unread}${failed}`;
+  });
+  // The engine reads the settings as it starts (refused, nothing was changed).
+  if (restored) await restartEngine();
+};
+
 /** Free all: every thread with free space worth giving back, one after another, and
  * every moved thread's sealed copy. */
 $('storage-free-all').onclick = () => freeSpace('Freeing space…', async () => {
@@ -5314,7 +6076,53 @@ function openThreadMenu() {
   $('menu-host').disabled = moving || thread.state === 'running';
   $('menu-back').hidden = !hosted;
   $('menu-back').disabled = moving || thread.state === 'running';
+  // The thread whole as a file, and its thinking shown: where its engine has them (a
+  // host from before them does not say `show_thinking` among its settings).
+  const known = status?.settings != null && 'show_thinking' in status.settings;
+  $('menu-transcript').hidden = !known;
+  $('menu-transcript').disabled = moved || moving;
+  $('menu-thinking').hidden = !known;
+  // (A thread's settings change between its turns.)
+  $('menu-thinking').disabled = moved || moving || thread.state === 'running';
+  const on = thinks();
+  $('menu-thinking').setAttribute('aria-pressed', String(on));
+  $('menu-thinking').querySelector('[data-icon]').replaceChildren(icon(on ? 'eye-off' : 'eye', 14));
+  $('menu-thinking-label').textContent = on ? 'Hide thinking' : 'Show thinking';
+  $('menu-thinking-note').textContent = thread.state === 'running' ? 'when this turn has ended'
+    : on ? 'shown above its replies and in its steps' : 'what the model thought, above its replies and in its steps';
   $('thread-dialog').showModal();
+}
+
+/** Turns the open thread's thinking on or off (`show_thinking`), and draws it again. On,
+ * a model on the user's own server has its thinking kept with the thread from then on
+ * (no request needs it back, so it is kept only for this); other providers' is kept
+ * already. Off, nothing of it is drawn and none is kept beyond what a provider needs. */
+async function toggleThinking() {
+  const id = current;
+  const on = !thinks();
+  $('thread-dialog').close();
+  try {
+    await ask('settings', { id, changes: { show_thinking: on } });
+    if (current === id) await openThread(id);
+    toast(on ? 'Thinking shows above replies and in opened steps. While this is on, a model on your own server has its thinking kept with the thread, which makes the thread larger.'
+      : 'Thinking is hidden, and none is kept beyond what a provider needs back.');
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+/** Saves the open thread whole as a Markdown file: what was asked, thought, said, run and
+ * read, what its compactions folded away included. */
+async function saveTranscript() {
+  const id = current;
+  $('thread-dialog').close();
+  try {
+    const { text, name } = await ask('transcript', { id });
+    await saveFile(new TextEncoder().encode(text), name, 'text/markdown');
+    toast(`Saved the transcript: ${name}`);
+  } catch (error) {
+    toast(`The transcript was not saved: ${error.message}`);
+  }
 }
 
 /** The thread whose files the next new thread starts with ({id, title}), or null. */
@@ -5685,7 +6493,7 @@ $('menu-fresh').onclick = () => {
   $('thread-dialog').close();
   if (!thread) return;
   // Its model, effort and where its commands run, to change in the model menu if wanted.
-  choice = { provider: thread.provider, model: thread.model, effort: thread.effort ?? 'default', runner: thread.runner, network: Boolean(thread.network), tasks: Boolean(thread.tasks), max_usd: choice.max_usd ?? null, compact_tokens: choice.compact_tokens };
+  choice = { provider: thread.provider, model: thread.model, effort: thread.effort ?? 'default', runner: thread.runner, network: Boolean(thread.network), tasks: Boolean(thread.tasks), max_usd: choice.max_usd ?? null, compact_tokens: choice.compact_tokens, ...(choice.max_steps !== undefined && { max_steps: choice.max_steps }) };
   showHome();
   carry(thread);
   $('prompt').focus();
@@ -5875,6 +6683,8 @@ async function bringBack() {
   }
 }
 $('menu-copy').onclick = () => exportThread(true);
+$('menu-transcript').onclick = saveTranscript;
+$('menu-thinking').onclick = toggleThinking;
 $('menu-delete').onclick = () => {
   $('thread-dialog').close();
   deleteThread(current);
@@ -5967,7 +6777,7 @@ function banner(text, actions = []) {
 }
 
 // What tests read: the panel's own state, never a key.
-globalThis.spindlePanel = { get engine() { return engine; }, get current() { return current; }, get status() { return status; }, get written() { return written; }, threads };
+globalThis.spindlePanel = { get engine() { return engine; }, get current() { return current; }, get status() { return status; }, get written() { return written; }, threads, backupTo, restoreFrom };
 
 // "5m ago" keeps up on the thread list.
 setInterval(() => { if (!current) renderThreads(); }, 60_000);

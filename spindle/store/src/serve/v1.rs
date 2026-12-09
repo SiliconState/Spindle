@@ -54,14 +54,35 @@ const FEATURES: &[&str] = &[
     "threads",
     "connect",
     "new_attachments",
+    // `max_steps` among a thread's settings (what its turns pause at), and `continue`
+    // going by it.
+    "max_steps",
+    // `show_thinking` among a thread's settings, `model_thought` among a turn's events
+    // and a reasoning item's summary as its block's `text`.
+    "show_thinking",
+    // `GET /v1/sessions/ID/transcript`: the whole conversation as Markdown.
+    "transcript",
+    // The `compact` command: a thread's history compacted now, between turns.
+    "compact_history",
+    // `issued_at` on a command, with `now` and `limits.request_ids_kept_ms` in the
+    // discovery: a request older than that whose ID is no longer held is refused
+    // (`request_id_retired`).
+    "request_retirement",
 ];
+/// What a request too old to be told from one already run is answered.
+const RETIRED: &str = "this request was first made more than seven days ago, longer than this \
+     host remembers request IDs: it may have run already. Look at the thread, and send it \
+     anew if it did not";
+// (The seven days it says are `KEEP_RECEIPTS`.)
+const _: () = assert!(super::KEEP_RECEIPTS == 7 * 24 * 3600 * 1000);
 /// Command kinds v1 admits (`/api` also has the self-edit `promote`, `rollback` and
 /// `update`).
-const KINDS: [&str; 11] = [
+const KINDS: [&str; 12] = [
     "new",
     "say",
     "continue",
     "retry",
+    "compact",
     "rewind",
     "stop",
     "rename",
@@ -71,10 +92,11 @@ const KINDS: [&str; 11] = [
     "task_start",
 ];
 /// Kinds that act on a thread's head: `expected_head` applies, and the host checks it.
-const HEADED: [&str; 7] = [
+const HEADED: [&str; 8] = [
     "say",
     "continue",
     "retry",
+    "compact",
     "rewind",
     "settings",
     "state",
@@ -706,6 +728,12 @@ fn dispatch(
                     agent::annotate_steering(&mut messages["messages"]);
                     send(stream, 200, &messages, extra)
                 }
+                (true, ["transcript"]) => send(
+                    stream,
+                    200,
+                    &json!({"text": api::transcript_of(&dir, None, None).map_err(internal)?}),
+                    extra,
+                ),
                 (true, ["tasks"]) => {
                     let mut tasks = api::tasks_json(&dir).map_err(internal)?;
                     // Over HTTP a task is named by `task`; the host's paths stay its own.
@@ -900,7 +928,14 @@ fn dispatch(
                     let granted = host.preview_grant(id, &data).map_err(bad)?;
                     send(stream, 200, &granted, extra)
                 }
-                (_, ["messages" | "files" | "file" | "archive" | "targets" | "events"] | [])
+                (
+                    _,
+                    [
+                        "messages" | "transcript" | "files" | "file" | "archive" | "targets"
+                        | "events",
+                    ]
+                    | [],
+                )
                 | (_, ["steer" | "upload" | "preview" | "app_tool_result" | "export"]) => {
                     Err(not_allowed())
                 }
@@ -941,6 +976,11 @@ fn discovery(host: &Host, request: &http::Request) -> Value {
         "schema": spindle_store::CAPABILITIES.schema,
         "engine": spindle_store::turn::ENGINE,
         "auth": if request.headers.contains_key("authorization") { "bearer" } else { "cookie" },
+        // This host's clock (milliseconds since 1970): what a command's `issued_at` is
+        // told by, so a client says it by this and not by a clock of its own, which may
+        // be days off (every command of such a client would be refused as too old, or
+        // none ever would).
+        "now": super::now_ms(),
         "limits": {
             "body_bytes": 64 * 1024,
             // App tool answers, state changes and commands (which may carry tools).
@@ -948,6 +988,10 @@ fn discovery(host: &Host, request: &http::Request) -> Value {
             "prompt_bytes": 16 * 1024,
             "steer_bytes": 16 * 1024,
             "queued_steers": super::MAX_STEERS,
+            // How long a request ID is held (a retry answers with its receipt): a
+            // command that says when it was first made (`issued_at`) is refused once
+            // older, where its ID is no longer held.
+            "request_ids_kept_ms": super::KEEP_RECEIPTS,
             "upload_bytes": super::MAX_UPLOAD,
             "uploads_per_day": super::MAX_UPLOADS,
             "attachments": super::MAX_ATTACHMENTS,
@@ -1096,6 +1140,8 @@ fn fields(kind: &str) -> &'static [&'static str] {
             "compaction",
             "compact_tokens",
             "max_usd",
+            "max_steps",
+            "show_thinking",
             "tools",
             "builtin_tools",
             "instructions",
@@ -1124,7 +1170,7 @@ fn fields(kind: &str) -> &'static [&'static str] {
         ],
         "state" => &["session", "patch", "expected_head"],
         "continue" => &["session", "expected_head", "until"],
-        "retry" => &["session", "expected_head"],
+        "retry" | "compact" => &["session", "expected_head"],
         "rewind" => &["session", "revision", "expected_head"],
         "rename" => &["session", "name"],
         "stop" => &["session", "target_request"],
@@ -1138,6 +1184,8 @@ fn fields(kind: &str) -> &'static [&'static str] {
             "compaction",
             "compact_tokens",
             "max_usd",
+            "max_steps",
+            "show_thinking",
             "tools",
             "builtin_tools",
             "instructions",
@@ -1175,7 +1223,8 @@ fn command(
         .ok_or_else(|| bad(format!("kind must be one of {}", KINDS.join(", "))))?;
     let allowed = fields(kind);
     if let Some(unknown) = fields_given.keys().find(|key| {
-        !matches!(key.as_str(), "request_id" | "kind") && !allowed.contains(&key.as_str())
+        !matches!(key.as_str(), "request_id" | "kind" | "issued_at")
+            && !allowed.contains(&key.as_str())
     }) {
         return Err(bad(format!("`{unknown}` does not apply to `{kind}`")));
     }
@@ -1208,6 +1257,21 @@ fn command(
     // An admitted request ID answers with its receipt, whatever the thread did since.
     if let Some(found) = admitted(host, request_id, &digest)? {
         return Ok((200, found));
+    }
+    // An ID this host does not hold, of a request first made longer ago than IDs are
+    // kept: it may be one that ran and was forgotten since, and an ID alone cannot tell
+    // an old retry from a new request. So it is not run again; its sender looks at the
+    // thread, and sends anew what is still wanted.
+    match body.get("issued_at") {
+        None | Some(Value::Null) => {}
+        Some(at) => {
+            let at = at
+                .as_u64()
+                .ok_or_else(|| bad("issued_at is a time in milliseconds since 1970"))?;
+            if at.saturating_add(super::KEEP_RECEIPTS) < super::now_ms() {
+                return Err(Failure::new(409, "request_id_retired", RETIRED));
+            }
+        }
     }
     let session = if kind == "new" {
         String::new()
@@ -1509,7 +1573,7 @@ pub fn token(root: PathBuf, args: Vec<String>) -> Result<()> {
             eprintln!(
                 "Browser token `{name}` created (it replaces any earlier one of that name, \
                  whose threads it keeps). It is shown only this once; send it as \
-                 `Authorization: Bearer TOKEN`."
+                 `Authorization: Bearer TOKEN`. Unused for 90 days, it stops working."
             );
             Ok(())
         }
@@ -1559,7 +1623,8 @@ pub fn token(root: PathBuf, args: Vec<String>) -> Result<()> {
             }
             println!("{token}");
             eprintln!(
-                "{} `{name}` created. It is shown only this once; send it as `Authorization: Bearer TOKEN`.",
+                "{} `{name}` created. It is shown only this once; send it as `Authorization: Bearer TOKEN`. \
+                 Unused for 90 days, it stops working.",
                 if runner {
                     "Runner token (/v1/runner and /v1/run only)"
                 } else {
@@ -1569,6 +1634,7 @@ pub fn token(root: PathBuf, args: Vec<String>) -> Result<()> {
             Ok(())
         }
         ["list"] => {
+            super::auth::lapse(&db, now_ms() as i64).map_err(err)?;
             let mut statement = db
                 .prepare("SELECT id,created,seen FROM devices WHERE id LIKE 'api:%' ORDER BY id")
                 .map_err(err)?;
@@ -2123,6 +2189,76 @@ mod tests {
         assert_eq!((status, body["state"].clone()), (200, json!("completed")));
         let (status, body) = get(&host, "/v1/receipts/never", &device);
         assert_eq!((status, body["code"].clone()), (404, json!("not_found")));
+        // A request that says when it was first made: within the time IDs are held it is
+        // taken as any (and answers with its receipt again, the time being part of it);
+        // older than that with an ID this host does not hold, it is refused, never run:
+        // it may be one that ran and was forgotten since. One the host still holds
+        // answers with its receipt, however old it says it is.
+        let now = super::super::now_ms();
+        let kept = super::super::KEEP_RECEIPTS;
+        let dated = json!({"request_id": "d1", "kind": "rename", "session": "s",
+            "name": "dated", "issued_at": now - 1000});
+        let (status, body) = post(&host, "/v1/commands", &device, &dated);
+        assert_eq!(
+            (status, body["state"].clone()),
+            (202, json!("completed")),
+            "{body}"
+        );
+        let (status, body) = post(&host, "/v1/commands", &device, &dated);
+        assert_eq!((status, body["request_id"].clone()), (200, json!("d1")));
+        let old = json!({"request_id": "d2", "kind": "rename", "session": "s",
+            "name": "too old", "issued_at": now - kept - 60_000});
+        let (status, body) = post(&host, "/v1/commands", &device, &old);
+        assert_eq!(
+            (status, body["code"].clone()),
+            (409, json!("request_id_retired")),
+            "{body}"
+        );
+        assert!(
+            body["error"]
+                .as_str()
+                .is_some_and(|why| why.contains("more than seven days ago")),
+            "{body}"
+        );
+        let (status, body) = get(&host, "/v1/receipts/d2", &device);
+        assert_eq!(
+            (status, body["code"].clone()),
+            (404, json!("not_found")),
+            "not admitted"
+        );
+        let (_, session) = get(&host, "/v1/sessions/s", &device);
+        assert_eq!(session["name"], "dated", "nor run: {session}");
+        let held = json!({"request_id": "d1", "kind": "rename", "session": "s",
+            "name": "dated", "issued_at": now - 1000});
+        let (status, _) = post(&host, "/v1/commands", &device, &held);
+        assert_eq!(status, 200, "one still held answers");
+        let bad = json!({"request_id": "d3", "kind": "rename", "session": "s",
+            "name": "x", "issued_at": "yesterday"});
+        let (status, body) = post(&host, "/v1/commands", &device, &bad);
+        assert_eq!(
+            (status, body["code"].clone()),
+            (400, json!("bad_request")),
+            "{body}"
+        );
+        let (_, found) = get(&host, "/v1", &device);
+        assert_eq!(found["limits"]["request_ids_kept_ms"], kept);
+        // (The clock `issued_at` is told by is the host's own, which it gives.)
+        assert!(
+            found["now"]
+                .as_u64()
+                .is_some_and(|told| told >= now && told < now + 60_000),
+            "{found}"
+        );
+        assert!(
+            found["features"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("request_retirement"))
+        );
+        // (The name the rest of this test goes by.)
+        let back = json!({"request_id": "d4", "kind": "rename", "session": "s", "name": "renamed"});
+        let (status, _) = post(&host, "/v1/commands", &device, &back);
+        assert_eq!(status, 202);
         // A stale expected_head is refused before anything is admitted.
         let stale =
             json!({"request_id": "c1", "kind": "continue", "session": "s", "expected_head": 5});

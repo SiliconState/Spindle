@@ -102,6 +102,10 @@
       "type": "rewound"
     },
     {
+      "before": 84600,
+      "type": "compacting"
+    },
+    {
       "input": 1000,
       "output": 100,
       "type": "usage"
@@ -167,7 +171,7 @@
       {
         "command_id": "start",
         "kind": "dext-turn-v1",
-        "payload": "7002fa7e4ab7931b9c87e2fb",
+        "payload": "a82727b049390cfedb6f1e2d",
         "scope": "operator",
         "sequence": 1
       },
@@ -181,7 +185,7 @@
       {
         "command_id": "turn-r3",
         "kind": "dext-turn-v1",
-        "payload": "246368f99bf78da19aad3b8a",
+        "payload": "42d39e93815cdbf3393b39a8",
         "scope": "operator",
         "sequence": 3
       },
@@ -339,62 +343,62 @@
     ],
     "proposals": [
       {
-        "canonical": "843488aeb94fee28ca74275e",
+        "canonical": "2d0a14afbbe38ba3f884c118",
         "id": "commit-start",
         "revision": 1
       },
       {
-        "canonical": "5bfaf794e6016b4eaca68fe9",
+        "canonical": "a61c2b1cf2a456bfa15fbf70",
         "id": "adopt-r1",
         "revision": 2
       },
       {
-        "canonical": "1c402b230170d2f07b80c5cc",
+        "canonical": "07a6dfd064919cd73dd8ef45",
         "id": "commit-finish-r2",
         "revision": 3
       },
       {
-        "canonical": "782e8070af935696b0fc5a40",
+        "canonical": "d921c301562c885dd602b433",
         "id": "commit-turn-r3",
         "revision": 4
       },
       {
-        "canonical": "e20de2db8073dd297de501b9",
+        "canonical": "a287906a6563c435125f2681",
         "id": "adopt-r4",
         "revision": 5
       },
       {
-        "canonical": "ffbfd8e25641a29d35c7bcb8",
+        "canonical": "a2e96d18b55ba9b96b801103",
         "id": "adopt-r5",
         "revision": 6
       },
       {
-        "canonical": "49d5bf76aee8d8a773cbb822",
+        "canonical": "5ba227aa914d6e8564486384",
         "id": "commit-prepare-r6",
         "revision": 7
       },
       {
-        "canonical": "a9b7be35c15339f50d911ae2",
+        "canonical": "9d88834489a210dc852eb8c7",
         "id": "rewind-5",
         "revision": 8
       },
       {
-        "canonical": "3fbe758a16db9fa44643038c",
+        "canonical": "8917d69d3597a2322de2f6cb",
         "id": "commit-compact-r8",
         "revision": 9
       },
       {
-        "canonical": "368e17e5af488283a20518aa",
+        "canonical": "15d91768ead9d9c6f969fd98",
         "id": "commit-prepare-r9",
         "revision": 10
       },
       {
-        "canonical": "bb6056ba98e4b323aff8195e",
+        "canonical": "b0fa1e3529727a6773d5b230",
         "id": "adopt-r10",
         "revision": 11
       },
       {
-        "canonical": "6031833aa1346c89bfcbe3d1",
+        "canonical": "aa04ea172c3985490eaed751",
         "id": "commit-finish-r11",
         "revision": 12
       }
@@ -430,84 +434,84 @@
         "workspace": null
       },
       {
-        "continuation": "b93dc5be2c81702115d43a6d",
+        "continuation": "1d881226aed80ae7c12ed567",
         "engine": "dext-turn-v1",
         "revision": 1,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "37afb4f6f1c506ed9538e27d",
+        "continuation": "9401b1c47c345a0591a39fef",
         "engine": "dext-turn-v1",
         "revision": 2,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "945b17a34f9717e18400c4c4",
+        "continuation": "8fd5ac0a331d7d89c3250d19",
         "engine": "dext-turn-v1",
         "revision": 3,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "b92d54dd940b8623190d020d",
+        "continuation": "dec96bb5d0da645eba1f7390",
         "engine": "dext-turn-v1",
         "revision": 4,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "26675c141037c0115567d5c6",
+        "continuation": "301f122f3dfb8c68ceda5bae",
         "engine": "dext-turn-v1",
         "revision": 5,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "42fe693d6189b335dd5b104b",
+        "continuation": "f2f89b1bd88c26b927d3ae83",
         "engine": "dext-turn-v1",
         "revision": 6,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "47f44a301974cfd4a65c9c50",
+        "continuation": "b9e7ab79c20636edd55f173e",
         "engine": "dext-turn-v1",
         "revision": 7,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "a100c7c8b1cd8841045b0f63",
+        "continuation": "f2f8fefbaf799386e41b233a",
         "engine": "dext-turn-v1",
         "revision": 8,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "60c3b103f6f1d4883fcd9a4c",
+        "continuation": "d981bdbe25d94b82e926c248",
         "engine": "dext-turn-v1",
         "revision": 9,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "ee7d8e7e59c43ffa1d8ae877",
+        "continuation": "f39a35fa777b767183494a6a",
         "engine": "dext-turn-v1",
         "revision": 10,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "a89cb3fadd365935fa9b3e0e",
+        "continuation": "f9e0111c7d05b002bd733a22",
         "engine": "dext-turn-v1",
         "revision": 11,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "d8e96aae2e2c9d80a401814d",
+        "continuation": "57f4f503c58bef151dfcc0b0",
         "engine": "dext-turn-v1",
         "revision": 12,
         "scope": "operator",

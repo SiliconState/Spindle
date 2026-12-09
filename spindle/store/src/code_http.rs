@@ -15,7 +15,7 @@ const MAX_GRANTS: usize = 64;
 const MAX_BODY: usize = 1024 * 1024;
 /// A response body is truncated at this many bytes at most (its base64 form still fits
 /// one journaled child reply).
-const MAX_RESPONSE: u64 = 640 * 1024;
+pub(crate) const MAX_RESPONSE: u64 = 640 * 1024;
 const DEFAULT_RESPONSE: u64 = 256 * 1024;
 const MAX_TIMEOUT: u64 = 600;
 const DEFAULT_TIMEOUT: u64 = 30;
@@ -301,6 +301,15 @@ fn check(policy: &Value, app: bool) -> Result<()> {
     Ok(())
 }
 
+/// How `find` begins its refusal of a request no grant covers.
+const UNCOVERED: &str = "no HTTP grant covers ";
+
+/// Whether `refused` (from `find`, through `prepare`) says no grant covers the request's
+/// address (not one that covers it but not its method).
+pub(crate) fn ungranted(refused: &str) -> bool {
+    refused.starts_with(UNCOVERED)
+}
+
 /// The grant covering `url` with `method`, or a refusal naming every grant.
 fn find<'a>(policy: &'a Value, method: &str, url: &url::Url) -> Result<&'a Value> {
     let mut covering = None;
@@ -321,13 +330,24 @@ fn find<'a>(policy: &'a Value, method: &str, url: &url::Url) -> Result<&'a Value
             grant["name"].as_str().unwrap_or("?"),
             listing(policy)
         ),
-        None => format!("no HTTP grant covers {method} {url}; {}", listing(policy)),
+        None => format!("{UNCOVERED}{method} {url}; {}", listing(policy)),
     })
 }
 
 /// Validates a script's `http(url, options)` and freezes it (no secret is resolved or
 /// recorded here).
+#[cfg_attr(not(feature = "agent"), allow(dead_code))]
 pub(crate) fn prepare(policy: &Value, input: &Value) -> Result<Value> {
+    prepare_with(policy, input, false)
+}
+
+/// `prepare`; and, `open`, a request to an address no grant covers goes as a plain one
+/// (`"grant": null, "open": true`): no grant's headers, a timeout of at most
+/// `MAX_TIMEOUT` (`DEFAULT_TIMEOUT` unless asked), for the app to send by its own rules
+/// (the browser's: a thread whose commands have network, whose curl reaches the same
+/// sites; never this computer or its local network). A grant's address keeps its
+/// methods: another is refused, as without `open`.
+pub(crate) fn prepare_with(policy: &Value, input: &Value, open: bool) -> Result<Value> {
     let object = input.as_object().ok_or("http input must be an object")?;
     if let Some(key) = object.keys().find(|key| {
         !matches!(
@@ -347,7 +367,11 @@ pub(crate) fn prepare(policy: &Value, input: &Value) -> Result<Value> {
     if !METHODS.contains(&method.as_str()) {
         return Err(format!("http method must be one of {}", METHODS.join(", ")));
     }
-    let grant = find(policy, &method, &url)?;
+    let grant = match find(policy, &method, &url) {
+        Ok(grant) => grant,
+        Err(refused) if open && ungranted(&refused) => &Value::Null,
+        Err(refused) => return Err(refused),
+    };
     let injected: Vec<String> = grant["headers"]
         .as_object()
         .map(|h| h.keys().map(|k| k.to_ascii_lowercase()).collect())
@@ -398,15 +422,20 @@ pub(crate) fn prepare(policy: &Value, input: &Value) -> Result<Value> {
         return Err(format!("http body exceeds {} KiB", MAX_BODY / 1024));
     }
     let ceiling = grant["timeout_seconds"].as_u64().unwrap_or(DEFAULT_TIMEOUT);
+    let (default, ceiling) = if grant.is_null() {
+        (DEFAULT_TIMEOUT, MAX_TIMEOUT)
+    } else {
+        (ceiling, ceiling)
+    };
     let timeout = match input.get("timeout").filter(|t| !t.is_null()) {
-        None => ceiling,
+        None => default,
         Some(t) => t
             .as_f64()
             .filter(|t| *t > 0.0)
             .map(|t| (t.ceil() as u64).min(ceiling))
             .ok_or("http timeout must be a positive number of seconds")?,
     };
-    Ok(json!({
+    let mut prepared = json!({
         "kind":"http",
         "grant":grant["name"],
         "method":method,
@@ -415,7 +444,11 @@ pub(crate) fn prepare(policy: &Value, input: &Value) -> Result<Value> {
         "body":body,
         "timeout_seconds":timeout,
         "budget":0,
-    }))
+    });
+    if grant.is_null() {
+        prepared["open"] = json!(true);
+    }
+    Ok(prepared)
 }
 
 fn fail(error: String, may_have_run: bool, unknown: bool) -> Value {
@@ -1160,6 +1193,52 @@ mod tests {
             ok("https://api.example.com/v1/items;v=2/.well", "GET").unwrap(),
             "api"
         );
+    }
+
+    #[test]
+    fn with_network_a_request_no_grant_covers_goes_as_a_plain_one() {
+        let policy = policy();
+        let open = |input: Value| prepare_with(&policy, &input, true);
+        // A grant still covers its own: by its name, with its headers.
+        assert_eq!(
+            open(json!({"url":"https://api.example.com/v1/x"})).unwrap()["grant"],
+            "api"
+        );
+        let plain = open(json!({"url":"https://example.org/page"})).unwrap();
+        assert_eq!(plain["grant"], Value::Null);
+        assert_eq!(plain["open"], true);
+        assert_eq!(plain["timeout_seconds"], DEFAULT_TIMEOUT);
+        let long = open(json!({"url":"https://example.org/","timeout":9999})).unwrap();
+        assert_eq!(long["timeout_seconds"], MAX_TIMEOUT);
+        // A grant's address keeps its methods: another is refused, not sent plain.
+        let refused =
+            open(json!({"url":"https://api.example.com/v1/x","method":"DELETE"})).unwrap_err();
+        assert!(refused.contains("does not allow DELETE"), "{refused}");
+        // Elsewhere a script's own headers go, a grant's header names among them.
+        let plain =
+            open(json!({"url":"https://example.org/","headers":{"Authorization":"Bearer mine"}}))
+                .unwrap();
+        assert_eq!(plain["headers"], json!({"authorization":"Bearer mine"}));
+        // What is never sent stays refused.
+        for input in [
+            json!({"url":"file:///etc/passwd"}),
+            json!({"url":"https://u:p@example.org/"}),
+            json!({"url":"https://example.org/","headers":{"Host":"evil"}}),
+            json!({"url":"https://example.org/","headers":{"X-HTTP-Method-Override":"DELETE"}}),
+            json!({"url":"https://example.org/","method":"TRACE"}),
+        ] {
+            assert!(open(input.clone()).is_err(), "{input}");
+        }
+        // Without network: refused, and `ungranted` tells that refusal from the others.
+        let refused = prepare(&policy, &json!({"url":"https://example.org/"})).unwrap_err();
+        assert!(ungranted(&refused), "{refused}");
+        for input in [
+            json!({"url":"https://api.example.com/v1/x","method":"DELETE"}),
+            json!({"url":"file:///x"}),
+        ] {
+            let refused = prepare(&policy, &input).unwrap_err();
+            assert!(!ungranted(&refused), "{refused}");
+        }
     }
 
     #[test]

@@ -57,25 +57,47 @@ your key.
   llama.cpp's llama-server (127.0.0.1:8080), and at any provider of an imported
   providers.json on this computer that takes no key. Each one running becomes a provider
   of its own, with the models it has (not embedding models), what each can do (pictures,
-  thinking) and the context it runs with: no key, no cost, and Spindle sends nothing
-  anywhere else (a model Ollama runs in its cloud is said to on its row). With no key or
-  sign-in set up, new threads use the server found (a provider list whose own provider
-  takes no key keeps that one). An Ollama model that cannot call
-  tools is not offered, and its row says so: Ollama refuses a request carrying tools for
-  it, and every Spindle request carries them. From then on Spindle looks again by itself
-  when the panel or the model page opens, and before sending to one (the look begins as
-  you write the message, so Send does not wait for it): a server that is not running is
-  said so, with how to start it, and nothing is sent; its models stay listed for when it
-  is back. It warns of a model given too little context for Spindle
+  thinking) and the context it runs with: no cost, no key unless the server asks for one,
+  and Spindle sends nothing anywhere else (a model Ollama runs in its cloud is said to on
+  its row, and, where Ollama is not signed in there, what signs it in). A server that asks
+  for a key (llama-server started with `--api-key` or `--api-key-file`, LM Studio with
+  Require Authentication on, a proxy in front of Ollama) says so on its row, which opens
+  the field for it: Spindle looks at the server with the key at once and says whether it
+  takes it. The key is sealed like any other, goes only to that server at the address it
+  was saved for, and is changed or removed on the row; without the right one nothing is
+  sent, and Send opens that field. With no key or sign-in set up, new threads use the
+  server found (a provider list whose own provider takes no key keeps that one). An Ollama
+  model that cannot call tools is not offered, and its row says so: Ollama refuses a
+  request carrying tools for it, and every Spindle request carries them. From then on
+  Spindle looks again by itself when the panel or the model page opens, and before sending
+  to one (the look begins as you write the message, so Send does not wait for it): a server
+  that is not running is said so, with how to start it, and nothing is sent; its models stay listed for when it
+  is back. A model you took off the server, or swapped for another, is not sent to either
+  (llama-server would answer as whatever it runs now, under the old model's name): Send,
+  Retry and Continue open the model page on what the server has, and new threads start on
+  that. An imported providers.json that names a provider of its own at llama.cpp's address,
+  or one with a key at any of the three, takes that server's place in the lists: one
+  address is one entry, and a thread on the one before is shown the way over. A provider of
+  that file on this computer that takes a key has its row among the providers, and is looked
+  at before a message goes just the same: not running, or without the thread's model any
+  more, it is sent nothing. llama.cpp says which efforts its model takes (from the model's
+  chat template), and those are the ones asked for: X-high where it has it, and for one it
+  refuses the nearest it takes, which the model page names. Where a server says nothing of
+  them, at most high is asked for, unless the providers.json states the model's
+  `effort_levels`. Spindle warns of a model given too little context for Spindle
   (under 16K tokens: Ollama gives 4K on a machine with little memory unless Context
   length is raised in its settings, or OLLAMA_CONTEXT_LENGTH set), on its row and when
-  sending to it. Ollama refuses requests from a browser extension's origin unless told
+  sending to it. A model's window is the context it runs with while loaded (Ollama's
+  own count), else what it last ran with (Ollama lets an idle model go), else what it
+  was trained for, at most 32K; a reply takes at most half of it, and the history is
+  compacted to fit the rest. Ollama refuses requests from a browser extension's origin unless told
   otherwise (OLLAMA_ORIGINS); Spindle's own requests to this computer go without an
   Origin header instead (a `declarativeNetRequest` session rule, there only while
   Spindle may reach this computer, matching only requests Spindle makes, so a web page's
   requests keep theirs), and nothing needs setting in Ollama (where that rule is not at
   work, the row says Ollama refused Spindle and what to set). A server on another
-  machine of your network: import a providers.json naming it.
+  machine of your network: import a providers.json naming it, at an https:// address
+  (messages go over plain HTTP to this computer alone).
 - **Current source versus releases.** This page describes the working tree. A zip from
   an older tag can differ; the product page keeps its download on the last published
   tag until a new release exists. The source/GitHub edition retains ChatGPT (Codex)
@@ -174,8 +196,15 @@ your key.
   list in Settings, Sites scripts may call (an address prefix such as
   `https://api.example.com/v1/`; **Read it** allows GET and HEAD, **Read and change it**
   also POST, PUT, PATCH and DELETE). Chrome asks once for each. Requests are journaled
-  like every Spindle call, carry no cookies, follow no redirect, and anything outside a
-  listed prefix (or a method it does not allow) is refused, naming what is allowed.
+  like every Spindle call, carry no cookies and follow no redirect. With the thread's
+  network off, anything outside a listed prefix (or a method it does not allow) is
+  refused, naming what is allowed. With it on, `spindle http` reaches the other public
+  sites too, as the Linux's curl does (never this computer or its local network, unless
+  listed), as a plain request: no cookies, no secret header, up to 640 KiB back; a
+  listed site keeps the access you gave it. Chrome
+  sends it straight from the engine, with none of the emulated network between, and a
+  Python script that fetches with `spindle.http` instead of `urllib` or `requests` runs
+  in the wasm Linux, at the machine's own speed.
 - **A site's secret header:** a site you list can carry one (its API token, as
   `Authorization: Bearer ...`, or a key header such as `X-Api-Key`), for an `https://`
   address (or one of this computer's own). It is sealed in the vault with your provider
@@ -299,7 +328,12 @@ your key.
   page's own requests carry your sign-in, so a thread reads there the data a site loads
   for you, which the Linux's requests, sent without it, never get). The tabs a thread opens (`navigate`
   with a new tab, and tabs a page opens on its click, key or choice, such as a link to
-  a new tab) close once its turn is done and the thread rests. They stay after a
+  a new tab) close as soon as one of its steps works on other pages without using them
+  (open, read, close, every cycle: the next step's start closes them; a step spent in
+  bash or files, only thinking, or on page calls that failed, closes none; a task's go
+  by that task's steps; a
+  call that names one later is told it was closed so, and where it was), and any left
+  once its turn is done and the thread rests. They stay after a
   stopped or failed turn (Continue or Retry may still need them) and while a message
   you sent meanwhile goes on from it or waits unread; a tab opened with `keep_open` (a
   page you asked to have open), one you pinned and a browser window's last tab stay too
@@ -318,6 +352,15 @@ your key.
   cannot fill: a click on a file field or its label is refused, and one a click opens at
   once (a site's Upload button) is caught and not shown where Chrome lets Spindle catch
   it; one a page opens later reaches you.
+- **A keyboard shortcut** opens the panel: Alt+Shift+S (Control+Shift+S on a Mac),
+  which you can change at `chrome://extensions/shortcuts`.
+- **For an organisation** that manages its browsers: three settings can be fixed by
+  policy (Chrome's managed storage for this extension; `policy.json` is the schema).
+  `PageReading: false` and `PageActions: false` turn those switches off for good, and
+  `BeforeActing: "ask"` or `"auto"` is the least Spindle asks before acting (people may
+  choose to be asked more, never less). What a policy sets shows as set in Settings,
+  Pages and cannot be changed there; the part of Spindle that acts on pages holds to it
+  itself, whatever a thread was told.
 - **Before acting** (Settings, Pages): **Auto**, the default, asks you first before
   what sends or submits; **Full** acts without asking, the whole task start to end (an
   install from before Auto was the default keeps Full as it updates). **Auto** asks
@@ -328,7 +371,12 @@ your key.
   the focus, Space asks), accepting a page's
   dialog, and putting files in a file field (many sites upload them at once). A button
   counts by its words or by its accessible name, so an icon button named Send does, and
-  Auto can miss one that sends under other words. **Ask** asks before every click,
+  Auto can miss one that sends under other words. Words are read in English (the
+  commonest in other languages are known too, as a hint). Where a button's words cannot
+  be read, on a page that says it is in another language or in letters that are not
+  English's, Auto asks before any button or menu item of the page's own, whatever it
+  says: it may send. One that only opens, closes or switches something on the page, and
+  a link, go unasked there as in English. **Ask** asks before every click,
   keystroke, choice, file it puts in a field, page it opens, dialog it answers and tab
   it closes (looking, waiting, scrolling, pictures and the network log never ask). If Spindle cannot read your saved choice, it asks. The
   question shows above the thread's message box (Allow, Deny) and on its row in the
@@ -481,6 +529,13 @@ your key.
   Stop, what it does now on hover), done, stopped or failed; opened, what it was asked
   and its answer. The box's top row counts the tasks at work (to the first's card), and
   says when a report waits for the thread's next turn (Continue reads it in). A turn
+  that makes 1,000 model requests pauses there ("Paused at its step limit", under Needs
+  you): nothing failed, it is a check on a turn going in circles or running on past what
+  was asked. **Continue** gives it as many more, and **Continue, and don’t pause again**
+  goes on with no such pause for that thread (there is nothing for Retry to send again).
+  The number is each thread's own: on the model page, under the spend limit, "A turn
+  pauses after 1,000 model requests" opens a field for another number, or 0 for never
+  (for this thread, or for new threads). A turn
   waits for its tasks before it ends ("Waiting for its task"); Stop then stops the
   waiting, not the tasks. A task's report shows as the task's, folded; one that stops
   (or could not go on, saying why) tells the thread so, and the thread goes on. Their
@@ -504,7 +559,10 @@ your key.
   the message comes back held ("Not sent (you stopped its turn before it began)"), with
   Take back.
 - **Durable:** a turn cut off by closing Chrome, a crash or Stop says so; Retry sends the
-  cut request again (Continue goes on when Spindle knows where it stopped). A turn that
+  cut request again (Continue goes on when Spindle knows where it stopped). A turn whose
+  replies were cut off unfinished four times in a row (or stopped by the provider's
+  content filter) offers Retry, which asks again from before the first of them, and Take
+  back; it has nothing for Continue to go on from. A turn that
   stopped before it finished (a provider refusing the key, say) can also go on with
   another model or effort (the model page, **Go on with this**: see Changing the model of
   a stopped turn, below), or be taken back (its message returns to the box). A thread
@@ -520,7 +578,9 @@ your key.
   **Compact history past** limit (below) or grows to thousands of messages, its earlier
   part is folded into a summary the thread's own model writes (one request, on your key;
   if it fails, a shorter digest Spindle makes stands in), and the thread goes on from
-  it. The conversation says so where it happened, shows the summary, and shows the
+  it. While the summary is written (it can take as long as a reply), the conversation,
+  the bar and the thread's row say the history is being compacted; then the
+  conversation says so where it happened, shows the summary, and shows the
   earlier messages themselves when asked (and hides them again on the same button).
   Before a summary is asked for, the long tool results of the part it would fold (pages
   read, files, outputs) are cleared, each to a line saying what it was; when that alone
@@ -529,6 +589,61 @@ your key.
   and a turn's end draws only that turn again. To start clean, the
   thread menu's **New thread with these files** starts a thread with this one's
   workspace and none of its conversation (its model too, to change in the model page).
+- **A first run:** while no provider is set up, the welcome text ends with the ways to
+  give Spindle a model: a sign-in where a provider has one, **Use a model on this
+  computer**, and **Add a provider's key** (each is Settings' own). Once one is set up
+  it offers three things to try, which go in the box to change or send.
+- **The model's thinking, when you ask for it:** a thread's menu has **Show thinking**,
+  off unless you turn it on. Off, nothing of the model's thinking shows and none is
+  kept beyond what a provider must be sent back. On, a reply has a quiet **Thought**
+  line above it that opens, and a step you open shows the thought that led to it (all
+  of it with the eye, beside its full input and output), as a turn runs too. What most
+  providers return of their thinking is in the thread already; a model on your own
+  server (llama.cpp, Ollama, LM Studio) has its reasoning kept with the thread only
+  while this is on, which makes the thread that much larger, and never sent back, so it
+  takes none of the model's window.
+- **The thread whole, as a file:** **Save the transcript** in a thread's menu downloads
+  it as Markdown: every message, the thinking a reply kept, each step with its whole
+  input and its result in full, and what a compaction folded away (read from before it).
+  Its last line is its record: the revision it is of and the SHA-256 of every line above
+  it. Someone you send it to, with the thread's exported copy, can check that it is that
+  thread's, unaltered (`spindle log --check FILE`, in native Spindle).
+- **How full the context is:** from a thread's first turn, a small ring and a
+  percentage show beside the model in the box (in the danger colour from 85%): the
+  larger of what the provider counted at the last reply against the model's window, and
+  the history's size against where it compacts. (Right after a compaction only the
+  second is shown: the provider's count was of the history before it, and comes back
+  with the next reply.) Once full, the history compacts by itself;
+  compacting sooner is a choice (each request carries the whole history, so a long one
+  costs more). Clicked, the gauge says what it counted and offers to compact the history
+  now, as it compacts by itself (old tool results cleared where that is enough, else one
+  request to the model for a summary; a thread with too little to fold is told so and
+  left as it was). The model page says the same in a line under **Compact
+  history past** ("Now 84K of 200K tokens at its last reply, 33% of the way to
+  compacting."), with **Compact now** beside it at any time between turns.
+- **Go on after a restart** (Settings, Your instructions; off until you turn it on): a
+  thread that was running when the browser or Spindle's engine stopped goes on by itself
+  when it starts again. What it did stays; the request that was cut off (its outcome is
+  unknown: it may have been billed) goes again only where you chose **Send a cut-off
+  request again**, and otherwise waits for your Retry. Threads cut off together go on
+  side by side. One that went on by itself three times within the hour and is cut off
+  again waits for you, and so does every one while your keys are locked. Turning it on
+  asks the browser's leave for alarms, with which Spindle looks every minute whether
+  its engine is gone while a thread runs; without that leave a cut-off thread still
+  goes on when the browser starts or the panel opens.
+- **A backup of everything** (Settings, Storage): **Back up…** writes a folder you choose
+  with one file for each thread that rests in this browser and one for your settings
+  (pages, your instructions, sites, an imported provider list, how the panel looks).
+  Your keys and sign-ins go into it only when you type a passphrase for them first, and
+  then sealed under it: the passphrase is not in the folder, and without it they cannot
+  be read. **Restore…** brings a backup's threads back (those not here already, under
+  their own names and dates), puts its settings in place of this browser's, and takes
+  its keys in when you type the passphrase; the engine restarts at the end. A setting
+  in it that is not as Spindle writes it (a file changed by hand, a provider list this
+  version does not read) is left as it is here, and named. A thread on
+  your host stays there, and your host's connection is not in a backup: connect again
+  from the browser you restore into. This is also how threads get from a build loaded
+  from a folder to the one from the store, which keeps its own storage.
 - **Moving:** a thread moves into a `.spindle` file (Thread menu, Move to a file) and
   continues in native Spindle (`spindle --dir DIR import-session FILE`), or in Spindle
   in another browser (Import a .spindle thread; up to 1 GB, as bringing one in holds it
@@ -633,7 +748,14 @@ with its `i686-unknown-linux-musl` target (`rustup target add i686-unknown-linux
 and user namespaces; no root, no Docker; where AppArmor restricts unprivileged user
 namespaces, as on recent Ubuntu, allow them first; downloads are pinned by version and
 checksum, and Alpine packages are the branch's current ones, checked against its
-signing keys). It builds its own kernel (Alpine's virt configuration with
+signing keys). A download that stops arriving does not hold the build for good: curl
+ends a transfer that gives no byte for a minute and tries again, and a package install
+that stands still for three minutes is begun again from the minirootfs, three times
+before the build fails (`chrome/linux/alpine-root.sh`). The build ends by
+weighing the package, every file's bytes by part, and fails past its budget (70.5 MiB;
+`SPINDLE_MAX_BYTES`): the Linux image is nine tenths of it, so what an image's packages
+add shows here before it ships, and making the package larger is a change to that number. It builds its own kernel
+(Alpine's virt configuration with
 `chrome/linux/kernel.config`, about a minute and a half on 24 cores) and compresses the
 image's files with zstd, both in an Alpine root of their own, so the same compilers are
 used wherever it is built:
@@ -689,7 +811,7 @@ Then in Chrome:
    Dext providers, first **Import providers.json** (Settings, Providers, Provider list).
    For local models, start Ollama, LM Studio's server or llama-server, then **Look for
    local models** (under Local) and allow Chrome to reach this computer; its models are in
-   the model page.
+   the model page. (One that asks for a key has the field for it open on its row.)
 5. Write in the box at the bottom and press Enter.
 
 Rebuilding into the same folder and pressing the extension's reload button on
@@ -774,7 +896,8 @@ one), a command stopped while it runs (kept as stopped with what it printed) and
 going on after it, the model page's efforts (a refused first turn going on with another
 effort, its message sent once; a refused later turn taken back), a long thread (a turn's
 end drawing only that turn, going back to before a message with its workspace,
-compaction with a summary its model writes and the earlier messages shown, a new thread
+compaction with a summary its model writes (said while it is written) and the earlier
+messages shown, a new thread
 with its files), Capture this tab, and Before acting (Ask asks and Deny does nothing;
 Auto asks only before Enter). With `SPINDLE_BIN` it moves a thread to native Spindle
 (without the page tools, with native's full tool set, a native turn and budget) and back
@@ -793,8 +916,10 @@ its commands (and nothing stale when a result is not taken), the network (the in
 needed; a WISP relay too), the code-mode bridge, a timeout, and a saved state resuming
 with the browser's clock. The wasm Linux has its own in Node: `wasm_linux_runner.mjs`
 (the runner: commands, workspaces, side by side, Spindle calls, timeouts, Stop,
-runaways), `wasm_linux_python.mjs` (Python from the built image),
-`wasm_linux_rust.mjs`, `wasm_linux_shares.mjs`, `wasm_linux_busybox.mjs`,
+runaways), `wasm_linux_fault.mjs` (a fault in the kernel ends its machine, saying
+where, and a program's trap only its process; given an image too, a real machine whose
+task faulted ends, its command runs again, and cut off twice says why),
+`wasm_linux_python.mjs` (Python from the built image), `wasm_linux_rust.mjs`, `wasm_linux_shares.mjs`, `wasm_linux_busybox.mjs`,
 `wasm_linux_userland.mjs`, `wasm_linux_node.mjs` (each says its arguments), and
 `linux_route.mjs`; `linux_warm.mjs` checks which Linux starts ahead of a command.
 `linux_bench.mjs DIST [RUNS]` times the same commands on both Linuxes in Chrome; it
@@ -900,7 +1025,8 @@ always removed; `SPINDLE_SHOTS=DIR` keeps only screenshots, in DIR.
   program, so a command that runs a saved program runs again on the emulated Linux. A
   program that computes without ever calling the kernel cannot be interrupted there:
   stopping it (or its timeout) starts a fresh machine (in under a second); a command it
-  cuts off runs once more there, unless it made a Spindle call.
+  cuts off runs once more there, unless it made a Spindle call. A fault in its kernel
+  ends the machine the same way.
 - Code mode here is bash plus the `spindle` calls (Python 3, Node, TypeScript and bash
   scripts); native `run_code` itself and code packs are not offered (the page tools and
   an app's tools are what scripts call instead). When a thread's commands run in your
@@ -948,7 +1074,15 @@ always removed; `SPINDLE_SHOTS=DIR` keeps only screenshots, in DIR.
   larger data and files whose names a script puts together are not. A link you click in
   a page opens from Spindle, the preview staying as it is: a web address in a new tab,
   another file of the workspace in a tab of its own (in the file's tab, in its place). A
-  link to the web in a Word, Excel or PowerPoint document opens the same way.
+  link to the web in a Word, Excel or PowerPoint document opens the same way. A page kept
+  offline has that one way out, and an address can carry what the page shows, so a web
+  address is shown whole and asked first (**Open in a tab**, which takes a click after a
+  moment): once for each site while the page is shown, every time for an address on this
+  computer or your network; a page you let load from the web is not asked. What you
+  clicked is read with the browser's own methods, kept from before the page was written
+  in: a page that gives them another meaning cannot make a click on its text count as one
+  on a link. (A thread's own click on a link in its page, in Spindle's tab, is the
+  thread's action, under Before acting, and is not asked of you.)
 - A preview reaches nothing outside the workspace until you let it load from the web,
   and its scripts run as it shows. A page's policy cannot keep a script from sending
   what the page shows out of the browser (through WebRTC, a resource hint, or a host

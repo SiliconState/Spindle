@@ -30,7 +30,8 @@ NINJA_SHA256=6f98805688d19672bd699fbbfa2c2cf0fc054ac3df1f0e6a47664d963d530255
 # shared with its threads), bulk memory, and setjmp/longjmp lowered by LLVM.
 WASM_CFLAGS="-matomics -mbulk-memory -mllvm -wasm-enable-sjlj"
 
-fetch() { curl -fsSL --retry 3 -o "$2" "$1"; }
+# A transfer that gives no byte for a minute is ended and tried again: none waits for good.
+fetch() { curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"; }
 check() { echo "$2  $1" | sha256sum -c --quiet -; }
 export PATH="$tools/bin:/usr/local/bin:/usr/bin:/bin"
 jobs=$(nproc)

@@ -53,6 +53,8 @@ const key = `sk-scripted-${randomBytes(8).toString('hex')}`;
 
 const replies = [];
 let seen = 0;
+/** The body of the newest request to the provider. */
+let lastAsked = '';
 const server = http.createServer(async (request, response) => {
   if (request.method === 'GET' && request.url === '/page.html') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -63,6 +65,7 @@ const server = http.createServer(async (request, response) => {
     const parts = [];
     for await (const part of request) parts.push(part);
     seen += 1;
+    lastAsked = Buffer.concat(parts).toString();
     let reply = replies.shift() ?? { content: '(script ended)' };
     if (reply.after) {
       await reply.after;
@@ -84,13 +87,16 @@ const pageUrl = `http://127.0.0.1:${port}/page.html`;
 
 function sse(reply) {
   const deltas = [
+    // Reasoning first, as a local server streams it (kept only by a thread that shows thinking).
+    ...(reply.thought ? [{ reasoning_content: reply.thought }] : []),
     ...(reply.content != null ? [{ content: reply.content }] : []),
     ...(reply.call ? [{ tool_calls: [{ index: 0, id: `call_${seen}`, type: 'function', function: { name: reply.call[0], arguments: JSON.stringify(reply.call[1]) } }] }] : []),
   ];
   const chunks = [
     ...deltas.map((delta) => ({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: null }] })),
     { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: reply.call ? 'tool_calls' : 'stop' }] },
-    { id: 'c', object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+    // (What the provider counted: little, unless the reply says its own.)
+    { id: 'c', object: 'chat.completion.chunk', choices: [], usage: reply.usage ?? { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
   ];
   return `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`;
 }
@@ -203,6 +209,15 @@ const send = (method, params = {}) => browser.send(method, params, panel.session
 await panel.size(420, 900);
 await panel.until('globalThis.spindlePanel?.engine', { timeout: 60_000, what: 'the engine' });
 
+// A first run: no provider is set up, so the welcome text offers the ways to give Spindle
+// a model, each the one Settings has (a sign-in where the catalog has one, a model on
+// this computer, a key), and no starters yet.
+const firstRun = await panel.until(`(() => { const start = document.querySelector('#start'); return start && !start.hidden ? { ways: [...start.querySelectorAll('button')].filter((button) => !button.hidden).map((button) => button.id), signin: document.querySelector('#start-signin-label').textContent, starters: !document.querySelector('#starters').hidden } : null; })()`, { what: 'the first run\'s ways in' });
+await panel.screenshot(join(shots, 'first-run.png'));
+await panel.click('#start-key');
+const keyWay = await panel.until(`document.querySelector('#settings-dialog').open ? { note: document.querySelector('#settings-note').textContent, providers: document.querySelector('[data-fold="providers"]').open } : null`, { what: 'Settings from the first run' });
+await panel.click('#settings-dialog [data-close]');
+
 // The provider, its key, page reading and actions, as the user sets them.
 say('the panel is up; the provider');
 await panel.files('#catalog-file', [catalogFile]);
@@ -223,6 +238,22 @@ await panel.click('#model-chip');
 await panel.click('#model-provider .picker-field');
 await panel.click('#model-provider [role="option"][data-value="scripted"]');
 await panel.click('#model-apply');
+
+// Set up: the ways in give place to things to try, each put in the box to change or send.
+const starters = await panel.until(`(() => { const box = document.querySelector('#starters'); return !box.hidden && document.querySelector('#start').hidden ? [...box.querySelectorAll('.starter')].map((button) => button.textContent) : null; })()`, { what: 'the starters once a provider is set up' });
+await panel.click('#starters .starter');
+const started = await panel.eval(`({ box: document.querySelector('#prompt').value, focused: document.activeElement?.id })`);
+await panel.screenshot(join(shots, 'first-run-starters.png'));
+await panel.eval(`(() => { const box = document.querySelector('#prompt'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+check('a first run offers the ways to give it a model (each the one Settings has), then things to try that go in the box', () => {
+  assert.deepEqual(firstRun.ways.filter((id) => id !== 'start-signin'), ['start-local', 'start-key']);
+  if (firstRun.ways.includes('start-signin')) assert.match(firstRun.signin, /^Sign in (with ChatGPT|to .+)$/);
+  assert.equal(firstRun.starters, false, 'nothing to try before a model is there');
+  assert.deepEqual(keyWay, { note: "Add a provider's key, or sign in, to begin.", providers: true });
+  assert.equal(starters.length, 3);
+  assert.match(started.box, /^Write a Python script/);
+  assert.equal(started.focused, 'prompt');
+});
 
 say('set up');
 const tab = await panel.eval(`chrome.tabs.query({ url: ${JSON.stringify(pageUrl)} }).then((tabs) => tabs[0]?.id)`);
@@ -489,6 +520,344 @@ check("Settings shows the wasm Linux's state beside v86's", () => {
   assert.ok(linuxFacts, 'the wasm Linux row shows');
   assert.match(linuxFacts.wasm, /^running/, JSON.stringify(linuxFacts));
 });
+// A turn pauses after as many model requests as its thread says: 1,000 unless the thread
+// says another number, or none. The number is folded under the spend limit on the model
+// page (for new threads here: 30). At the pause the panel says it is one (nothing failed)
+// and offers Continue, and Continue without pausing again; no Retry (there is no request
+// to send again) and no Take back (it would undo the turn). Its row under "Needs you"
+// says so. Continued without pausing again, the turn goes past where it paused to its
+// end, and the thread's number is then none.
+{
+  await panel.click('#home');
+  await panel.until(`document.body.dataset.view === 'home' || null`, { what: 'home' });
+  await panel.click('#model-chip');
+  await panel.until(`document.querySelector('#model-dialog').open && !document.querySelector('#steps-fold').hidden || null`, { what: 'the model page for new threads' });
+  const folded = await panel.eval(`({ open: document.querySelector('#steps-fold').open, says: document.querySelector('#steps-summary').textContent, field: document.querySelector('#model-steps').value })`);
+  await panel.click('#steps-summary');
+  await panel.eval(`(() => { const field = document.querySelector('#model-steps'); field.value = '30'; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const typed = await panel.eval(`({ open: document.querySelector('#steps-fold').open, says: document.querySelector('#steps-summary').textContent })`);
+  await panel.eval(`document.querySelector('#budget-field').scrollIntoView({ block: 'center' })`);
+  await shot('step-limit-field');
+  await panel.click('#model-apply');
+  await panel.until(`!document.querySelector('#model-dialog').open || null`, { what: 'the model page saved' });
+  replies.length = 0;
+  for (let n = 0; n < 200; n++) replies.push(call('read_file', { path: `notes/${n}.txt` }));
+  const before = await panel.eval('spindlePanel.current');
+  const seenBefore = seen;
+  await panel.type('#prompt', 'Read every note, one at a time.');
+  await panel.click('#send');
+  const thread = await panel.until(`spindlePanel.current !== ${JSON.stringify(before)} && spindlePanel.current`, { what: 'the long thread' });
+  const stateOf = `spindlePanel.threads.get(${JSON.stringify(thread)})?.state`;
+  await panel.until(`${stateOf} === 'running' || null`, { timeout: 30_000 }).catch(() => {});
+  const stopped = await panel.until(`${stateOf} !== 'running' ? ${stateOf} : null`, { timeout: 300_000, what: 'the turn to reach its step limit' });
+  const made = seen - seenBefore;
+  const paused = await panel.until(`(() => {
+    const notice = document.querySelector('#notice');
+    if (notice.hidden) return null;
+    return {
+      note: spindlePanel.threads.get(${JSON.stringify(thread)}).note,
+      phase: document.querySelector('#phase').textContent,
+      notice: notice.textContent,
+      warning: notice.classList.contains('warning'),
+      resume: !document.querySelector('#resume').hidden,
+      free: !document.querySelector('#resume-free').hidden,
+      retry: !document.querySelector('#retry').hidden,
+      takeback: !document.querySelector('#takeback').hidden,
+    };
+  })()`, { timeout: 15_000, what: 'the notice of the pause' });
+  await shot('step-limit-paused');
+  await panel.click('#home');
+  const row = await panel.until(`(() => { const row = document.querySelector('#threads .thread-row[data-id="${thread}"]'); return row ? row.textContent : null; })()`, { what: "the paused thread's row" });
+  await panel.click(`#threads .thread-row[data-id="${thread}"]`);
+  await panel.until(`spindlePanel.current === ${JSON.stringify(thread)} && !document.querySelector('#resume-free').hidden || null`, { what: 'the paused thread open again' });
+  // Continued without pausing again: 80 more requests (past another 30, and another), then its answer.
+  replies.length = 0;
+  for (let n = 0; n < 80; n++) replies.push(call('read_file', { path: `more/${n}.txt` }));
+  replies.push({ content: 'Read them all.' });
+  await panel.click('#resume-free');
+  await panel.until(`${stateOf} === 'running' || null`, { timeout: 30_000 }).catch(() => {});
+  const ended = await panel.until(`${stateOf} !== 'running' ? ${stateOf} : null`, { timeout: 300_000, what: 'the continued turn to end' });
+  const answer = await panel.eval(`[...document.querySelectorAll('#history .message.assistant')].at(-1)?.innerText ?? ''`);
+  // The thread's own number now, as its model page has it.
+  await panel.click('#model-chip');
+  const after = await panel.until(`(() => { const fold = document.querySelector('#steps-fold'); return document.querySelector('#model-dialog').open && !fold.hidden ? { says: document.querySelector('#steps-summary').textContent, field: document.querySelector('#model-steps').value } : null; })()`, { what: "the thread's model page" });
+  await panel.click('#model-dialog [data-close]');
+  // New threads pause where threads do again (the choice made above taken back).
+  await panel.click('#home');
+  await panel.until(`document.body.dataset.view === 'home' || null`, { what: 'home' });
+  await panel.click('#model-chip');
+  await panel.until(`document.querySelector('#model-dialog').open && !document.querySelector('#steps-fold').hidden || null`, { what: 'the model page for new threads' });
+  await panel.eval(`(() => { const field = document.querySelector('#model-steps'); field.value = ''; field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+  const cleared = await panel.eval(`document.querySelector('#steps-summary').textContent`);
+  await panel.click('#model-apply');
+  await panel.until(`!document.querySelector('#model-dialog').open || null`, { what: 'the model page saved' });
+  const kept = await panel.eval(`JSON.parse(localStorage.getItem('spindle-new') || '{}').max_steps ?? null`);
+  check('a turn pauses at its thread\'s step limit (1,000 unless set, folded under the spend limit): said as a pause with Continue and Continue without pausing again, its row under Needs you says so, and continued so it runs to its end with the thread\'s number then none', () => {
+    assert.deepEqual(folded, { open: false, says: 'A turn pauses after 1,000 model requests', field: '1000' }, 'new threads: a thousand, folded away');
+    assert.deepEqual(typed, { open: true, says: 'A turn pauses after 30 model requests' });
+    assert.equal(stopped, 'stopped');
+    assert.equal(made, 30, 'one turn made its limit of model requests, no more');
+    assert.match(paused.note ?? '', /^stopped: step limit reached \(the turn pauses every 30 model requests; nothing failed, and continuing it goes on\)$/);
+    assert.equal(paused.phase, 'Paused at its step limit');
+    assert.match(paused.notice, /^Nothing failed: this turn paused for you to look, as it does every 30 model requests, since [\s\S]*Continue gives it 30 more; or it goes on without pausing again\. The number is this thread’s, under Spend limit on the model page\.$/, paused.notice);
+    assert.equal(paused.warning, false, 'not said as a failure');
+    assert.deepEqual([paused.resume, paused.free, paused.retry, paused.takeback], [true, true, false, false], 'Continue, and Continue without pausing again');
+    assert.match(row, /Paused at its step limit: continue/, row);
+    assert.equal(ended, 'idle', `after Continue: ${ended}`);
+    assert.match(answer, /Read them all\./);
+    assert.equal(seen - seenBefore, 30 + 81, 'it went on to its end without another pause');
+    assert.deepEqual(after, { says: 'A turn never pauses, however many model requests it makes', field: '0' }, "the thread's number is none now");
+    assert.equal(cleared, 'A turn pauses after 1,000 model requests');
+    assert.equal(kept, null, "the engine's own number is not kept as a choice");
+  });
+}
+// The model's thinking shows only in a thread that asks for it (its menu, "Show thinking";
+// off unless turned on). Off, a reply that reasoned draws nothing more and nothing of the
+// reasoning is kept. On, a reply has a quiet "Thought" line that opens above it, a step's
+// card shows what led to it when opened (as it runs too, and all of it with its full input
+// and output), and what a reply reasoned before the switch stays unseen: it was not
+// kept. "Save the transcript" gives the thread whole as a Markdown file, the thinking with
+// what it led to. Turned off again, nothing of it is drawn.
+{
+  await panel.click('#home');
+  await panel.until(`document.body.dataset.view === 'home' || null`, { what: 'home' });
+  replies.length = 0;
+  replies.push({ thought: 'Unseen: this thread does not show thinking yet.', content: 'First answer.' });
+  const before = await panel.eval('spindlePanel.current');
+  await panel.type('#prompt', 'Say something first.');
+  await panel.click('#send');
+  const thread = await panel.until(`spindlePanel.current !== ${JSON.stringify(before)} && spindlePanel.current`, { what: 'the thinking thread' });
+  const stateOf = `spindlePanel.threads.get(${JSON.stringify(thread)})?.state`;
+  const idle = (what) => panel.until(`${stateOf} === 'idle' && [...document.querySelectorAll('#history .message.assistant')].at(-1)?.innerText || null`, { timeout: 120_000, what });
+  await idle('its first answer');
+  const drawn = `document.querySelectorAll('#history .thought, #history .tool-thought').length`;
+  const off = await panel.eval(drawn);
+  // (From its first reply the gauge says what the thread holds, quietly while it has room.)
+  const gaugeBefore = await panel.until(`(() => { const chip = document.querySelector('#context-chip'); return chip.hidden ? null : { words: chip.textContent, near: chip.classList.contains('near') }; })()`, { timeout: 15_000, what: 'the context gauge after the first reply' });
+  const menu = async () => {
+    await panel.click('#title-button');
+    return panel.until(`document.querySelector('#thread-dialog').open ? { label: document.querySelector('#menu-thinking-label').textContent, pressed: document.querySelector('#menu-thinking').getAttribute('aria-pressed'), hidden: document.querySelector('#menu-thinking').hidden, transcript: !document.querySelector('#menu-transcript').hidden } : null`, { what: 'the thread menu' });
+  };
+  const toastOf = (words) => panel.until(`(() => { const toast = document.querySelector('#toast'); return !toast.hidden && toast.textContent.includes(${JSON.stringify(words)}) ? toast.textContent : null; })()`, { what: `the toast "${words}"` });
+  const menuOff = await menu();
+  await panel.click('#menu-thinking');
+  const saidOn = await toastOf('Thinking shows');
+  const stillNone = await panel.until(`${stateOf} === 'idle' && document.querySelector('#history .message.assistant') ? { n: ${drawn} } : null`, { what: 'the thread drawn again' });
+  // A turn with a step and an answer; the answer held back, so the step shows while it runs.
+  let release;
+  const gate = new Promise((done) => { release = done; });
+  replies.push({ thought: 'I should read the notes first.\nThen say what they hold.', call: ['read_file', { path: 'notes.txt' }] });
+  // (Its request counted as nine tenths of the model's window: the gauge beside the model shows.)
+  replies.push({ after: gate, then: { thought: 'No such file. Say so.', content: 'There are no notes.', usage: { prompt_tokens: 350_000, completion_tokens: 10_000, total_tokens: 360_000 } } });
+  await panel.type('#prompt', 'Read the notes.');
+  await panel.click('#send');
+  // As it runs: the step's card, opened, has the thought that led to it.
+  const cardOf = `[...document.querySelectorAll('#history .tool[data-tool="read_file"]')].at(-1)`;
+  await panel.until(`${cardOf}?.thought ? (${cardOf}.open = true) : null`, { timeout: 60_000, what: 'the running step with its thought' });
+  const live = await panel.until(`(() => { const card = ${cardOf}; const line = card.querySelector('.tool-thought'); return line ? { line: line.textContent, eye: card.querySelector('.tool-actions [aria-expanded]').title, running: ${stateOf} } : null; })()`, { what: "the live step's thought" });
+  release();
+  await idle('the answer after the step');
+  // Ended and drawn from its history: the same card, and the reply's own line.
+  await panel.until(`${cardOf} && !${cardOf}.classList.contains('running') ? (${cardOf}.open = true) : null`, { what: 'the step, settled' });
+  await panel.until(`${cardOf}.querySelector('.tool-thought') || null`, { what: "the settled step's thought" });
+  await panel.eval(`${cardOf}.querySelector('.tool-actions [aria-expanded]').click()`);
+  const step = await panel.eval(`(() => { const card = ${cardOf}; return { line: card.querySelector('.tool-thought').textContent, all: card.querySelector('.tool-full .thought-full pre.thought')?.textContent, first: card.querySelector('.tool-full').firstElementChild.className, eye: card.querySelector('.tool-actions [aria-expanded]').title }; })()`);
+  const replyOf = `[...document.querySelectorAll('#history .message-wrap.assistant')].at(-1)`;
+  const folded = await panel.eval(`(() => { const thought = ${replyOf}.querySelector('details.thought'); return thought ? { open: thought.open, head: thought.querySelector('summary').textContent, filled: Boolean(thought.querySelector('.thought-text')), above: thought.nextElementSibling?.classList.contains('message') } : null; })()`);
+  await panel.click(`#history .message-wrap.assistant:last-of-type details.thought > summary`).catch(() => panel.eval(`${replyOf}.querySelector('details.thought > summary').click()`));
+  const opened = await panel.until(`${replyOf}.querySelector('details.thought .thought-text')?.textContent || null`, { what: "the reply's thought, opened" });
+  const shown = await panel.eval(`({ thoughts: document.querySelectorAll('#history details.thought').length, first: document.querySelector('#history .message-wrap.assistant').querySelector('.thought') !== null })`);
+  const gauge = await panel.until(`(() => { const chip = document.querySelector('#context-chip'); return chip.hidden ? null : { words: chip.textContent, near: chip.classList.contains('near'), said: chip.getAttribute('aria-label') }; })()`, { timeout: 15_000, what: 'the context gauge' });
+  await shot('thinking-shown');
+  // The gauge asks before it compacts; said yes, a thread with this little to fold is
+  // told so and left as it was (the model page has the same, as a line).
+  await panel.click('#context-chip');
+  const gaugeAsks = await panel.until(`document.querySelector('#confirm-dialog').open ? { title: document.querySelector('#confirm-title').textContent, yes: document.querySelector('#confirm-yes').textContent } : null`, { what: 'the question before compacting' });
+  const gaugeSays = await panel.eval(`document.querySelector('#confirm-dialog').innerText`);
+  await panel.click('#confirm-yes');
+  const tooLittle = await toastOf('too little history to compact');
+  const stateAfter = await panel.eval(stateOf);
+  await panel.click('#model-chip');
+  // The model page says the same in words, the link after them: in the line, and not
+  // stretched across the row with its words in the middle (as it first was).
+  const compactLine = await panel.until(`(() => {
+    const line = document.querySelector('#context-line');
+    const link = document.querySelector('#compact-now');
+    const now = document.querySelector('#context-now');
+    if (!document.querySelector('#model-dialog').open || line.hidden || !now.textContent) return null;
+    line.scrollIntoView({ block: 'center' });
+    const [row, said, at] = [line, now, link].map((part) => part.getBoundingClientRect());
+    return { hidden: link.hidden, words: link.textContent, now: now.textContent, near: line.classList.contains('near'), ring: line.querySelector('.context-ring').getBoundingClientRect().left - row.left < 2, within: at.left >= row.left - 1 && at.right <= row.right + 1 && at.top >= said.top - 1, narrow: at.width < row.width / 2 };
+  })()`, { what: 'the model page with what the thread holds' });
+  await shot('model-page-context');
+  await panel.click('#model-dialog [data-close]');
+  // The thread whole, as a file.
+  const menuOn = await menu();
+  const saved = browser.nextDownload();
+  await panel.click('#menu-transcript');
+  const file = await saved;
+  const transcript = fs.readFileSync(file.path, 'utf8');
+  await toastOf('Saved the transcript');
+  // Off again: nothing of it drawn.
+  await menu();
+  await panel.click('#menu-thinking');
+  const saidOff = await toastOf('Thinking is hidden');
+  const hidden = await panel.until(`${stateOf} === 'idle' && document.querySelector('#history .message.assistant') ? { n: ${drawn}, answers: document.querySelectorAll('#history .message.assistant').length } : null`, { what: 'the thread drawn without thinking' });
+  const menuAgain = await menu();
+  await panel.click('#thread-dialog [data-close]');
+  check("thinking shows only in a thread that asks for it: off, nothing of it is drawn or kept; on, a reply's quiet Thought line and a step's thought when opened (live too); the transcript saves the thread whole", () => {
+    assert.equal(off, 0, 'off: a reply that reasoned draws nothing more');
+    assert.deepEqual(menuOff, { label: 'Show thinking', pressed: 'false', hidden: false, transcript: true });
+    assert.match(saidOn, /Thinking shows above replies and in opened steps\..*your own server.*kept with the thread/);
+    assert.equal(stillNone.n, 0, 'what was reasoned before the switch was not kept');
+    assert.equal(live.line, 'ThoughtI should read the notes first.', 'the running step shows the first line of its thought');
+    assert.equal(live.eye, 'Show all of its thinking, input and output');
+    assert.equal(live.running, 'running', 'seen while the turn ran');
+    assert.equal(step.line, 'ThoughtI should read the notes first.');
+    assert.equal(step.all, 'I should read the notes first.\nThen say what they hold.');
+    assert.match(step.first, /thought-full/, 'all of it comes first among its full input and output');
+    assert.equal(step.eye, 'Hide its full thinking, input and output');
+    assert.deepEqual(folded, { open: false, head: 'Thought', filled: false, above: true }, 'a quiet line above the reply, shut and empty until opened');
+    assert.equal(opened, 'No such file. Say so.');
+    assert.deepEqual(shown, { thoughts: 1, first: false }, 'only the reply made while thinking was shown has one');
+    assert.deepEqual(menuOn, { label: 'Hide thinking', pressed: 'true', hidden: false, transcript: true });
+    assert.match(file.name ?? '', /\.md$/);
+    assert.match(transcript, /^# .+\n/);
+    for (const part of ['## You\n\nSay something first.', 'First answer.', '## You\n\nRead the notes.', '> **Thought**\n>\n> I should read the notes first.\n> Then say what they hold.', '**Step: read_file**\n\n```json\n{"path":"notes.txt"}\n```', '*Result of read_file, failed', '> No such file. Say so.', 'There are no notes.']) {
+      assert.ok(transcript.includes(part), `the transcript holds ${JSON.stringify(part)}:\n${transcript}`);
+    }
+    assert.ok(!transcript.includes('Unseen'), 'thinking from before the switch is not in the thread');
+    assert.ok(transcript.indexOf('I should read the notes first.') < transcript.indexOf('**Step: read_file**'), 'a thought comes before what it led to');
+    assert.match(saidOff, /Thinking is hidden/);
+    assert.deepEqual(hidden, { n: 0, answers: 2 }, 'off again: its answers, and nothing of the thinking');
+    assert.deepEqual(menuAgain, { label: 'Show thinking', pressed: 'false', hidden: false, transcript: true });
+  });
+  check('a gauge beside the model shows what the context holds from the first turn, in the danger colour near full, saying what was counted; clicked, it asks before compacting with the same said, and a thread with too little to fold is told so and left as it was; the model page says it in a line, the link after the words', () => {
+    assert.match(gaugeBefore.words, /^\d{1,2}%$/, 'room to spare: a small share');
+    assert.ok(Number.parseInt(gaugeBefore.words, 10) >= 1 && Number.parseInt(gaugeBefore.words, 10) < 50, gaugeBefore.words);
+    assert.equal(gaugeBefore.near, false);
+    assert.equal(gauge.words, '90%');
+    assert.equal(gauge.near, true);
+    assert.match(gauge.said, /^Context 90% full: at its last reply the provider counted 360K tokens of the model's 400K; its history is at \d+% of where it compacts$/);
+    assert.deepEqual(gaugeAsks, { title: 'Compact the history now?', yes: 'Compact now' });
+    assert.match(gaugeSays, /Context 90% full: at its last reply the provider counted 360K tokens of the model's 400K; its history is at \d+% of where it compacts\. Long tool results of earlier steps are cleared where that alone makes room; otherwise earlier messages are folded into a summary the model writes/);
+    assert.match(tooLittle, /there is too little history to compact/);
+    assert.equal(stateAfter, 'idle', 'refused, the thread is as it was');
+    assert.match(compactLine.now, /^Now 360K of 400K tokens at its last reply, \d+% of the way to compacting\.$/);
+    assert.deepEqual({ ...compactLine, now: null }, { hidden: false, words: 'Compact now', now: null, near: true, ring: true, within: true, narrow: true });
+  });
+}
+// Compacting on request: a thread at rest, far from full, is compacted when its user asks
+// (the model page's "Compact now"; the gauge's click asks the same question).
+// One request goes to the model, for the summary; the thread shows it working and then
+// the summary in the earlier messages' place, which still open above it; the next message
+// goes on from the summary.
+{
+  await panel.click('#home');
+  await panel.until(`document.body.dataset.view === 'home' || null`, { what: 'home' });
+  replies.length = 0;
+  const long = (tag) => `${tag} part. ${'lorem ipsum dolor sit amet '.repeat(1200)}`;
+  // (The fourth reply's request counted at over half the model's window: the gauge says
+  // so, and must not go on saying so once the history it counted is compacted.)
+  for (const tag of ['First', 'Second', 'Third', 'Fourth']) replies.push({ content: long(tag), ...(tag === 'Fourth' && { usage: { prompt_tokens: 200_000, completion_tokens: 10_000, total_tokens: 210_000 } }) });
+  const before = await panel.eval('spindlePanel.current');
+  await panel.type('#prompt', 'Tell me part one.');
+  await panel.click('#send');
+  const thread = await panel.until(`spindlePanel.current !== ${JSON.stringify(before)} && spindlePanel.current`, { what: 'the thread to compact' });
+  const stateOf = `spindlePanel.threads.get(${JSON.stringify(thread)})?.state`;
+  const answers = (n) => panel.until(`${stateOf} === 'idle' && document.querySelectorAll('#history .message.assistant').length >= ${n} || null`, { timeout: 120_000, what: `answer ${n}` });
+  await answers(1);
+  for (const [n, part] of [[2, 'two'], [3, 'three'], [4, 'four']]) {
+    await panel.type('#prompt', `Tell me part ${part}.`);
+    await panel.click('#send');
+    await answers(n);
+  }
+  const seenBefore = seen;
+  const gaugeOf = `(() => { const chip = document.querySelector('#context-chip'); return chip.hidden ? null : { percent: Number.parseInt(chip.textContent, 10), said: chip.getAttribute('aria-label') }; })()`;
+  const gaugeFull = await panel.until(`(() => { const gauge = ${gaugeOf}; return gauge && /provider counted 210K/.test(gauge.said) ? gauge : null; })()`, { timeout: 15_000, what: 'the gauge with the fourth reply counted' });
+  replies.push({ content: 'SUMMARY: four long parts were told, one for each message.' });
+  await panel.click('#model-chip');
+  await panel.until(`document.querySelector('#model-dialog').open && !document.querySelector('#compact-now').hidden || null`, { what: 'the model page with its compact line' });
+  await panel.click('#compact-now');
+  const asks = await panel.until(`document.querySelector('#confirm-dialog').open ? { title: document.querySelector('#confirm-title').textContent, model: document.querySelector('#model-dialog').open } : null`, { what: 'the question before compacting' });
+  await panel.click('#confirm-yes');
+  const told = await panel.until(`(() => { const toast = document.querySelector('#toast'); return !toast.hidden && toast.textContent.includes('History compacted') ? toast.textContent : null; })()`, { timeout: 120_000, what: 'the compaction said' });
+  const compacted = await panel.until(`(() => {
+    const notice = document.querySelector('#history .notice.compacted');
+    if (${stateOf} !== 'idle' || !notice) return null;
+    return { summary: notice.querySelector('.summary-text')?.textContent ?? '', earlier: [...notice.querySelectorAll('button')].some((button) => /Show the earlier messages/.test(button.textContent)), first: document.querySelector('#history').firstElementChild === notice || document.querySelector('#history').firstElementChild.contains(notice) };
+  })()`, { timeout: 30_000, what: 'the thread drawn from its summary' });
+  const requests = seen - seenBefore;
+  const summaryAsked = /You summarize the earlier part/.test(lastAsked) && lastAsked.includes('First part.');
+  // The gauge at once: the count of the reply before the compaction is not shown as
+  // what the thread holds now; its history's share alone is, and it is less.
+  const gaugeAfter = await panel.until(`(() => { const gauge = ${gaugeOf}; return gauge && !/provider counted/.test(gauge.said) ? gauge : null; })()`, { timeout: 15_000, what: 'the gauge after the compaction' });
+  await shot('compacted-on-request');
+  // The next message goes on from the summary: its request holds it, not the first part.
+  replies.push({ content: 'Going on from the summary.' });
+  await panel.type('#prompt', 'And now?');
+  await panel.click('#send');
+  await panel.until(`${stateOf} === 'idle' && [...document.querySelectorAll('#history .message.assistant')].at(-1)?.innerText.includes('Going on from the summary') || null`, { timeout: 120_000, what: 'the answer after the compaction' });
+  // (A summary this short keeps a plain record of what it replaced beside it, which
+  // quotes each part's opening words: the part itself, whole, is what must be gone.)
+  const next = { summary: lastAsked.includes('SUMMARY: four long parts'), first: lastAsked.includes(long('First').trim()), newest: lastAsked.includes(long('Fourth').trim()) };
+  check('a thread at rest compacts when asked: one request for the summary, the summary in the earlier messages\' place (they still open above it), the gauge at once showing less (never the count from before), and the next message goes on from it', () => {
+    assert.deepEqual(asks, { title: 'Compact the history now?', model: false });
+    assert.match(told, /History compacted\. The thread says what was cleared or folded\./);
+    assert.equal(requests, 1, 'one request to the model: the summary');
+    assert.ok(summaryAsked, 'it asked for a summary of the history, the first part in it');
+    assert.match(compacted.summary, /SUMMARY: four long parts were told/);
+    assert.equal(compacted.earlier, true, 'the earlier messages still open');
+    assert.match(gaugeFull.said, /^Context \d+% full: at its last reply the provider counted 210K tokens of the model's 400K; its history is at \d+% of where it compacts$/);
+    assert.ok(gaugeFull.percent >= 53, `over half by the provider's count: ${gaugeFull.percent}%`);
+    assert.match(gaugeAfter.said, /^Context \d+% full: its history is at \d+% of where it compacts$/, 'compacted: no count from before it');
+    assert.ok(gaugeAfter.percent < gaugeFull.percent, `${gaugeFull.percent}% then ${gaugeAfter.percent}%`);
+    assert.deepEqual(next, { summary: true, first: false, newest: true }, 'the next request reads the summary and the newest part, not what the summary took the place of');
+  });
+}
+// A reply as it streams is drawn from its first part that changed, the parts before it
+// left on the page: at every step it must read as the whole drawn fresh would. (A long
+// document of every kind of block, in pieces of uneven size; some of what arrives turns
+// what came before into something else: a table's second row, a list going on, a fence
+// closing.)
+{
+  const unit = '# Title\n\nA paragraph with **bold**, `code` and a [link](https://example.com).\n\n- one\n- two\n  - nested\n\n1. first\n2. second\n\n```js\nconst a = 1 < 2;\n```\n\n| a | b |\n| --- | ---: |\n| 1 | 2 |\n| 3 | 4 |\n\n> quoted\n> twice\n\n---\n\nLast words.\n\n';
+  const drawn = await panel.eval(`(async () => {
+    const { markdown } = await import('./text.js');
+    const { mdNodes, mdRedraw } = await import('./markdown.mjs');
+    const unit = ${JSON.stringify(unit)};
+    const text = unit.repeat(6);
+    const live = document.createElement('div');
+    let parts;
+    let seed = 12345;
+    const next = (below) => (seed = (seed * 1103515245 + 12345) % 2147483648) % below;
+    let wrong = null;
+    let steps = 0;
+    let kept = 0;
+    for (let at = 0; at < text.length && !wrong;) {
+      at = Math.min(text.length, at + 1 + next(40));
+      const before = [...live.childNodes];
+      parts = mdRedraw(live, markdown(text.slice(0, at)), parts);
+      kept += before.filter((node, k) => live.childNodes[k] === node).length;
+      const fresh = mdNodes(document.createElement('div'), markdown(text.slice(0, at)));
+      if (live.innerHTML !== fresh.innerHTML) wrong = { at, live: live.innerHTML.slice(-300), fresh: fresh.innerHTML.slice(-300) };
+      steps += 1;
+    }
+    // Taken back whole (a reply withdrawn), then drawn again.
+    parts = mdRedraw(live, markdown(''), parts);
+    const emptied = live.childNodes.length;
+    parts = mdRedraw(live, markdown(text), parts);
+    const again = live.innerHTML === mdNodes(document.createElement('div'), markdown(text)).innerHTML;
+    return { wrong, steps, kept, blocks: live.childNodes.length, emptied, again };
+  })()`);
+  check('a streaming reply is drawn from its first part that changed, and reads at every step as the whole drawn fresh', () => {
+    assert.equal(drawn.wrong, null, JSON.stringify(drawn.wrong));
+    assert.ok(drawn.steps > 80 && drawn.blocks > 40, JSON.stringify(drawn));
+    assert.ok(drawn.kept > drawn.steps * 10, `most of what was on the page stayed there from step to step: ${JSON.stringify(drawn)}`);
+    assert.equal(drawn.emptied, 0);
+    assert.equal(drawn.again, true);
+  });
+}
 check('nothing on the panel\'s console', () => {
   assert.deepEqual(panelSaid.filter((line) => !/favicon|ResizeObserver/.test(line)), []);
 });

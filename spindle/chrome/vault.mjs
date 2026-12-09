@@ -156,6 +156,21 @@ const renewing = new Map();
  * a time (callers meanwhile get its result). Before returning, the current record is
  * rechecked: removed secrets stay absent, replacements win, and locked keys refuse. */
 export async function secret(provider, renew) {
+  return kept(providers(provider), renew);
+}
+
+/** A name a provider may have among the records: any but the vault's own (the host's
+ * token, a site's secret headers, which begin with a colon). A provider list from
+ * elsewhere that names one so would otherwise be given that record as its key. */
+function providers(name) {
+  if (typeof name !== 'string' || !name || name.startsWith(':')) {
+    throw new VaultError('invalid', `${JSON.stringify(name)} is no provider's name: one cannot begin with a colon`);
+  }
+  return name;
+}
+
+/** `secret`, of any record (a provider's, or one of the vault's own by its name). */
+async function kept(provider, renew) {
   const result = await exclusive(async () => {
     const record = await read('keys', provider);
     if (record === undefined) return {};
@@ -203,6 +218,7 @@ function replaced(provider) {
  * once it resolves. */
 export function keep(provider, secret) {
   return exclusive(async () => {
+    providers(provider);
     await writeTogether([['keys', provider, await seal(await usable(), provider, secret)]], 'strict');
     replaced(provider);
   });
@@ -213,6 +229,7 @@ export function keep(provider, secret) {
  * stays as it is now. */
 export function rebind(provider, held, extra) {
   return exclusive(async () => {
+    providers(provider);
     const record = await read('keys', provider);
     if (record === undefined) return false;
     const key = await usable();
@@ -226,6 +243,7 @@ export function rebind(provider, held, extra) {
 
 export function forget(provider) {
   return exclusive(async () => {
+    providers(provider);
     await writeTogether([['keys', provider, undefined]]);
     replaced(provider);
   });
@@ -233,7 +251,7 @@ export function forget(provider) {
 
 /** The host's token, or undefined (`locked` thrown while a passphrase vault is). */
 export async function hostToken() {
-  return (await secret(HOST))?.token;
+  return (await kept(HOST))?.token;
 }
 
 /** Keeps the host's token sealed, `also` (writeTogether changes) in the same transaction. */
@@ -249,7 +267,7 @@ export function forgetHost(also = []) {
  * they were saved for, and each header's value), or undefined (`locked` thrown while a
  * passphrase vault is). */
 export function siteSecret(name) {
-  return secret(`${SITE}${name}`);
+  return kept(`${SITE}${name}`);
 }
 
 /** Keeps site `name`'s secret headers (`{url, headers}`) sealed, `also` (writeTogether
@@ -332,6 +350,64 @@ export function unprotect(passphrase) {
     const key = await newKey(false);
     await writeTogether([...(await resealed(from, key)), ['kv', 'vault', { version: 1, mode: 'device', key }]]);
     current = key;
+  });
+}
+
+const base64 = (bytes) => btoa(Array.from(new Uint8Array(bytes), (byte) => String.fromCharCode(byte)).join(''));
+const UNREAD = () => new VaultError('invalid', 'the keys in this backup are not in a form Spindle reads');
+const unbase64 = (text) => {
+  try {
+    return Uint8Array.from(atob(String(text ?? '')), (char) => char.charCodeAt(0));
+  } catch {
+    throw UNREAD();
+  }
+};
+
+/** Every saved secret but the host's token, for a backup (a file that leaves this
+ * browser): each re-sealed under a key made for the backup, that key wrapped by
+ * `passphrase` as a passphrase vault's is. Nothing in it reads without the passphrase.
+ * The host's token stays: it names this browser to the host, which another connects to
+ * with a token of its own. */
+export function exportSealed(passphrase) {
+  return exclusive(async () => {
+    checked(passphrase);
+    const from = await usable();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const kek = await wrapping(passphrase, salt, ROUNDS);
+    const key = await newKey(true);
+    const wrapped = await crypto.subtle.wrapKey('raw', key, kek, 'AES-KW');
+    const records = {};
+    for (const [name, record] of await entriesOf('keys')) {
+      if (name === HOST) continue;
+      const sealed = await seal(key, name, await open(from, name, record));
+      records[name] = { kind: sealed.kind, iv: base64(sealed.iv), data: base64(sealed.data) };
+    }
+    return { version: 1, salt: base64(salt), rounds: ROUNDS, wrapped: base64(wrapped), records };
+  });
+}
+
+/** A backup's secrets (`exportSealed`) taken into this vault: opened with `passphrase`
+ * (a wrong one is refused, nothing changed), each kept under its name in place of what
+ * this vault held there, in one transaction. The names taken. */
+export function importSealed(sealed, passphrase) {
+  return exclusive(async () => {
+    const rounds = Number(sealed?.rounds);
+    const records = sealed?.records ?? {};
+    if (sealed?.version !== 1 || !Number.isInteger(rounds) || rounds < 100_000 || rounds > 10_000_000
+      || typeof records !== 'object' || Object.values(records).some((record) => record === null || typeof record !== 'object')) {
+      throw UNREAD();
+    }
+    const key = await unwrapped({ salt: unbase64(sealed.salt), rounds, wrapped: unbase64(sealed.wrapped) }, String(passphrase ?? ''), false);
+    const to = await usable();
+    const changes = [];
+    for (const [name, record] of Object.entries(records)) {
+      if (name === HOST) continue;
+      const secret = await open(key, name, { iv: unbase64(record.iv), data: unbase64(record.data) });
+      changes.push(['keys', name, await seal(to, name, secret)]);
+    }
+    await writeTogether(changes);
+    for (const pending of renewing.values()) pending.changed = true;
+    return changes.map(([, name]) => name);
   });
 }
 

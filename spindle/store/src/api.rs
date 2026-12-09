@@ -334,8 +334,14 @@ fn recovery_with(dir: &Path, probe: bool) -> Result<Value> {
     } else if let Some(Phase::Stopped(stop)) = phase
         && stop != Stop::Complete
     {
+        // A turn its replies halted is asked again from before them (`retry`); the
+        // others go back to a point of the person's choosing.
+        let next = match stop {
+            Stop::RecoveryBudget | Stop::ContentFilter => "retry",
+            _ => "rewind",
+        };
         items.push(
-            json!({"kind": "stop", "outcome": stop_code(stop), "next": "rewind",
+            json!({"kind": "stop", "outcome": stop_code(stop), "next": next,
             "why": agent::stop_text(stop)}),
         );
     }
@@ -442,6 +448,19 @@ pub fn history_at(
     crate::reads::transcript_on(&mut view, revision)
 }
 
+/// The thread's whole conversation as Markdown to read (`reads::transcript_markdown`).
+pub fn transcript_of(dir: &Path, title: Option<&str>, revision: Option<u64>) -> Result<String> {
+    let mut view = view(dir).map_err(|_| no_revision(None))?;
+    crate::reads::transcript_markdown(&mut view, title, revision)
+}
+
+/// Whether `saved`, a transcript once written of this thread, is its own
+/// (`reads::check_record`).
+pub fn check_record_of(dir: &Path, saved: &str) -> Result<crate::reads::Checked> {
+    let mut view = view(dir).map_err(|_| no_revision(None))?;
+    crate::reads::check_record(&mut view, saved)
+}
+
 /// The conversation committed at `revision` (the head when None), in stable form, from
 /// message `from` on.
 pub fn messages_at(dir: &Path, revision: Option<u64>, from: usize) -> Result<Value> {
@@ -528,6 +547,14 @@ mod tests {
                 json!({"type": "model_text_withdrawn"}),
             ),
             (
+                Event::ModelThought { text: "hmm" },
+                json!({"type": "model_thought", "text": "hmm"}),
+            ),
+            (
+                Event::Compacting { before: 4096 },
+                json!({"type": "compacting", "before": 4096}),
+            ),
+            (
                 Event::ToolCall {
                     id: "c1",
                     name: "bash",
@@ -609,5 +636,49 @@ mod tests {
         assert_eq!(value["content"][1], json!({"type": "text", "text": "hi"}));
         assert_eq!(value["content"][2]["type"], "tool_use");
         assert!(!value.to_string().contains("secret-signature"));
+    }
+
+    #[test]
+    fn a_reasoning_items_summary_is_read_and_the_rest_of_it_left_out() {
+        let item = |summary: Value| Block::ResponsesReasoning {
+            item: json!({"type": "reasoning", "id": "rs_1", "encrypted_content": "sealed",
+                "summary": summary}),
+        };
+        let with = item(json!([
+            {"type": "summary_text", "text": " First the files. "},
+            {"type": "summary_text", "text": ""},
+            {"type": "summary_text", "text": "Then the tests."},
+        ]));
+        let without = item(json!([]));
+        let message = Message {
+            role: "assistant".into(),
+            content: vec![
+                with,
+                without.clone(),
+                Block::Thinking {
+                    text: "\nand so on\n".into(),
+                    signature: None,
+                },
+                Block::RedactedThinking {
+                    data: "sealed".into(),
+                },
+                Block::Text { text: "hi".into() },
+            ],
+        };
+        let value = message_json(&message);
+        assert_eq!(
+            value["content"][0],
+            json!({"type": "reasoning", "text": "First the files.\n\nThen the tests."})
+        );
+        assert_eq!(value["content"][1], json!({"type": "reasoning"}));
+        assert!(!value.to_string().contains("sealed"));
+        assert_eq!(
+            crate::protocol::thought_of(&message.content),
+            "First the files.\n\nThen the tests.\n\nand so on"
+        );
+        assert_eq!(
+            crate::protocol::thought_of(&[without, Block::Text { text: "hi".into() }]),
+            ""
+        );
     }
 }

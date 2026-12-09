@@ -24,7 +24,7 @@ import { Workspaces } from '../linux-workspace.mjs';
 import { consoleDevice } from './console.mjs';
 import { entropyDevice } from './entropy.mjs';
 import { bootMachine } from './machine.mjs';
-import { MOUNT_OPTIONS, ninepDevice } from './ninep.mjs';
+import { MOUNT_OPTIONS, closeTop, ninepDevice } from './ninep.mjs';
 
 /** Most output a command returns (the package keeps far less in the transcript). */
 const MAX_OUTPUT = 4 * 1024 * 1024;
@@ -69,6 +69,8 @@ export class WasmLinux {
 
   async boot() {
     this.onStatus('booting');
+    // Whatever made the share (an index, a test's tree), its top is root's alone.
+    closeTop(this.root);
     const listeners = new Set();
     const agent = agentConsole(listeners);
     let ended;
@@ -271,15 +273,18 @@ export class WasmLinux {
       job.sent = true;
       if (job.stopped) job.stopping();
       end = JSON.parse(new TextDecoder().decode(await Promise.race([ended, mine.gone])));
-    } catch {
-      // Stuck (or ended for another command): every command on it ends, then its copy goes.
+    } catch (error) {
+      // Its machine ended by itself (a fault in its kernel, a panic: its end says why),
+      // or stuck (or ended for another command): every command on it ends, then its
+      // copy goes.
+      const why = /^the wasm Linux ended: /.test(error?.message ?? '') ? error.message : '';
       this.end(mine, `stopped answering (command ${id}, ${Math.round((Date.now() - sentAt) / 1000)} s after it went)`);
       await workspaces.drop(copy);
       if (job.stopped) return stopped('the command was stopped');
       // Past its own time it is a timeout (most likely the very runaway that stalled the
       // machine), not a command to run again.
       if (job.sent && Date.now() >= sentAt + job.timeoutS * 1000) return stopped(`the command did not finish within ${job.timeoutS} s`);
-      return { ...stopped('the wasm Linux stopped answering; it was restarted'), restarted: true };
+      return { ...stopped(`${why || 'the wasm Linux stopped answering'}; it was restarted`), restarted: true };
     } finally {
       ended.cancel();
       mine.listeners.delete(collect);

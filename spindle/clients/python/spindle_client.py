@@ -377,6 +377,13 @@ class StdioClient:
             params["expected_head"] = expected_head
         return self.call("retry", **params)
 
+    def compact_history(self, dir, expected_head=None):
+        """Compacts the history now, between turns: it ends as a turn does."""
+        params = {"dir": str(dir)}
+        if expected_head is not None:
+            params["expected_head"] = expected_head
+        return self.call("compact_history", **params)
+
     def rewind(self, dir, revision, expected_head=None):
         params = {"dir": str(dir), "revision": revision}
         if expected_head is not None:
@@ -394,6 +401,10 @@ class StdioClient:
 
     def history(self, dir, revision=None):
         return self.call("history", dir=str(dir), revision=revision)
+
+    def transcript(self, dir, title=None, revision=None):
+        """The whole conversation as Markdown, ending with its record: {"text": ...}."""
+        return self.call("transcript", dir=str(dir), title=title, revision=revision)
 
     def targets(self, dir):
         return self.call("targets", dir=str(dir))["targets"]
@@ -496,14 +507,44 @@ class StdioClient:
         self.close()
 
 
-class HttpClient:
-    """Calls ``spindle serve``'s ``/v1`` routes with a bearer token."""
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect is never followed. urllib would send the request on to wherever it
+    points with its headers, the bearer token among them; a host that answers with one
+    stands behind a sign-in page (an expired or missing Access session, say), and the
+    3xx comes back as a refusal that says so (``_refusal``)."""
 
-    def __init__(self, base_url, token, timeout=60):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class HttpClient:
+    """Calls ``spindle serve``'s ``/v1`` routes with a bearer token.
+
+    ``headers``: more headers for every request, for what stands before the host: a
+    Cloudflare Access service token's ``CF-Access-Client-Id`` and
+    ``CF-Access-Client-Secret``, say. They go to the host's address only: a redirect is
+    never followed, so neither they nor the token reach another."""
+
+    def __init__(self, base_url, token, timeout=60, headers=None):
         self.base = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
+        self.headers = dict(headers or {})
+        for name, value in self.headers.items():
+            if not isinstance(name, str) or not isinstance(value, str) or any(c in name + value for c in "\r\n"):
+                raise SpindleError("invalid", "headers are text without line breaks")
+            if name.lower() in ("authorization", "content-type", "content-length", "host", "last-event-id"):
+                raise SpindleError("invalid", f"the client sets {name} itself")
+        self._opener = urllib.request.build_opener(_NoRedirect)
         self.tools = Tools()
+
+    def _open(self, request):
+        """Opens ``request`` with the token and the client's own headers, following no
+        redirect."""
+        request.add_header("Authorization", f"Bearer {self.token}")
+        for name, value in self.headers.items():
+            request.add_header(name, value)
+        return self._opener.open(request, timeout=self.timeout)
 
     def tool(self, name, description, run, **options):
         """Registers an app tool (see ``Tools``); offer it with
@@ -585,12 +626,11 @@ class HttpClient:
     def _request(self, method, path, body=None, raw=False):
         data = None if body is None else (body if isinstance(body, bytes) else json.dumps(body).encode())
         request = urllib.request.Request(self.base + path, data=data, method=method)
-        request.add_header("Authorization", f"Bearer {self.token}")
         if body is not None:
             binary = isinstance(body, bytes)
             request.add_header("Content-Type", "application/octet-stream" if binary else "application/json")
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+            with self._open(request) as response:
                 payload = response.read()
                 return payload if raw else json.loads(payload)
         except urllib.error.HTTPError as error:
@@ -616,6 +656,10 @@ class HttpClient:
 
     def messages(self, session, revision=None):
         return self._request("GET", f"/v1/sessions/{session}/messages{_revision(revision)}")
+
+    def transcript(self, session):
+        """The whole conversation as Markdown: {"text": ...}."""
+        return self._request("GET", f"/v1/sessions/{session}/transcript")
 
     def files(self, session, revision=None):
         return self._request("GET", f"/v1/sessions/{session}/files{_revision(revision)}")
@@ -657,11 +701,10 @@ class HttpClient:
         ``_heartbeats``, each heartbeat comment also yields ``(None, "heartbeat",
         None)``, so a caller can look up between events.)"""
         request = urllib.request.Request(f"{self.base}/v1/sessions/{session}/events")
-        request.add_header("Authorization", f"Bearer {self.token}")
         if last_event_id:
             request.add_header("Last-Event-ID", last_event_id)
         try:
-            response = urllib.request.urlopen(request, timeout=self.timeout)
+            response = self._open(request)
         except urllib.error.HTTPError as error:
             raise _refusal(error) from None
         with response:
@@ -685,7 +728,19 @@ def _revision(revision):
 
 
 def _refusal(error):
-    """A SpindleError from an HTTP error: the v1 envelope's ``code``, or ``http_N``."""
+    """A SpindleError from an HTTP error: the v1 envelope's ``code``, or ``http_N``. A
+    redirect (never followed) says where it pointed, without its query: that is a
+    sign-in page's address as a rule, and what follows the ``?`` may hold a secret."""
+    if 300 <= error.code < 400:
+        to = (error.headers.get("Location") or "").split("?")[0].split("#")[0]
+        return SpindleError(
+            "redirected",
+            f"the host answered with a redirect (HTTP {error.code}{' to ' + to if to else ''}) and it was not followed:"
+            " something stands before the host and asks for a sign-in (with Cloudflare Access, give a service"
+            " token's headers as `headers`)",
+            error.code,
+            {"location": to},
+        )
     text = error.read().decode(errors="replace")
     try:
         envelope = json.loads(text)

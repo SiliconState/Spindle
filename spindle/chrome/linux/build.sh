@@ -28,8 +28,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 ALPINE=3.24.3
 ALPINE_BRANCH=v3.24
 MINIROOTFS_SHA256=a73bd9ed20a5ed1503a0688957add539e10340c7ca1d9e8c06c34a76ddc5f715
-APK_STATIC=apk-tools-static-3.0.9-r0.apk
-APK_STATIC_SHA256=0a1a0682375f66a83b7b903f6e4638ccfe312547d50d336b5f2be9fc391281be
+APK_STATIC=apk-tools-static-3.0.11-r0.apk
+APK_STATIC_SHA256=4723d45bde5855ed0981547e92c17f4f0328f79fbdfda4aa47d769b9e03ff397
 V86_VERSION=0.5.472
 V86_COMMIT=cc37f35c43bf14865d74ad76879ecf9410f69eb1
 V86_TGZ_SHA256=4698fae3f518ad0a6f78d31e8f6f8802ff272a86f07b603b95f6c9fdd428e4fc
@@ -60,7 +60,8 @@ TOOLS="build-base bash bc bison flex perl linux-headers elfutils-dev openssl-dev
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 touch "$work/started"
-fetch() { curl -fsSL --retry 3 -o "$2" "$1"; }
+# A transfer that gives no byte for a minute is ended and tried again: none waits for good.
+fetch() { curl -fsSL --retry 3 --connect-timeout 30 --speed-limit 1 --speed-time 60 -o "$2" "$1"; }
 check() { echo "$2  $1" | sha256sum -c --quiet -; }
 # Runs a command in the tools root, as root of a user namespace (with this machine's
 # devices and processes seen through), in a clean environment.
@@ -87,17 +88,14 @@ fetch "$releases/alpine-minirootfs-$ALPINE-x86.tar.gz" "$work/minirootfs.tar.gz"
 check "$work/minirootfs.tar.gz" "$MINIROOTFS_SHA256"
 fetch "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_BRANCH/main/x86_64/$APK_STATIC" "$work/apk-static.apk"
 check "$work/apk-static.apk" "$APK_STATIC_SHA256"
-mkdir -p "$work/apk" "$work/root" "$work/tools" "$work/cache"
+mkdir -p "$work/apk"
 tar xzf "$work/apk-static.apk" -C "$work/apk" sbin/apk.static 2>/dev/null
-tar xzf "$work/minirootfs.tar.gz" -C "$work/root" --no-same-owner
-tar xzf "$work/minirootfs.tar.gz" -C "$work/tools" --no-same-owner
 root=$work/root
 tools=$work/tools
-# Packages are checked against the keys the minirootfs carries.
-"$work/apk/sbin/apk.static" --root "$root" --arch x86 --usermode --no-interactive \
-    --update-cache --cache-dir "$work/cache" add $PACKAGES >/dev/null
-"$work/apk/sbin/apk.static" --root "$tools" --arch x86 --usermode --no-interactive \
-    --update-cache --cache-dir "$work/cache" add $TOOLS >/dev/null
+# Each is the minirootfs with its packages, which are checked against the keys the
+# minirootfs carries (alpine-root.sh, which also ends an install that stands still).
+"$here/alpine-root.sh" "$work/apk/sbin/apk.static" "$work/minirootfs.tar.gz" "$work/cache" "$root" $PACKAGES
+"$here/alpine-root.sh" "$work/apk/sbin/apk.static" "$work/minirootfs.tar.gz" "$work/cache" "$tools" $TOOLS
 
 echo "Linux $KERNEL (Alpine's virt configuration, aports ${APORTS_COMMIT:0:10}, with kernel.config)"
 fetch "https://cdn.kernel.org/pub/linux/kernel/v${KERNEL%%.*}.x/linux-$KERNEL.tar.xz" "$work/linux.tar.xz"

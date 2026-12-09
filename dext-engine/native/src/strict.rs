@@ -3061,6 +3061,122 @@ fn user_tasks() -> u64 {
     0
 }
 
+/// Marks every descriptor from 3 up close-on-exec, so a run inherits only what it is
+/// given (`confine` clears the mark on those). One call does it on Linux 5.11 and later
+/// (`close_range` with `CLOSE_RANGE_CLOEXEC`). Where that call fails, each descriptor is
+/// marked instead (`cloexec_each`): an older kernel has no such flag (5.9 and 5.10:
+/// EINVAL) or no such call (ENOSYS), and a container's filter may refuse a call it does
+/// not know (EPERM). Whatever the reason, the other way reaches the same end or says it
+/// could not. Called between fork and exec: nothing here allocates or locks.
+///
+/// # Safety
+/// For a forked child before it execs (or a process that means all its descriptors).
+#[cfg(target_os = "linux")]
+unsafe fn cloexec_from_three() -> std::io::Result<()> {
+    let marked = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            3u32,
+            u32::MAX,
+            libc::CLOSE_RANGE_CLOEXEC,
+        )
+    };
+    match marked {
+        0 => Ok(()),
+        _ => unsafe { cloexec_each() },
+    }
+}
+
+/// `cloexec_from_three` for a kernel without the one call: the descriptors the process
+/// has, from the kernel's own list of them (`/proc/self/fd`, read with `getdents64` into
+/// a buffer on the stack), each from 3 up marked. Without `/proc`, every number up to
+/// the process's limit on open files is marked (refused where that limit is past a
+/// million: a run that might inherit what it was not given does not start).
+///
+/// # Safety
+/// As `cloexec_from_three`.
+#[cfg(target_os = "linux")]
+unsafe fn cloexec_each() -> std::io::Result<()> {
+    let mark = |fd: libc::c_int| {
+        // (One that is not open, or closed meanwhile, has nothing to mark.)
+        let _ = unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+    };
+    let list = unsafe {
+        libc::open(
+            c"/proc/self/fd".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if list < 0 {
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if limit.rlim_cur > 1 << 20 {
+            return Err(std::io::Error::from_raw_os_error(libc::ENOSYS));
+        }
+        for fd in 3..limit.rlim_cur as libc::c_int {
+            mark(fd);
+        }
+        return Ok(());
+    }
+    // (Aligned as the kernel's records are: each begins with two 64-bit numbers.)
+    let mut records = [0u64; 512];
+    let bytes = std::mem::size_of_val(&records);
+    loop {
+        let read =
+            unsafe { libc::syscall(libc::SYS_getdents64, list, records.as_mut_ptr(), bytes) };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            unsafe { libc::close(list) };
+            return Err(error);
+        }
+        if read == 0 {
+            break;
+        }
+        let read = read as usize;
+        let buffer = unsafe { std::slice::from_raw_parts(records.as_ptr().cast::<u8>(), bytes) };
+        let mut at = 0;
+        // A record: inode and offset (8 bytes each), its length (2), its type (1), then
+        // its name, ended by a zero byte.
+        while at + 19 <= read {
+            let length = usize::from(u16::from_ne_bytes([buffer[at + 16], buffer[at + 17]]));
+            if length < 19 || at + length > read {
+                break;
+            }
+            let mut fd: Option<libc::c_int> = None;
+            for &byte in &buffer[at + 19..at + length] {
+                match byte {
+                    b'0'..=b'9' => {
+                        fd = fd
+                            .unwrap_or(0)
+                            .checked_mul(10)
+                            .and_then(|value| value.checked_add(libc::c_int::from(byte - b'0')));
+                        if fd.is_none() {
+                            break;
+                        }
+                    }
+                    // (The end of a number; `.` and `..` are none.)
+                    0 => break,
+                    _ => {
+                        fd = None;
+                        break;
+                    }
+                }
+            }
+            if let Some(fd) = fd.filter(|fd| *fd >= 3 && *fd != list) {
+                mark(fd);
+            }
+            at += length;
+        }
+    }
+    unsafe { libc::close(list) };
+    Ok(())
+}
+
 /// Unix pre-exec setup. Linux: parent-death signal, owner check, no new privileges,
 /// closed descriptors and rlimits for every run. Other Unix systems apply the
 /// rlimits they support. Every run leads its own session: a host run's whole process
@@ -3091,15 +3207,7 @@ fn confine(command: &mut std::process::Command, inherit: Vec<libc::c_int>, limit
                 if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                     return Err(std::io::Error::last_os_error());
                 }
-                if libc::syscall(
-                    libc::SYS_close_range,
-                    3u32,
-                    u32::MAX,
-                    libc::CLOSE_RANGE_CLOEXEC,
-                ) != 0
-                {
-                    return Err(std::io::Error::last_os_error());
-                }
+                cloexec_from_three()?;
             }
             for &fd in &inherit {
                 if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
@@ -4479,6 +4587,64 @@ fn network_filter(network: bool) -> std::io::Result<std::fs::File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How a kernel before 5.11 is served (`cloexec_each`), and the one call where the
+    /// kernel has it: every descriptor from 3 up is marked close-on-exec, more of them
+    /// than one read of the kernel's list gives, and the standard three are left. In a
+    /// child of its own: the marks are the whole process's.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn every_descriptor_from_three_up_is_marked_with_or_without_the_single_call() {
+        for single_call in [false, true] {
+            unsafe {
+                let child = libc::fork();
+                if child == 0 {
+                    // (Only calls a forked child may make: no allocation, no panic.)
+                    // A descriptor's flags, or -1 where it is not open.
+                    let flags = |fd| libc::fcntl(fd, libc::F_GETFD);
+                    let marked = |fd| {
+                        let flags = flags(fd);
+                        flags >= 0 && flags & libc::FD_CLOEXEC != 0
+                    };
+                    let standard = [flags(0), flags(1), flags(2)];
+                    let mut ok = true;
+                    // One of its own to copy (the standard three may be closed here).
+                    let first = libc::open(c"/dev/null".as_ptr(), libc::O_RDONLY);
+                    ok &= first >= 3 && !marked(first);
+                    let mut last = first;
+                    for _ in 0..300 {
+                        let fd = libc::dup(first);
+                        if fd < 0 {
+                            break;
+                        }
+                        ok &= fd > first && !marked(fd);
+                        last = fd;
+                    }
+                    // (Enough of them for more than one read of the list.)
+                    ok &= last >= first + 200;
+                    ok &= match single_call {
+                        true => cloexec_from_three().is_ok(),
+                        false => cloexec_each().is_ok(),
+                    };
+                    for fd in first..=last {
+                        // (A number in between that was never open has nothing to mark.)
+                        ok &= marked(fd) || flags(fd) < 0;
+                    }
+                    ok &= marked(first) && marked(last);
+                    // The standard three are as they were.
+                    ok &= standard == [flags(0), flags(1), flags(2)];
+                    libc::_exit(if ok { 0 } else { 1 });
+                }
+                assert!(child > 0);
+                let mut status = 0;
+                assert_eq!(libc::waitpid(child, &mut status, 0), child);
+                assert!(
+                    libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+                    "single call {single_call}: status {status}"
+                );
+            }
+        }
+    }
 
     #[cfg(unix)]
     #[test]

@@ -1815,15 +1815,31 @@ mod session {
     fn an_interrupted_rewind_is_finished_when_the_session_opens() {
         assert!(provider());
         let steps = [Step::Create, Step::Prompt(1), Step::Prompt(2), Step::Rewind];
+        // Where the rewind comes to uncut: the history it leaves, and where it was before.
+        let history =
+            |session: &mut Session| serde_json::to_string(&session.history().unwrap()).unwrap();
+        let (before, rewound) = {
+            let reference = Sim::start("rewind-reference", Plan::Run, nothing);
+            let mut run = Run {
+                dir: reference.root().join("session"),
+                session: None,
+            };
+            for step in &steps[..3] {
+                run.step(*step).unwrap();
+            }
+            let before = history(run.session().unwrap());
+            run.step(Step::Rewind).unwrap();
+            let rewound = history(run.session().unwrap());
+            drop(run);
+            drop(reference);
+            (before, rewound)
+        };
+        assert_ne!(before, rewound, "the rewind moves the head");
         for commits in [1, 2] {
             let out = scratch("rewind-image");
             let session = cut_after(&steps, 3, commits, &out);
             let mut reopened = Session::open(&session, Arc::new(Quiet)).unwrap();
-            assert_eq!(
-                reopened.status().unwrap().prompts,
-                1,
-                "rewound to the first turn"
-            );
+            assert!(history(&mut reopened) == rewound, "the rewind finished");
             drop(reopened);
             continue_and_prompt(&session, "TURN-8: after the rewind").unwrap();
             let _ = std::fs::remove_dir_all(&out);

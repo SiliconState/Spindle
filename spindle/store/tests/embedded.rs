@@ -34,9 +34,29 @@ enum Reply {
     StreamError(&'static str),
     /// The same with an error that does not pass (the request itself is refused).
     StreamRefusal(&'static str),
+    /// This text, then the reply stops at a length limit unfinished (`finish_reason`
+    /// length), the provider counting the request and the reply at these tokens.
+    Cut(&'static str, u64, u64),
+    /// A whole answer, the provider counting the request and the reply at these tokens.
+    Counted(&'static str, u64, u64),
+    /// This text, then the reply stops because the model's window filled (Anthropic's
+    /// `model_context_window_exceeded`, read by the driver whatever the wire), the
+    /// provider counting the request and the reply at these tokens.
+    WindowFull(&'static str, u64, u64),
 }
 
 fn chunks(delta: Value, index: usize) -> String {
+    counted_chunks(delta, index, None, (1000, 100))
+}
+
+/// `chunks` with another finish than the reply's own, and the provider's count of the
+/// request and the reply.
+fn counted_chunks(
+    delta: Value,
+    index: usize,
+    finish: Option<&str>,
+    (prompt, output): (u64, u64),
+) -> String {
     let delta = match delta.get("tool_calls") {
         Some(_) => {
             let mut delta = delta;
@@ -45,15 +65,15 @@ fn chunks(delta: Value, index: usize) -> String {
         }
         None => delta,
     };
-    let finish = if delta.get("tool_calls").is_some() {
+    let finish = finish.unwrap_or(if delta.get("tool_calls").is_some() {
         "tool_calls"
     } else {
         "stop"
-    };
+    });
     let chunks = [
         json!({"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":delta,"finish_reason":null}]}),
         json!({"id":"c","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":finish}]}),
-        json!({"id":"c","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100,"prompt_tokens_details":{"cached_tokens":200}}}),
+        json!({"id":"c","object":"chat.completion.chunk","choices":[],"usage":{"prompt_tokens":prompt,"completion_tokens":output,"total_tokens":prompt + output,"prompt_tokens_details":{"cached_tokens":prompt / 5}}}),
     ];
     let mut body: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
     body.push_str("data: [DONE]\n\n");
@@ -64,6 +84,31 @@ fn chunks(delta: Value, index: usize) -> String {
 fn wire(reply: &Reply, index: usize) -> Option<(u16, Option<&'static str>, String)> {
     match reply {
         Reply::Text(text) => Some((200, None, chunks(json!({"content": text}), index))),
+        Reply::Cut(text, prompt, output) => Some((
+            200,
+            None,
+            counted_chunks(
+                json!({"content": text}),
+                index,
+                Some("length"),
+                (*prompt, *output),
+            ),
+        )),
+        Reply::Counted(text, prompt, output) => Some((
+            200,
+            None,
+            counted_chunks(json!({"content": text}), index, None, (*prompt, *output)),
+        )),
+        Reply::WindowFull(text, prompt, output) => Some((
+            200,
+            None,
+            counted_chunks(
+                json!({"content": text}),
+                index,
+                Some("model_context_window_exceeded"),
+                (*prompt, *output),
+            ),
+        )),
         Reply::Call(name, arguments) => Some((
             200,
             None,
@@ -1306,6 +1351,134 @@ fn a_script_reaches_only_what_the_apps_http_grants_allow() {
 }
 
 #[test]
+fn with_network_on_a_scripts_request_no_grant_covers_goes_as_a_plain_one() {
+    let host = embedded(Box::new(MemoryPlaces));
+    host.set_http_grants(
+        &json!([{"name": "api", "url": "https://api.example/v1/", "risk": "read",
+        "headers": {"Authorization": {"app": true}}}]),
+    )
+    .unwrap();
+    let direct = |method: &str, params: Value| -> Value {
+        let line = json!({"jsonrpc": "2.0", "id": 79, "method": method, "params": params});
+        host.handle(line.to_string().as_bytes())
+            .into_iter()
+            .find(|frame| frame["id"] == 79)
+            .expect("a reply")
+    };
+    let seen = std::cell::RefCell::new(BTreeMap::new());
+    let mut app = App::new(&host)
+        .script(
+            "open",
+            vec![
+                Reply::Call(
+                    "bash",
+                    json!({"command": "spindle http https://news.example/"}),
+                ),
+                Reply::Text("done"),
+            ],
+        )
+        .script(
+            "closed",
+            vec![
+                Reply::Call(
+                    "bash",
+                    json!({"command": "spindle http https://news.example/"}),
+                ),
+                Reply::Text("done"),
+            ],
+        );
+    app.runner = Box::new(|_, _| {
+        let mut seen = seen.borrow_mut();
+        let dir = if seen.contains_key("open") {
+            "closed"
+        } else {
+            "open"
+        };
+        // Each call is answered before the next (one at a time per command).
+        let script = |request: Value| {
+            let asked = direct("code_call", json!({"dir": dir, "request": request}));
+            if let Some(call) = asked["result"].get("call") {
+                direct(
+                    "code_answer",
+                    json!({"dir": dir, "call": call, "index": 0,
+                    "answer": {"status": 204, "headers": {}, "body_base64": ""}}),
+                );
+            }
+            asked
+        };
+        seen.insert(
+            dir,
+            script(json!({"method": "http", "id": 0,
+            "input": {"url": "https://news.example/today", "timeout": 9999}})),
+        );
+        // A grant's own site and method still go under it, with what it adds.
+        if dir == "open" {
+            seen.insert(
+                "granted",
+                script(json!({"method": "http", "id": 1, "input": {"url": "https://api.example/v1/me"}})),
+            );
+            // Another method there is refused: the grant's address keeps its methods.
+            seen.insert(
+                "other method",
+                script(
+                    json!({"method": "http", "id": 2, "input": {"url": "https://api.example/v1/me",
+                    "method": "POST"}}),
+                ),
+            );
+        }
+        json!({"kind": "ran", "output": "scripted\n", "success": true})
+    });
+    app.call(
+        "create",
+        json!({"dir": "open", "provider": "fake", "runner": "app", "network": true}),
+    );
+    let reply = app.call("prompt", json!({"dir": "open", "text": "[t:open] go"}));
+    assert!(reply.get("result").is_some(), "{reply}");
+    app.call(
+        "create",
+        json!({"dir": "closed", "provider": "fake", "runner": "app"}),
+    );
+    let reply = app.call("prompt", json!({"dir": "closed", "text": "[t:closed] go"}));
+    assert!(reply.get("result").is_some(), "{reply}");
+    drop(app);
+    let seen = seen.into_inner();
+    let child = &seen["open"]["result"]["children"][0];
+    assert_eq!(child["open"], true, "{child}");
+    assert_eq!(child["grant"], Value::Null);
+    assert_eq!(child["url"], "https://news.example/today");
+    assert_eq!(
+        child["max_response_bytes"],
+        640 * 1024,
+        "the most one may bring"
+    );
+    assert_eq!(
+        child["timeout_seconds"], 600,
+        "up to ten minutes when asked"
+    );
+    assert!(child.get("app_headers").is_none(), "{child}");
+    let granted = &seen["granted"]["result"]["children"][0];
+    assert_eq!(granted["grant"], "api", "{granted}");
+    assert_eq!(granted["app_headers"], json!(["Authorization"]));
+    assert!(granted.get("open").is_none());
+    let other = &seen["other method"]["result"];
+    assert!(other.get("children").is_none(), "nothing to send: {other}");
+    let refused = other["reply"]["error"].as_str().unwrap();
+    assert!(refused.contains("does not allow POST"), "{refused}");
+    assert!(
+        !refused.contains("network on"),
+        "no hint where network would not help: {refused}"
+    );
+    // Without network, refused and nothing sent, saying what would let it go.
+    let closed = &seen["closed"]["result"];
+    assert!(closed.get("children").is_none(), "{closed}");
+    let error = closed["reply"]["error"].as_str().unwrap();
+    assert!(
+        error.contains("no HTTP grant covers") && error.contains("network on"),
+        "{error}"
+    );
+}
+
+#[test]
 fn a_grants_secret_headers_are_named_to_the_app_and_never_set_by_scripts() {
     let host = embedded(Box::new(MemoryPlaces));
     // A value the package would hold is refused: the app supplies it as it sends.
@@ -1829,6 +2002,237 @@ fn a_call_with_arguments_that_are_not_an_object_is_refused_and_the_turn_goes_on(
     );
     let files = app.call("files", json!({"dir": "bad"}));
     assert_eq!(files["result"]["files"], json!([]), "nothing was written");
+}
+
+/// Commands of several kilobytes on a thread's first turn: one long word, a fetch inside
+/// a long script, an address with a "host" of 5,000 bytes, and an empty command. The
+/// engine once refused to save its turn state after such a step (a guard's key past 4
+/// KiB, or empty), and the thread could then not go on, be continued or be rewound.
+#[test]
+fn long_and_empty_commands_on_a_first_turn_leave_a_thread_that_goes_on() {
+    let host = embedded(Box::new(MemoryPlaces));
+    let blob = "QUJD".repeat(1250);
+    let mut app = App::new(&host).script(
+        "long",
+        vec![
+            Reply::Call(
+                "bash",
+                json!({"command": format!("echo '{blob}' | base64 -d > out.bin")}),
+            ),
+            Reply::Call(
+                "bash",
+                json!({"command": format!(
+                    "curl -s https://example.com/data.json -o d.json\ncat <<'EOF' > notes.txt\n{}EOF",
+                    "line of notes text\n".repeat(270)
+                )}),
+            ),
+            Reply::Call(
+                "bash",
+                json!({"command": format!("curl -s https://{}/x", "h".repeat(5000))}),
+            ),
+            Reply::Call("bash", json!({"command": ""})),
+            Reply::Text("done"),
+            Reply::Text("and again"),
+        ],
+    );
+    app.runner = Box::new(|_, _| json!({"kind": "ran", "output": "ok\n", "success": true}));
+    app.call(
+        "create",
+        json!({"dir": "long", "provider": "fake", "runner": "app", "network": true}),
+    );
+    host.set_runner(None);
+    let reply = app.call("prompt", json!({"dir": "long", "text": "[t:long] go"}));
+    assert!(reply.get("result").is_some(), "{reply}");
+    assert_eq!(
+        app.run.requests.len(),
+        5,
+        "every step went back to the model"
+    );
+    let status = app.call("status", json!({"dir": "long"}));
+    assert_eq!(status["result"]["stop"], "complete", "{status}");
+    // The thread takes its next message, and has points to rewind to.
+    let reply = app.call("prompt", json!({"dir": "long", "text": "[t:long] more"}));
+    assert!(reply.get("result").is_some(), "{reply}");
+    let targets = app.call("targets", json!({"dir": "long"}));
+    assert!(
+        !targets["result"]["targets"].as_array().unwrap().is_empty(),
+        "{targets}"
+    );
+}
+
+/// A provider at an address no model request goes to (plain HTTP on another machine):
+/// the request is refused before it is reserved, so nothing is asked of the app,
+/// nothing is recorded as sent, and the thread is not held by an unknown outcome. With
+/// the address corrected, Continue says what was prepared for the other address is not
+/// sent, and Retry prepares it again.
+#[test]
+fn a_request_to_an_address_none_goes_to_is_refused_unrecorded_and_retry_goes_on_once_corrected() {
+    let fake = fake();
+    let root = temp_root("address");
+    {
+        let elsewhere = Catalog::from_json(&catalog_json("http://192.0.2.7:9/v1")).unwrap();
+        let host = Embedded::new(Box::new(DirPlaces(root.clone())), elsewhere);
+        let mut app = App::new(&host).script("addr", vec![Reply::Text("hello back")]);
+        app.call("create", json!({"dir": "addr", "provider": "fake"}));
+        let reply = app.call("prompt", json!({"dir": "addr", "text": "[t:addr] hi"}));
+        let said = reply["error"]["message"].as_str().unwrap_or_default();
+        assert!(
+            said.contains("not one a model request is sent to")
+                && said.contains("Nothing was sent"),
+            "{reply}"
+        );
+        assert!(
+            app.run.requests.is_empty(),
+            "no request was handed to the app"
+        );
+        let status = app.call("status", json!({"dir": "addr"}));
+        assert_eq!(status["result"]["unresolved"], 0, "{status}");
+        assert_eq!(status["result"]["recorded"], false, "{status}");
+        assert_eq!(status["result"]["rejected"], 0, "{status}");
+        let usage = app.call("usage", json!({"dir": "addr"}));
+        assert_eq!(usage["result"]["calls"], 0, "{usage}");
+        assert_eq!(usage["result"]["unknown"], 0, "{usage}");
+        assert_eq!(usage["result"]["refused"], 0, "{usage}");
+        app.call("close", json!({"dir": "addr"}));
+    }
+    let host = Embedded::new(
+        Box::new(DirPlaces(root)),
+        Catalog::from_json(&catalog_json(&fake.base)).unwrap(),
+    );
+    let mut app = App::new(&host).script("addr", vec![Reply::Text("hello back")]);
+    app.call("open", json!({"dir": "addr"}));
+    let held = app.call("continue", json!({"dir": "addr"}));
+    let said = held["error"]["message"].as_str().unwrap_or_default();
+    assert!(
+        said.contains("endpoint changed") && said.contains("`spindle retry` prepares it again"),
+        "{held}"
+    );
+    assert!(app.run.requests.is_empty());
+    let retried = app.call("retry", json!({"dir": "addr"}));
+    assert!(retried.get("result").is_some(), "{retried}");
+    assert_eq!(app.run.requests.len(), 1);
+    let status = app.call("status", json!({"dir": "addr"}));
+    assert_eq!(status["result"]["stop"], "complete", "{status}");
+}
+
+/// A turn pauses after as many model requests as its session says (`max_steps`; a
+/// thousand where it does not say, none where it says none): a pause, not a failure,
+/// with nothing in flight, its code `step_limit` and its words naming the number.
+/// `continue` gives it as many again, or what the session says by then: lifted while
+/// the turn is paused, the turn goes on to its end. `retry` has no request to send
+/// again there.
+#[test]
+fn a_turn_pauses_at_its_sessions_step_limit_and_continues_under_what_the_session_says_then() {
+    let host = embedded(Box::new(MemoryPlaces));
+    let read = |n: usize| Reply::Call("read_file", json!({"path": format!("notes-{n}.txt")}));
+    let mut script: Vec<Reply> = (0..150).map(read).collect();
+    script.push(Reply::Text("done at last"));
+    let mut app = App::new(&host).script("limit", script);
+    app.part = 4096;
+    let created = app.call(
+        "create",
+        json!({"dir": "limit", "provider": "fake", "max_steps": 40}),
+    );
+    assert_eq!(created["result"]["settings"]["max_steps"], 40, "{created}");
+    let reply = app.call(
+        "prompt",
+        json!({"dir": "limit", "text": "[t:limit] keep going"}),
+    );
+    assert!(reply.get("result").is_some(), "{reply}");
+    assert_eq!(app.run.requests.len(), 40, "one turn's model requests");
+    let status = app.call("status", json!({"dir": "limit"}));
+    let status = &status["result"];
+    assert_eq!(status["stop"], "step_limit", "{status}");
+    assert_eq!(status["complete"], false, "{status}");
+    assert_eq!(status["unresolved"], 0, "{status}");
+    assert_eq!(
+        status["stop_text"],
+        "stopped: step limit reached (the turn pauses every 40 model requests; nothing failed, and continuing it goes on)",
+        "{status}"
+    );
+    assert!(
+        app.run
+            .events
+            .iter()
+            .any(|event| event["type"] == "stopped" && event["reason"] == status["stop_text"]),
+        "the turn's end says the same"
+    );
+    // Nothing waits to be sent again.
+    let retried = app.call("retry", json!({"dir": "limit"}));
+    assert!(retried.get("error").is_some(), "{retried}");
+    assert_eq!(app.run.requests.len(), 40);
+    // Continue: as many steps again, and it pauses again.
+    let continued = app.call("continue", json!({"dir": "limit"}));
+    assert!(continued.get("result").is_some(), "{continued}");
+    assert!(
+        app.run
+            .events
+            .iter()
+            .any(|event| event["type"] == "extended" && event["steps"] == 40),
+        "the turn was given its steps again"
+    );
+    assert_eq!(app.run.requests.len(), 80);
+    // The session says another number while its turn is paused: Continue goes by it.
+    let changed = app.call("settings", json!({"dir": "limit", "max_steps": 25}));
+    assert_eq!(changed["result"]["max_steps"], 25, "{changed}");
+    app.call("continue", json!({"dir": "limit"}));
+    assert_eq!(app.run.requests.len(), 105);
+    let status = app.call("status", json!({"dir": "limit"}));
+    assert!(
+        status["result"]["stop_text"]
+            .as_str()
+            .unwrap()
+            .contains("every 25 model requests"),
+        "{status}"
+    );
+    // And none: the turn goes on to its end, past where it would have paused.
+    let changed = app.call("settings", json!({"dir": "limit", "max_steps": null}));
+    assert!(changed["result"]["max_steps"].is_null(), "{changed}");
+    let events = app.run.events.len();
+    let continued = app.call("continue", json!({"dir": "limit"}));
+    assert!(continued.get("result").is_some(), "{continued}");
+    assert!(
+        app.run.events[events..]
+            .iter()
+            .any(|event| event["type"] == "extended" && event["steps"].is_null()),
+        "continued with no limit"
+    );
+    assert_eq!(app.run.requests.len(), 151);
+    let status = app.call("status", json!({"dir": "limit"}));
+    assert_eq!(status["result"]["stop"], "complete", "{status}");
+    // Its next turn begins under what the session says now: none.
+    let mut more: Vec<Reply> = (0..60).map(read).collect();
+    more.push(Reply::Text("again"));
+    app.scripts.insert("limit".into(), more.into());
+    let reply = app.call(
+        "prompt",
+        json!({"dir": "limit", "text": "[t:limit] once more"}),
+    );
+    assert!(reply.get("result").is_some(), "{reply}");
+    let status = app.call("status", json!({"dir": "limit"}));
+    assert_eq!(status["result"]["stop"], "complete", "{status}");
+
+    // A session that does not say pauses at a thousand (`TURN_STEPS`; reached in real
+    // Chrome by chrome/tests/panel_long_run.mjs), and one that says none says so.
+    assert_eq!(spindle_store::driver::TURN_STEPS, 1000);
+    let created = app.call("create", json!({"dir": "unsaid", "provider": "fake"}));
+    assert_eq!(
+        created["result"]["settings"]["max_steps"], 1000,
+        "{created}"
+    );
+    let created = app.call(
+        "create",
+        json!({"dir": "never", "provider": "fake", "max_steps": 0}),
+    );
+    assert!(
+        created["result"]["settings"]["max_steps"].is_null(),
+        "{created}"
+    );
+    let refused = app.call(
+        "create",
+        json!({"dir": "wrong", "provider": "fake", "max_steps": -3}),
+    );
+    assert!(refused.get("error").is_some(), "{refused}");
 }
 
 /// A session's store rests between uses (`rest`): every method that only reads leaves it
@@ -2541,6 +2945,29 @@ fn with_remote() -> Embedded {
         Box::new(MemoryPlaces),
         remote_catalog("https://remote.invalid/v1"),
     )
+}
+
+#[test]
+fn a_provider_named_by_localhost_is_sent_to_and_plain_http_elsewhere_is_not() {
+    // A provider list names a server on this computer by either; once only the address was
+    // sent to, and a turn on `localhost` failed before it ("provider attempt failed").
+    for (base, sent) in [
+        ("http://localhost:8080", true),
+        ("http://LOCALHOST:8080/v1", true),
+        ("http://127.0.0.1:8080", true),
+        ("http://[::1]:8080", true),
+        ("https://remote.invalid/v1", true),
+        ("http://remote.invalid/v1", false),
+        ("http://localhost.remote.invalid/v1", false),
+        ("http://user:pass@localhost:8080/v1", false),
+    ] {
+        let host = Embedded::new(Box::new(MemoryPlaces), remote_catalog(base));
+        let mut app = App::new(&host).script("t", vec![Reply::Text("here")]);
+        app.call("create", json!({"dir": "t", "provider": "remote"}));
+        let reply = app.call("prompt", json!({"dir": "t", "text": "where"}));
+        assert_eq!(reply.get("result").is_some(), sent, "{base}: {reply}");
+        assert_eq!(app.run.requests.len(), usize::from(sent), "{base}");
+    }
 }
 
 #[test]
@@ -3787,6 +4214,8 @@ fn a_sign_in_whose_headers_read_its_token_is_filled_by_the_app_from_that_token()
 const SUMMARY_SYSTEM: &str = "You summarize the earlier part of a coding session";
 const SUMMARY_PROMPT: &str = "Summarize the session history below";
 const COMPACTED: &str = "[Earlier conversation compacted by spindle";
+/// How the note after a reply cut off begins (`shape::CUT_OFF_NOTE`).
+const CUT_OFF_NOTE: &str = "[runtime-note] Your previous reply was cut off before it finished.";
 /// A summary of the length the request asks for (a thin one keeps the digest beside it:
 /// driver `THIN_SUMMARY`).
 const SUMMARY: &str = concat!(
@@ -3816,10 +4245,12 @@ const SUMMARY: &str = concat!(
     " Nothing failed, no file was written, no command ran, and nothing is waiting on the user.",
 );
 
-/// A reply of about 45 KB: three of them take `small-model`'s history past what one
-/// compaction must drop, so the fourth prompt compacts first.
+/// A reply of about 15 KB: two of them stay within `small-model`'s history budget
+/// (about 37 KiB); three go past it, and past what one compaction must drop (a quarter
+/// of the history and its summary's room, a quarter of the budget), so the fourth
+/// prompt compacts first.
 fn long(tag: &str) -> &'static str {
-    Box::leak(format!("{tag} {}", "lorem ipsum dolor sit amet ".repeat(1700)).into_boxed_str())
+    Box::leak(format!("{tag} {}", "lorem ipsum dolor sit amet ".repeat(575)).into_boxed_str())
 }
 
 /// Three long answers, then what the summary request (the fourth) answers, then the
@@ -3837,11 +4268,14 @@ fn compacting_script(summary: Reply) -> Vec<Reply> {
 const TURNS: [&str; 4] = ["one", "two", "three", "four"];
 
 /// Runs prompts natively, one turn each: the requests the fake received and the events.
+/// `reopen`: the session is closed after each turn and opened again for the next (in a
+/// folder of its own), as serve opens one per command.
 fn native_turns(
     name: &str,
     script: Vec<Reply>,
     prepare: impl FnOnce(&mut Settings),
     prompts: &[&str],
+    reopen: bool,
 ) -> (Vec<String>, Vec<Value>) {
     let fake = fake();
     fake.scripts
@@ -3856,9 +4290,18 @@ fn native_turns(
     settings.isolation = agent::Isolation::Off;
     settings.builtin_tools = agent::BuiltinTools::Files;
     prepare(&mut settings);
-    let mut session =
-        Session::create(&fake.root.join(name), settings, vec![], recorder.clone()).unwrap();
-    for prompt in prompts {
+    let dir = fake.root.join(if reopen {
+        format!("{name}-reopened")
+    } else {
+        name.into()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut session = Session::create(&dir, settings, vec![], recorder.clone()).unwrap();
+    for (index, prompt) in prompts.iter().enumerate() {
+        if reopen && index > 0 {
+            drop(session);
+            session = Session::open(&dir, recorder.clone()).unwrap();
+        }
         session.prompt(&format!("[t:{name}] {prompt}")).unwrap();
     }
     let requests = fake.scripts.lock().unwrap()[name].1.clone();
@@ -3866,17 +4309,16 @@ fn native_turns(
     (requests, events)
 }
 
-/// Runs the same turns natively and in the package (on `small-model`, with `settings`
-/// added to the package's new session): both must send the same requests and report
-/// the same events. Returns the package's run.
-fn compaction_parity(
-    name: &str,
-    script: Vec<Reply>,
-    settings: Value,
-    prepare: impl FnOnce(&mut Settings),
-) -> Run {
-    let (requests, events) = native_turns(name, script.clone(), prepare, &TURNS);
-    let host = embedded(Box::new(MemoryPlaces));
+/// The package's run of `TURNS` on `small-model` (with `settings` added to its new
+/// session). `reopen`: its session is closed after each turn and opened again for the
+/// next, as the browser closes one that rests.
+fn package_turns(name: &str, script: Vec<Reply>, settings: &Value, reopen: bool) -> Run {
+    let places: Box<dyn Places> = if reopen {
+        Box::new(DirPlaces(temp_root(&format!("{name}-reopened"))))
+    } else {
+        Box::new(MemoryPlaces)
+    };
+    let host = embedded(places);
     let mut app = App::new(&host).script(name, script);
     app.part = 4096;
     let mut create = json!({"dir": name, "provider": "fake", "model": "small-model"});
@@ -3886,31 +4328,283 @@ fn compaction_parity(
         .extend(settings.as_object().unwrap().clone());
     let created = app.call("create", create);
     assert!(created.get("result").is_some(), "{created}");
-    for prompt in TURNS {
+    for (index, prompt) in TURNS.iter().enumerate() {
+        if reopen && index > 0 {
+            let closed = app.call("close", json!({"dir": name}));
+            assert_eq!(closed["result"]["closed"], true, "{closed}");
+        }
         let reply = app.call(
             "prompt",
             json!({"dir": name, "text": format!("[t:{name}] {prompt}")}),
         );
         assert!(reply.get("result").is_some(), "{reply}");
     }
-    assert_eq!(
-        app.run.requests.len(),
-        requests.len(),
-        "{name}: request count"
-    );
-    for (index, (embedded, native)) in app.run.requests.iter().zip(&requests).enumerate() {
-        assert_eq!(embedded, native, "{name}: request {index} differs");
-    }
-    assert_eq!(
-        shared_events(&app.run.events),
-        shared_events(&events),
-        "{name}: events differ"
-    );
     std::mem::take(&mut app.run)
+}
+
+/// Runs the same turns natively and in the package (on `small-model`, with `settings`
+/// added to the package's new session): both must send the same requests and report
+/// the same events, and so must each with its session closed and opened again between
+/// turns (what a reply's counts said of the window outlives the session that read
+/// them). Returns the package's run.
+fn compaction_parity(
+    name: &str,
+    script: Vec<Reply>,
+    settings: Value,
+    prepare: impl Fn(&mut Settings),
+) -> Run {
+    let (requests, events) = native_turns(name, script.clone(), &prepare, &TURNS, false);
+    let compare = |how: &str, sent: &[String], seen: &[Value]| {
+        assert_eq!(sent.len(), requests.len(), "{name} {how}: request count");
+        for (index, (sent, native)) in sent.iter().zip(&requests).enumerate() {
+            assert_eq!(sent, native, "{name} {how}: request {index} differs");
+        }
+        assert_eq!(
+            shared_events(seen),
+            shared_events(&events),
+            "{name} {how}: events differ"
+        );
+    };
+    let (reopened, reopened_events) = native_turns(name, script.clone(), &prepare, &TURNS, true);
+    compare(
+        "natively, opened again each turn",
+        &reopened,
+        &reopened_events,
+    );
+    let closed = package_turns(name, script.clone(), &settings, true);
+    compare(
+        "in the package, closed each turn",
+        &closed.requests,
+        &closed.events,
+    );
+    let run = package_turns(name, script, &settings, false);
+    compare("in the package", &run.requests, &run.events);
+    run
 }
 
 fn count(events: &[Value], kind: &str) -> usize {
     events.iter().filter(|event| event["type"] == kind).count()
+}
+
+/// `compact_history` compacts a session at rest when its app asks: the summary is asked
+/// of the session's model as a turn's own is, the operation ends as a turn does, the
+/// next turn goes on from the summary without compacting again, and the whole
+/// conversation still reads in full (`transcript`). Asked of a session without a turn,
+/// or again at once, it is refused and nothing changes.
+#[test]
+fn a_session_at_rest_compacts_when_its_app_asks() {
+    let host = embedded(Box::new(MemoryPlaces));
+    let mut app = App::new(&host).script("asked", compacting_script(Reply::Text(SUMMARY)));
+    app.part = 4096;
+    let created = app.call(
+        "create",
+        json!({"dir": "asked", "provider": "fake", "model": "small-model"}),
+    );
+    assert!(created.get("result").is_some(), "{created}");
+    let early = app.call("compact_history", json!({"dir": "asked"}));
+    assert!(early.get("error").is_some(), "no turn yet: {early}");
+    for prompt in &TURNS[..3] {
+        let reply = app.call(
+            "prompt",
+            json!({"dir": "asked", "text": format!("[t:asked] {prompt}")}),
+        );
+        assert!(reply.get("result").is_some(), "{reply}");
+    }
+    assert_eq!(count(&app.run.events, "compacted"), 0);
+    let (events, requests) = (app.run.events.len(), app.run.requests.len());
+    let head = app.call("status", json!({"dir": "asked"}))["result"]["head"].clone();
+    // What `usage` says of its context: the provider's count at its last reply, and the
+    // history's bytes of the room it has.
+    let context =
+        |app: &mut App<'_>| app.call("usage", json!({"dir": "asked"}))["result"]["context"].clone();
+    let before = context(&mut app);
+    assert_eq!(before["tokens"], 1100, "{before}");
+
+    let compacted = app.call("compact_history", json!({"dir": "asked"}));
+    assert!(compacted.get("result").is_some(), "{compacted}");
+    // Compacted, the count of its last reply is of what is no longer sent: none is
+    // given until a reply counts the history as it is now, and its bytes say the rest.
+    let after = context(&mut app);
+    assert!(after["tokens"].is_null(), "a count from before: {after}");
+    assert_eq!(after["window"], before["window"]);
+    assert!(
+        after["history"].as_u64() < before["history"].as_u64(),
+        "{before} then {after}"
+    );
+    let since = &app.run.events[events..];
+    assert_eq!(count(since, "compacting"), 1, "{since:?}");
+    assert_eq!(count(since, "compacted"), 1);
+    assert_eq!(count(since, "model_step"), 0, "no turn's request was made");
+    assert_eq!(
+        since.last().unwrap()["type"],
+        "stopped",
+        "it ends as a turn does"
+    );
+    assert_eq!(
+        app.run.requests.len(),
+        requests + 1,
+        "one request: the summary"
+    );
+    assert!(app.run.requests[requests].contains(SUMMARY_SYSTEM));
+    let status = app.call("status", json!({"dir": "asked"}));
+    assert_eq!(status["result"]["complete"], true, "{status}");
+    assert_ne!(
+        status["result"]["head"], head,
+        "the compaction is a revision of its own"
+    );
+    let history = app.call("history", json!({"dir": "asked"}))["result"]["messages"].to_string();
+    assert!(
+        history.contains(COMPACTED)
+            && history.contains(SUMMARY)
+            && !history.contains("first lorem"),
+        "the summary stands in for what it covers"
+    );
+    let whole = app.call("transcript", json!({"dir": "asked", "title": "Asked"}));
+    let whole = whole["result"]["text"].as_str().unwrap();
+    assert!(whole.starts_with("# Asked\n"));
+    for part in ["first", "second", "third"] {
+        assert_eq!(
+            whole.matches(long(part).trim_end()).count(),
+            1,
+            "{part} in the whole thread"
+        );
+    }
+    assert_eq!(whole.matches("went on from a summary").count(), 1);
+
+    // At once again: too little is left to fold.
+    let head = app.call("status", json!({"dir": "asked"}))["result"]["head"].clone();
+    let again = app.call("compact_history", json!({"dir": "asked"}));
+    assert!(
+        again["error"]["message"]
+            .as_str()
+            .is_some_and(|why| why.contains("too little history to compact")),
+        "{again}"
+    );
+    let status = app.call("status", json!({"dir": "asked"}));
+    assert_eq!(status["result"]["head"], head, "refused: nothing changed");
+    assert_eq!(status["result"]["complete"], true, "{status}");
+
+    // The next turn goes on from the summary, and compacts nothing more.
+    let (events, requests) = (app.run.events.len(), app.run.requests.len());
+    let reply = app.call("prompt", json!({"dir": "asked", "text": "[t:asked] four"}));
+    assert!(reply.get("result").is_some(), "{reply}");
+    assert_eq!(count(&app.run.events[events..], "compacted"), 0);
+    let next = context(&mut app);
+    assert_eq!(next["tokens"], 1100, "counted again by a reply: {next}");
+    let last = &app.run.requests[requests];
+    assert!(
+        last.contains(SUMMARY) && !last.contains("first lorem"),
+        "{}",
+        &last[..200]
+    );
+}
+
+/// `usage`'s `context` gives the provider's count of the reply the history still ends
+/// with: gone back to before a turn, the count is the earlier reply's (the one left
+/// behind was of a longer history), and the next reply's after it.
+#[test]
+fn the_context_counts_the_reply_its_history_still_holds() {
+    let host = embedded(Box::new(MemoryPlaces));
+    let mut app = App::new(&host).script(
+        "counted",
+        vec![
+            Reply::Counted("one", 1000, 100),
+            Reply::Counted("two", 3000, 200),
+            Reply::Counted("three", 2000, 50),
+        ],
+    );
+    let created = app.call(
+        "create",
+        json!({"dir": "counted", "provider": "fake", "model": "small-model"}),
+    );
+    assert!(created.get("result").is_some(), "{created}");
+    let tokens = |app: &mut App<'_>| {
+        app.call("usage", json!({"dir": "counted"}))["result"]["context"]["tokens"].clone()
+    };
+    assert!(tokens(&mut app).is_null(), "no reply yet");
+    let turn = |app: &mut App<'_>, text: &str| {
+        let reply = app.call(
+            "prompt",
+            json!({"dir": "counted", "text": format!("[t:counted] {text}")}),
+        );
+        assert!(reply.get("result").is_some(), "{reply}");
+    };
+    turn(&mut app, "first");
+    assert_eq!(tokens(&mut app), 1100);
+    let before = app.call("status", json!({"dir": "counted"}))["result"]["head"].clone();
+    turn(&mut app, "second");
+    assert_eq!(tokens(&mut app), 3200);
+    let rewound = app.call("rewind", json!({"dir": "counted", "revision": before}));
+    assert!(rewound.get("result").is_some(), "{rewound}");
+    assert_eq!(
+        tokens(&mut app),
+        1100,
+        "the reply left behind counted a history this one no longer has"
+    );
+    turn(&mut app, "third");
+    assert_eq!(tokens(&mut app), 2050);
+}
+
+/// A session compacted because its app asked does not compact again at its next
+/// message. Its last reply was counted at the edge of the model's window, which alone
+/// makes the next request compact first (`filled_window`); once the history that reply
+/// counted is compacted, the count says nothing of what is left, and the driver that
+/// adopted the reply (the session stayed open) must not go by it: one summary was
+/// asked for and paid, not two, and what the first kept is not folded away at once.
+#[test]
+fn a_message_after_an_asked_compaction_does_not_compact_again() {
+    let host = embedded(Box::new(MemoryPlaces));
+    // Thirty answers of about 15 KB: within `fake-model`'s room for history, and enough
+    // that a second compaction of what the first keeps would be worth its summary.
+    let mut script: Vec<Reply> = (0..29)
+        .map(|part| Reply::Text(long(&format!("part{part}"))))
+        .collect();
+    script.push(Reply::Counted(long("part29"), 197_000, 300));
+    script.extend([Reply::Text(SUMMARY), Reply::Text("went on")]);
+    let mut app = App::new(&host).script("once", script);
+    app.part = 4096;
+    let created = app.call(
+        "create",
+        json!({"dir": "once", "provider": "fake", "model": "fake-model"}),
+    );
+    assert!(created.get("result").is_some(), "{created}");
+    for turn in 0..30 {
+        let reply = app.call(
+            "prompt",
+            json!({"dir": "once", "text": format!("[t:once] turn {turn}")}),
+        );
+        assert!(reply.get("result").is_some(), "{reply}");
+    }
+    assert_eq!(count(&app.run.events, "compacted"), 0, "within its room");
+    let context =
+        |app: &mut App<'_>| app.call("usage", json!({"dir": "once"}))["result"]["context"].clone();
+    let before = context(&mut app);
+    assert_eq!(before["tokens"], 197_300, "{before}");
+
+    let (events, requests) = (app.run.events.len(), app.run.requests.len());
+    let compacted = app.call("compact_history", json!({"dir": "once"}));
+    assert!(compacted.get("result").is_some(), "{compacted}");
+    assert_eq!(count(&app.run.events[events..], "compacted"), 1);
+    assert_eq!(app.run.requests.len(), requests + 1, "the summary");
+    let kept = context(&mut app);
+    assert!(kept["tokens"].is_null(), "{kept}");
+
+    let (events, requests) = (app.run.events.len(), app.run.requests.len());
+    let reply = app.call("prompt", json!({"dir": "once", "text": "[t:once] next"}));
+    assert!(reply.get("result").is_some(), "{reply}");
+    let since = &app.run.events[events..];
+    assert_eq!(
+        (count(since, "compacting"), count(since, "compacted")),
+        (0, 0),
+        "compacted again by a count from before the compaction"
+    );
+    assert_eq!(app.run.requests.len(), requests + 1, "the reply alone");
+    assert!(!app.run.requests[requests].contains(SUMMARY_SYSTEM));
+    let after = context(&mut app);
+    assert!(
+        after["history"].as_u64() >= kept["history"].as_u64(),
+        "what the compaction kept is still there: {kept} then {after}"
+    );
 }
 
 #[test]
@@ -3932,12 +4626,35 @@ fn a_long_history_is_compacted_by_a_summary_the_sessions_model_writes() {
         run.requests[3].contains(SUMMARY_PROMPT) && run.requests[3].contains("first lorem"),
         "the fourth request asks for the summary of the history"
     );
+    // A summary for a quarter of `small-model`'s budget, not a large window's room (asked
+    // in fewer words), with the output any request on its route asks for.
+    let asked: Value = serde_json::from_str(&run.requests[3]).unwrap();
+    assert_eq!(asked["max_tokens"], 4096);
+    assert!(run.requests[3].contains("At most about 1,100 words."));
     let last = &run.requests[4];
     assert!(
         last.contains(COMPACTED) && last.contains(SUMMARY) && !last.contains("first lorem"),
         "the summary stands in for the history it covers"
     );
     assert_eq!(count(&run.events, "compacted"), 1);
+    // Said before the summary is asked for (no model step between), then what it came to.
+    let at = |kind: &str| {
+        run.events
+            .iter()
+            .position(|event| event["type"] == kind)
+            .unwrap()
+    };
+    assert_eq!(count(&run.events, "compacting"), 1);
+    assert!(at("compacting") < at("compacted"));
+    assert!(
+        !run.events[at("compacting")..at("compacted")]
+            .iter()
+            .any(|event| event["type"] == "model_step")
+    );
+    assert_eq!(
+        run.events[at("compacting")]["before"],
+        run.events[at("compacted")]["before"]
+    );
     assert_eq!(
         count(&run.events, "usage"),
         5,
@@ -3970,8 +4687,360 @@ fn a_refused_or_lost_summary_request_leaves_the_digest_and_the_turn_goes_on() {
     }
 }
 
+/// A reply of about 11 KB: three of them stay within `small-model`'s history budget.
+fn sized(tag: &str) -> &'static str {
+    Box::leak(format!("{tag} {}", "lorem ipsum dolor sit amet ".repeat(400)).into_boxed_str())
+}
+
+#[test]
+fn a_reply_cut_off_with_the_window_full_is_asked_again_only_with_the_history_compacted() {
+    // The fourth request and its reply fill `small-model`'s 20,000-token window as the
+    // provider counts them, and the reply stops there unfinished (a local model's
+    // thinking took the room left, 2026-12-02). Asked the same again it could only stop
+    // the same way, three times over: the history is compacted first, though by its
+    // bytes it is within its budget.
+    let run = compaction_parity(
+        "wall",
+        vec![
+            Reply::Text(sized("first")),
+            Reply::Text(sized("second")),
+            Reply::Text(sized("third")),
+            Reply::Cut("Let me think", 19_900, 100),
+            Reply::Text("done"),
+        ],
+        json!({"compaction": "digest"}),
+        |settings| settings.compaction = agent::Compaction::Digest,
+    );
+    assert_eq!(run.requests.len(), 5, "asked once more");
+    assert!(!run.requests[3].contains(COMPACTED));
+    assert!(
+        run.requests[4].contains(COMPACTED) && run.requests[4].len() < run.requests[3].len() / 2,
+        "asked again with the history compacted"
+    );
+    assert_eq!(count(&run.events, "compacted"), 1);
+}
+
+#[test]
+fn a_history_the_provider_counts_too_full_for_a_reply_is_compacted_before_the_next_request() {
+    // By its bytes the history is within its budget; as the provider counted the third
+    // request, the next one would leave the reply (4,096 tokens) no room in the window.
+    let run = compaction_parity(
+        "counted-full",
+        vec![
+            Reply::Text(sized("first")),
+            Reply::Text(sized("second")),
+            Reply::Counted(sized("third"), 17_000, 300),
+            Reply::Text("done"),
+        ],
+        json!({"compaction": "digest"}),
+        |settings| settings.compaction = agent::Compaction::Digest,
+    );
+    assert_eq!(run.requests.len(), 4);
+    assert!(!run.requests[2].contains(COMPACTED));
+    assert!(
+        run.requests[3].contains(COMPACTED),
+        "the fourth turn starts compacted"
+    );
+    assert_eq!(count(&run.events, "compacted"), 1);
+    // Counted with room to spare, the same history is left as it is.
+    let roomy = compaction_parity(
+        "counted-roomy",
+        vec![
+            Reply::Text(sized("first")),
+            Reply::Text(sized("second")),
+            Reply::Counted(sized("third"), 9_000, 300),
+            Reply::Text("done"),
+        ],
+        json!({"compaction": "digest"}),
+        |settings| settings.compaction = agent::Compaction::Digest,
+    );
+    assert_eq!(count(&roomy.events, "compacted"), 0);
+}
+
+#[test]
+fn a_reply_the_provider_says_filled_the_window_compacts_the_history_before_the_next() {
+    // The provider says the third reply stopped because the model's window filled
+    // (Anthropic's stop reason), though its counts are far within the catalog's window:
+    // its word is taken, and the next turn starts compacted. On this wire (the chat one)
+    // the engine's recovery does not read Anthropic's reason: it takes that reply as
+    // finished and asks nothing again (on Anthropic's wire it asks again, compacted:
+    // `a_reply_that_filled_the_window_on_anthropics_wire_is_asked_again_compacted`).
+    let run = compaction_parity(
+        "window-filled",
+        vec![
+            Reply::Text(sized("first")),
+            Reply::Text(sized("second")),
+            Reply::WindowFull(sized("third"), 2_000, 300),
+            Reply::Text("done"),
+        ],
+        json!({"compaction": "digest"}),
+        |settings| settings.compaction = agent::Compaction::Digest,
+    );
+    assert_eq!(run.requests.len(), 4, "nothing asked again");
+    assert!(!run.requests[2].contains(COMPACTED));
+    assert!(
+        run.requests[3].contains(COMPACTED),
+        "the fourth turn starts compacted"
+    );
+    assert_eq!(count(&run.events, "compacted"), 1);
+    // The same counts from a reply that finished leave the history as it is.
+    let finished = compaction_parity(
+        "window-not-filled",
+        vec![
+            Reply::Text(sized("first")),
+            Reply::Text(sized("second")),
+            Reply::Counted(sized("third"), 2_000, 300),
+            Reply::Text("done"),
+        ],
+        json!({"compaction": "digest"}),
+        |settings| settings.compaction = agent::Compaction::Digest,
+    );
+    assert_eq!(count(&finished.events, "compacted"), 0);
+}
+
+/// The fake provider speaking Anthropic's wire (requests and replies: `anthropic_reply`).
+fn anthropic_host(root: &Path) -> Embedded {
+    let mut catalog = catalog_json(&fake().base);
+    catalog["providers"][0]["api_provider"] = json!("anthropic");
+    catalog["providers"][0]["request_contract"] = json!("anthropic-messages");
+    Embedded::new(
+        Box::new(DirPlaces(root.to_path_buf())),
+        Catalog::from_json(&catalog).unwrap(),
+    )
+}
+
+/// A reply on Anthropic's wire to request `id` of `session`: `text`, stopped for `stop`,
+/// the provider counting the request and the reply at these tokens.
+fn anthropic_reply(
+    host: &Embedded,
+    session: &str,
+    id: u64,
+    text: &str,
+    stop: &str,
+    (input, output): (u64, u64),
+) -> Vec<Value> {
+    let events = [
+        json!({"type": "message_start", "message": {"usage": {"input_tokens": input}}}),
+        json!({"type": "content_block_start", "index": 0,
+            "content_block": {"type": "text", "text": text}}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": stop},
+            "usage": {"output_tokens": output}}),
+        json!({"type": "message_stop"}),
+    ];
+    let stream: String = events
+        .iter()
+        .map(|event| {
+            format!(
+                "event: {}\ndata: {event}\n\n",
+                event["type"].as_str().unwrap()
+            )
+        })
+        .collect();
+    let (mut frames, streaming) = host.chunk(session, id, stream.as_bytes());
+    if streaming {
+        let done = json!({"kind": "response", "status": 200, "content_type": "text/event-stream"});
+        frames.extend(
+            host.deliver(session, id, answer_of(&done).unwrap())
+                .unwrap(),
+        );
+    }
+    frames
+}
+
+/// The messages of request `index` the app sent (an Anthropic one).
+fn sent_messages(app: &App<'_>, index: usize) -> Vec<Value> {
+    let sent: Value = serde_json::from_str(&app.run.requests[index]).unwrap();
+    sent["messages"].as_array().unwrap().clone()
+}
+
+#[test]
+fn a_reply_cut_off_on_anthropics_wire_is_asked_again_after_a_note_not_ending_on_it() {
+    // Claude 4.6 on refuses a request that ends with the model's own message: the request
+    // that asks again after a reply cut off at its output limit ends with the engine's
+    // note, and every later request carries the note in the same place. The history
+    // itself keeps only what was said.
+    let root = temp_root("cut-note");
+    let host = anthropic_host(&root);
+    let mut app = App::new(&host);
+    app.call("create", json!({"dir": "n", "provider": "fake"}));
+    app.hook = Some(Box::new(|host, session, id, index| {
+        let (text, stop) = match index {
+            1 => ("half an ans", "max_tokens"),
+            2 => ("wer.", "end_turn"),
+            _ => ("again", "end_turn"),
+        };
+        Some(anthropic_reply(host, session, id, text, stop, (100, 10)))
+    }));
+    let done = app.call("prompt", json!({"dir": "n", "text": "hello"}));
+    assert_eq!(done["result"]["stopped"]["complete"], true, "{done}");
+    let asked = sent_messages(&app, 1);
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert_eq!(asked[1]["role"], "assistant");
+    assert!(asked[1].to_string().contains("half an ans"));
+    assert_eq!(asked[2]["role"], "user");
+    assert!(
+        asked[2]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(CUT_OFF_NOTE),
+        "{asked:?}"
+    );
+    let history = app.call("history", json!({"dir": "n"}));
+    assert!(!history.to_string().contains("[runtime-note]"), "{history}");
+    app.call("prompt", json!({"dir": "n", "text": "more"}));
+    let later = sent_messages(&app, 2);
+    let roles: Vec<&str> = later.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "user", "assistant", "user"]);
+    assert_eq!(
+        later[..3],
+        asked[..],
+        "the note where the first request had it"
+    );
+    assert!(later[3].to_string().contains("wer."));
+    assert!(later[4].to_string().contains("more"));
+}
+
+#[test]
+fn a_reply_that_filled_the_window_on_anthropics_wire_is_asked_again_compacted() {
+    // The fourth reply stops because the model's window filled (Claude 4.5 on), with the
+    // provider's counts far within the catalog's: the engine asks again (an unfinished
+    // reply), and the request that does goes with the history compacted first, ending
+    // with the note.
+    let root = temp_root("window-anthropic");
+    let host = anthropic_host(&root);
+    let mut app = App::new(&host);
+    app.part = 4096;
+    let created = app.call(
+        "create",
+        json!({"dir": "w", "provider": "fake", "model": "small-model", "compaction": "digest"}),
+    );
+    assert!(created.get("result").is_some(), "{created}");
+    app.hook = Some(Box::new(|host, session, id, index| {
+        Some(match index {
+            1..=3 => anthropic_reply(
+                host,
+                session,
+                id,
+                sized(["first", "second", "third"][index - 1]),
+                "end_turn",
+                (1_000, 100),
+            ),
+            4 => anthropic_reply(
+                host,
+                session,
+                id,
+                "Let me think",
+                "model_context_window_exceeded",
+                (2_000, 300),
+            ),
+            _ => anthropic_reply(host, session, id, "done", "end_turn", (1_000, 10)),
+        })
+    }));
+    for prompt in TURNS {
+        let reply = app.call(
+            "prompt",
+            json!({"dir": "w", "text": format!("[t:w] {prompt}")}),
+        );
+        assert_eq!(reply["result"]["stopped"]["complete"], true, "{reply}");
+    }
+    assert_eq!(app.run.requests.len(), 5, "asked once more");
+    assert!(!app.run.requests[3].contains(COMPACTED));
+    assert!(
+        app.run.requests[4].contains(COMPACTED),
+        "asked again compacted"
+    );
+    let asked = sent_messages(&app, 4);
+    assert!(
+        asked.last().unwrap()["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with(CUT_OFF_NOTE),
+        "{asked:?}"
+    );
+    assert!(asked[asked.len() - 2].to_string().contains("Let me think"));
+    assert_eq!(count(&app.run.events, "compacted"), 1);
+}
+
+#[test]
+fn retry_after_replies_cut_off_again_and_again_asks_from_before_the_first_of_them() {
+    // Four replies stop unfinished at their output limit (not the window): the turn
+    // halts. Continue has nothing to go on from; retry asks again from before the first
+    // of them, with its attempts fresh.
+    let host = embedded(Box::new(MemoryPlaces));
+    let cut = || Reply::Cut("half an answer", 1_000, 4_096);
+    let mut app = App::new(&host).script(
+        "r",
+        vec![
+            Reply::Call("write_file", json!({"path": "a.txt", "content": "x"})),
+            cut(),
+            cut(),
+            cut(),
+            cut(),
+            cut(),
+            Reply::Text("done"),
+        ],
+    );
+    app.call(
+        "create",
+        json!({"dir": "r", "provider": "fake", "model": "small-model"}),
+    );
+    app.call("prompt", json!({"dir": "r", "text": "write it"}));
+    assert_eq!(app.run.requests.len(), 5, "the call, then four cut replies");
+    let halted = app.call("status", json!({"dir": "r"}))["result"].clone();
+    assert_eq!(
+        halted["stop_text"], "stopped: too many incomplete responses",
+        "{halted}"
+    );
+    let continued = app.call("continue", json!({"dir": "r"}));
+    assert_eq!(
+        app.run.requests.len(),
+        5,
+        "continue sends nothing: {continued}"
+    );
+    let retried = app.call("retry", json!({"dir": "r"}));
+    assert!(retried.get("result").is_some(), "{retried}");
+    assert_eq!(
+        app.run.requests[5], app.run.requests[1],
+        "asked again as before the first cut reply"
+    );
+    // A fresh allowance: one more cut reply is asked again, then the answer comes.
+    assert_eq!(app.run.requests.len(), 7);
+    let status = app.call("status", json!({"dir": "r"}))["result"].clone();
+    assert_eq!(status["complete"], true, "{status}");
+    let read = app.call("read", json!({"dir": "r", "path": "a.txt"}));
+    assert_eq!(read["result"]["content"], "x", "the work before it stays");
+}
+
+#[test]
+fn retry_after_the_sessions_first_request_was_cut_off_again_and_again_asks_it_again() {
+    // No point comes before the session's first request: retry goes back to the oldest
+    // point there is, after its first cut reply, and asks again as the turn's second
+    // request did (going on from what that reply wrote).
+    let host = embedded(Box::new(MemoryPlaces));
+    let cut = || Reply::Cut("half an answer", 1_000, 4_096);
+    let mut app =
+        App::new(&host).script("f", vec![cut(), cut(), cut(), cut(), Reply::Text("done")]);
+    app.call(
+        "create",
+        json!({"dir": "f", "provider": "fake", "model": "small-model"}),
+    );
+    app.call("prompt", json!({"dir": "f", "text": "answer it"}));
+    assert_eq!(app.run.requests.len(), 4);
+    let retried = app.call("retry", json!({"dir": "f"}));
+    assert!(retried.get("result").is_some(), "{retried}");
+    assert_eq!(app.run.requests.len(), 5);
+    assert_eq!(
+        app.run.requests[4], app.run.requests[1],
+        "asked as the second was"
+    );
+    let status = app.call("status", json!({"dir": "f"}))["result"].clone();
+    assert_eq!(status["complete"], true, "{status}");
+}
+
 #[test]
 fn compaction_by_digest_sends_no_summary_request() {
+    // (Nor says it is asking for one: `compacting` is for a summary the model writes.)
     let script = vec![
         Reply::Text(long("first")),
         Reply::Text(long("second")),
@@ -3988,6 +5057,7 @@ fn compaction_by_digest_sends_no_summary_request() {
     assert!(run.requests.iter().all(|r| !r.contains(SUMMARY_SYSTEM)));
     assert!(run.requests[3].contains(COMPACTED) && run.requests[3].contains("User asked: [t:"));
     assert_eq!(count(&run.events, "compacted"), 1);
+    assert_eq!(count(&run.events, "compacting"), 0);
 }
 
 /// Three long turns of session `dir` (on `small-model`) in `app`, so that the next

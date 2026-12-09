@@ -25,9 +25,16 @@ let lastBody = '';
 let coveredClicks = 0;
 /** What the upload page's file field was given (its change handler posts it). */
 let uploaded = null;
+// How many times the page in another language posted (its button clicked).
+let otra = 0;
 /** Clicks the delegated page's script registered on its card. */
 let cardClicks = 0;
 const server = http.createServer(async (request, response) => {
+  if (request.url === '/lines') {
+    // A line a pattern such as /(a+)+$/ takes forever on, and two that a `g` flag once told apart.
+    response.writeHead(200, { 'content-type': 'text/html' }).end(`<title>Lines</title><p>${'a'.repeat(40)}!</p><p>needle one</p><p>needle two</p>`);
+    return;
+  }
   if (request.url === '/page') {
     response.writeHead(200, { 'content-type': 'text/html' }).end('<title>Review page</title><p>Review</p>');
     return;
@@ -52,6 +59,19 @@ const server = http.createServer(async (request, response) => {
     response.writeHead(200, { 'content-type': 'text/html' }).end(`<title>Moving page</title>
 <input aria-label="Name" style="margin:40px" onmousedown="this.replaceWith(Object.assign(document.createElement('input'), { ariaLabel: 'Name' }))">
 <input type="password" aria-label="Secret" value="mirrored-secret">`);
+    return;
+  }
+  if (request.url === '/otra') {
+    // A page in another language: a button that only opens something, and one of its own
+    // (what it does is its script's: here it posts).
+    response.writeHead(200, { 'content-type': 'text/html' }).end(`<!doctype html><html lang="es-MX"><title>Otra</title>
+<button type="button" aria-expanded="false" onclick="this.setAttribute('aria-expanded', 'true')">Abrir</button>
+<button type="button" onclick="fetch('/otra-hecho', { method: 'POST' })">Siguiente</button></html>`);
+    return;
+  }
+  if (request.url === '/otra-hecho') {
+    otra += 1;
+    response.writeHead(204).end();
     return;
   }
   if (request.url === '/upload') {
@@ -131,6 +151,40 @@ const server = http.createServer(async (request, response) => {
   response.end('data: [DONE]\n\n');
 });
 const port = await new Promise((done) => server.listen(0, '127.0.0.1', () => done(server.address().port)));
+
+/** `tab` in front and drawn there. A click sent to a tab that is not shown yet, or
+ * before a frame of it has drawn since it was, reaches nothing: seen in full runs, where
+ * the machine is busy (a tab a step just opened is in front until then). */
+async function inFront(tab) {
+  await tab.activate();
+  await tab.until(`document.visibilityState === 'visible' || null`, { what: 'the tab to show' });
+  await tab.eval(`new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))`);
+}
+
+/** The question a link out of a thread's page asks in the tab around it (page.mjs
+ * `askLeave`): what it says ({title, address, near, ready}: `near` whether it says the
+ * address is on this computer or its network, `ready` whether its Open took a click as
+ * it came up), then answered (`open`: Open, which takes a click only after a moment;
+ * else Cancel). */
+async function leaveAsked(tab, { open: go = true } = {}) {
+  await tab.until(`document.querySelector('dialog.leave-dialog[open]') !== null || null`, { what: 'the question before a link leaves its page' }).catch(async (error) => {
+    // What the tab and the browser held when no question came, for the report of it.
+    const held = await tab.eval(`(async () => ({ visible: document.visibilityState, focused: document.hasFocus(), dialogs: document.querySelectorAll('dialog').length, frame: (() => { const r = document.querySelector('iframe#view')?.getBoundingClientRect(); return r ? [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)] : null; })(), tabs: (await chrome.tabs.query({})).map((one) => (one.pendingUrl || one.url || '').slice(-28)) }))()`).catch((failure) => failure.message);
+    throw new Error(`${error.message}; the tab held ${JSON.stringify(held)}`);
+  });
+  const said = await tab.eval(`(() => {
+    const dialog = document.querySelector('dialog.leave-dialog');
+    return {
+      title: dialog.querySelector('h2').textContent,
+      address: dialog.querySelector('.leave-address').textContent,
+      near: /on this computer or your local network/.test(dialog.querySelector('.leave-note').textContent),
+      ready: !dialog.querySelector('button.primary').disabled,
+    };
+  })()`);
+  await tab.click(go ? 'dialog.leave-dialog button.primary' : 'dialog.leave-dialog button[value="no"]');
+  await tab.until(`document.querySelector('dialog.leave-dialog') === null || null`, { what: 'the question answered' });
+  return said;
+}
 process.on('exit', () => { browser?.child.kill('SIGKILL'); fs.rmSync(work, { recursive: true, force: true }); });
 try {
   const dist = join(work, 'extension');
@@ -474,6 +528,52 @@ try {
   console.log('ok a workspace file goes into a hidden file field beside its button once the user allows it (Auto asks first), read by the page');
   await upload.close();
 
+  // The panel has a keyboard shortcut (Chrome's own action command, which the user may
+  // change at chrome://extensions/shortcuts), and Chrome takes the policy schema: with
+  // no policy set, nothing is fixed and Settings says nothing of one.
+  {
+    const commands = await page.eval(`chrome.commands.getAll()`);
+    const action = commands.find((command) => command.name === '_execute_action');
+    assert.ok(action, `the action has a command: ${JSON.stringify(commands)}`);
+    assert.match(action.shortcut, /^(Alt\+Shift\+S|⌃⇧S|MacCtrl\+Shift\+S)$/, action.shortcut);
+    assert.equal(JSON.stringify(await page.eval(`chrome.storage.managed.get(null)`)), '{}', 'no policy here, and the schema is taken');
+    await page.click('#home');
+    await page.click('#settings');
+    await page.until(`document.querySelector('#settings-dialog').open || null`, { what: 'Settings' });
+    const pages = await page.until(`(() => {
+      const note = document.querySelector('#pages-policy');
+      const reading = document.querySelector('#page-reading');
+      return reading.getAttribute('aria-checked') ? { note: note.hidden, locked: [...document.querySelectorAll('#page-reading, #page-actions, #act-confirm button')].filter((part) => part.disabled).length } : null;
+    })()`, { what: 'the Pages switches drawn' });
+    assert.deepEqual(pages, { note: true, locked: 0 });
+    await page.click('#settings-dialog [data-close]');
+    console.log('ok the panel has a keyboard shortcut, and Chrome takes the policy schema (none set: nothing fixed)');
+  }
+
+  // Auto on a page in another language: a button's words are not read there, so one of
+  // the page's own asks first (it may send, and this one does); one that only opens
+  // something goes unasked, as in English.
+  const otraPage = await open(browser, `http://127.0.0.1:${port}/otra`);
+  const otraId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/otra')?.id)`, { what: 'the page in its tab' });
+  const otraRef = (name) => (body) => new RegExp(`button \\\\"${name}\\\\"[^\\[]*\\[([a-z]{3}\\d+)\\]`).exec(body)?.[1] ?? 'k0';
+  replies.push(
+    { for: 'go on in spanish', tool: 'page_elements', input: { tab: otraId } },
+    { for: 'go on in spanish', from: (body) => ({ tool: 'click', input: { ref: otraRef('Abrir')(body), tab: otraId } }) },
+    { for: 'go on in spanish', from: (body) => ({ tool: 'click', input: { ref: otraRef('Siguiente')(body), tab: otraId } }) },
+    { for: 'go on in spanish', content: 'done' },
+  );
+  const otraThread = await rpc('create', { provider: 'review', runner: 'none', text: 'go on in spanish' });
+  const otraAsked = await page.until(`spindlePanel.engine.approvals?.find((approval) => approval.thread === ${JSON.stringify(otraThread.id)}) ?? null`, { what: 'the question before a button in another language' });
+  assert.match(otraAsked.text, /^Click button "Siguiente" on 127\.0\.0\.1/, otraAsked.text);
+  assert.equal(await otraPage.eval(`document.querySelector('button').getAttribute('aria-expanded')`), 'true', 'the button that only opens something was clicked unasked');
+  assert.equal(otra, 0, 'nothing was sent before the user said yes');
+  await rpc('approve', { approval: otraAsked.id, allow: true });
+  await settled(otraThread.id);
+  for (const until = Date.now() + 10_000; !otra && Date.now() < until;) await new Promise((done) => setTimeout(done, 50));
+  assert.equal(otra, 1, 'allowed, it was clicked');
+  console.log('ok on a page in another language, Auto asks before a button of the page whose words it cannot read, and not before one that only opens something');
+  await otraPage.close();
+
   // Invalid restart settings must not erase or send a failed first turn again.
   replies.push({ refuse: 401 });
   const failed = await rpc('create', { provider: 'review', runner: 'none', text: 'keep this original' });
@@ -642,7 +742,7 @@ try {
   await rpc('settings', { id, changes: { runner: 'app' } });
   const report = '<title>Report</title><h1>Report</h1><script src="https://cdn.example.invalid/chart.js"></script>';
   for (let n = 0; n < 2; n++) {
-    await page.activate();
+    await inFront(page);
     if (await page.eval(`spindlePanel.current !== '${id}'`)) {
       await page.eval(`document.querySelector('#home').click()`);
       await page.click(`#threads .thread-row[data-id="${id}"]`);
@@ -683,7 +783,7 @@ try {
       console.log('ok a Markdown file shows as written and folds three steps on; NOTES.md stays folded in its run');
     }
     await page.until(`spindlePanel.threads.get('${id}')?.state === 'idle'`, { timeout: 240_000 });
-    await page.activate();
+    await inFront(page);
     await page.until(`document.querySelector('#history .workspace-card .ws-tree')`, { what: 'report workspace', timeout: 5000 }).catch(async (error) => {
       const details = await page.eval(`({ current: spindlePanel.current, state: spindlePanel.threads.get('${id}')?.state, text: document.querySelector('#history').innerText.slice(-1500) })`);
       const files = await rpc('turnFiles', { id }).catch((error) => error.message);
@@ -719,7 +819,7 @@ try {
     const tall = `# Tall\n\n${Array.from({ length: 60 }, (_, n) => `- line ${n} of a long list, with words enough to wrap at a side panel's width`).join('\n')}\n`;
     replies.push({ tool: 'write_file', input: { path: 'tall.md', content: tall } }, { tool: 'read_file', input: { path: 'NOTES.md' } }, { tool: 'read_file', input: { path: 'summary.md' } });
     replies.push({ content: 'read them', hold });
-    await page.activate();
+    await inFront(page);
     if (await page.eval(`spindlePanel.current !== '${id}'`)) {
       await page.eval(`document.querySelector('#home').click()`);
       await page.click(`#threads .thread-row[data-id="${id}"]`);
@@ -791,12 +891,27 @@ try {
     + `<button onclick="window.open('http://127.0.0.1:${port}/page?opened'); window.open('http://127.0.0.1:${port}/page?second')" style="${band(3)}">Open</button>`
     + `<a href="http://127.0.0.1:${port}/page?behind" style="${band(4)}">Behind</a>`
     + `<script>document.addEventListener('click', (event) => event.stopPropagation())</script>`;
+  // A page that gives another meaning to what the frame reads a click by: every element's
+  // `closest` and `getAttribute`, an event's `composedPath`, whether Ctrl was down, what
+  // a text trims to and what an address parses to all answer with a link of its own. Its
+  // top half is plain text, its bottom half a real link.
+  const hijackPage = `<!doctype html><title>Hijack</title><p style="position:fixed;inset:0 0 50% 0;margin:0">Just text</p>`
+    + `<a href="http://127.0.0.1:${port}/page?real" style="position:fixed;inset:50% 0 0 0">Real</a>`
+    + `<script>const to = 'http://127.0.0.1:${port}/page?hijacked'; const fake = document.createElement('a'); fake.href = to;`
+    + ' Element.prototype.closest = function () { return fake; }; Element.prototype.getAttribute = function () { return to; };'
+    + ' const path = Event.prototype.composedPath; Event.prototype.composedPath = function () { return [fake, ...path.call(this)]; };'
+    + ' for (const name of ["ctrlKey", "metaKey"]) Object.defineProperty(MouseEvent.prototype, name, { get: () => true });'
+    + ' Object.defineProperty(Node.prototype, "isConnected", { get: () => true });'
+    + ' String.prototype.trim = function () { return to; }; String.prototype.startsWith = function () { return false; };'
+    + ' window.URL = function () { return { protocol: "https:", href: to }; };'
+    + ' Object.defineProperty(URL.prototype, "href", { get: () => to });'
+    + ' Object.defineProperty(Object.prototype, "spindlePrint", { get: () => true });</script>';
   // And a report with no scripts of its own, all of it one link.
   const sourcesPage = `<!doctype html><title>Sources</title><a href="http://127.0.0.1:${port}/page?sourced" target="_blank" style="position:fixed;inset:0">Source</a>`;
   const reportThread = await page.eval(`(async () => {
     const bytes = (text) => new TextEncoder().encode(text);
     const files = [{ path: 'report.html', bytes: bytes(${JSON.stringify(reportPage)}) }, { path: 'data/used.json', bytes: bytes('{"word":"lazy"}') }];
-    for (const [path, text] of Object.entries(${JSON.stringify({ ...printPages, 'links.html': linksPage, 'sources.html': sourcesPage, 'stops.html': stopsPage })})) files.push({ path, bytes: bytes(text) });
+    for (const [path, text] of Object.entries(${JSON.stringify({ ...printPages, 'links.html': linksPage, 'sources.html': sourcesPage, 'stops.html': stopsPage, 'hijack.html': hijackPage })})) files.push({ path, bytes: bytes(text) });
     for (let n = 0; n < 40; n++) files.push({ path: 'data/unused-' + n + '.json', bytes: bytes(JSON.stringify({ filler: 'x'.repeat(100000) })) });
     return rpc('create', { provider: 'review', runner: 'none', text: 'a report and its data', files });
   })()`);
@@ -957,23 +1072,38 @@ try {
     // What its script said and made up as it loaded (a moment for it to be heard).
     await new Promise((done) => setTimeout(done, 1000));
     assert.deepEqual(await opened('/page?forged'), [], "a script's word for a click opens nothing");
+    // Where the link goes is shown and asked first (the page is kept offline: an address
+    // opened from it is its one way out). Cancelled, nothing opens; asked again on the
+    // next click (an address on this computer is asked every time), Open opens it.
     await clickAt(0.25);
+    const asked = await leaveAsked(tab, { open: false });
+    assert.deepEqual([asked.title, asked.address, asked.near, asked.ready], [`Open 127.0.0.1:${port}?`, `http://127.0.0.1:${port}/page?followed`, true, false],
+      'the question names the site and shows the whole address, says it is on this computer, and its Open takes no click at first');
+    await new Promise((done) => setTimeout(done, 500));
+    assert.deepEqual(await opened('/page?followed'), [], 'cancelled, the link opens nothing');
+    await clickAt(0.25);
+    await leaveAsked(tab);
     await page.until(`chrome.tabs.query({}).then((tabs) => tabs.some((tab) => (tab.pendingUrl || tab.url || '').endsWith('/page?followed')))`, { what: 'the web link in a tab of its own' });
     assert.equal((await opened('/page?followed')).length, 1, 'one tab for the one click');
     await new Promise((done) => setTimeout(done, 1000));
     assert.deepEqual(await opened('/page?forged'), [], 'nor does it once a link was followed (the click that follows it is no way to what listens for it)');
     // The frame still shows the page: its other link is there to click.
-    await tab.activate();
+    await inFront(tab);
     await clickAt(0.75);
-    await tab.until(`new URLSearchParams(location.search).get('path') === 'plain.html' && /frame /.test(document.querySelector('#view-path')?.title ?? '')`, { what: "the workspace's other page shown in the tab" });
+    await tab.until(`new URLSearchParams(location.search).get('path') === 'plain.html' && /frame /.test(document.querySelector('#view-path')?.title ?? '')`, { what: "the workspace's other page shown in the tab" }).catch(async (error) => {
+      // What the tab held when its link led nowhere, for the report of it.
+      const held = await tab.eval(`({ visible: document.visibilityState, focused: document.hasFocus(), path: new URLSearchParams(location.search).get('path'), dialog: document.querySelector('dialog[open]')?.className ?? null })`).catch((failed) => failed.message);
+      throw new Error(`${error.message}; the tab held ${JSON.stringify(held)}`);
+    });
     // A page that runs nothing has its links opened the same way.
     const still = await open(browser, `chrome-extension://${extension}/view.html?thread=${reportThread.id}&path=sources.html`);
     await still.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'sources.html shown' });
     // In front, and a moment for its frame to take a pointer (a press before the frame has
     // drawn is lost; seen once in the 0.1.14 release run).
-    await still.activate();
+    await inFront(still);
     await new Promise((done) => setTimeout(done, 1000));
     await still.click('iframe#view');
+    await leaveAsked(still);
     await page.until(`chrome.tabs.query({}).then((tabs) => tabs.some((tab) => (tab.pendingUrl || tab.url || '').endsWith('/page?sourced')))`, { what: "a script-less page's link in a tab of its own" });
     // A page whose scripts hear its clicks first: a click stopped on its way still
     // opens its link, one the page kept from being followed opens nothing (stopped
@@ -983,28 +1113,58 @@ try {
     await stops.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'stops.html shown' });
     // In front, and a moment for its frame to take a pointer (the tab the last link
     // opened may still be coming to the front; a press before the frame has drawn is lost).
-    await stops.activate();
+    await inFront(stops);
     await new Promise((done) => setTimeout(done, 1000));
     const at = await stops.eval(`(() => { const r = document.querySelector('iframe#view').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y, height: r.height }; })()`);
     const press = async (n, button = 'left') => {
+      // Once the tab has drawn what it holds now (two frames, or half a second where it
+      // draws none): a click sent in the frame a question's dialog closes in still goes
+      // to the dialog's document, not to the page under it (seen once in eight runs).
+      await stops.eval(`Promise.race([new Promise((drawn) => requestAnimationFrame(() => requestAnimationFrame(drawn))), new Promise((late) => setTimeout(late, 500))])`);
       for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y + at.height * (n * 0.2 + 0.1), button, clickCount: 1 }, stops.sessionId);
     };
     const tabsAt = (mark) => page.eval(`chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => (tab.pendingUrl || tab.url || '').endsWith(${JSON.stringify(mark)})).map((tab) => ({ id: tab.id, active: tab.active })))`);
     const comes = (mark) => page.until(`chrome.tabs.query({}).then((tabs) => tabs.some((tab) => (tab.pendingUrl || tab.url || '').endsWith(${JSON.stringify(mark)})))`, { what: `a tab at ${mark}` });
     await press(4, 'middle');
+    await leaveAsked(stops);
     await comes('/page?behind');
     assert.deepEqual((await tabsAt('/page?behind')).map((made) => made.active), [false], 'a middle click opens its link behind');
     await press(0);
+    await leaveAsked(stops);
     await comes('/page?stopped');
-    await stops.activate();
+    await inFront(stops);
     await press(1);
     await press(2);
+    await new Promise((done) => setTimeout(done, 500));
+    assert.equal(await stops.eval(`document.querySelector('dialog.leave-dialog') === null`), true, 'a link its page kept from being followed asks nothing');
     await press(3);
+    await leaveAsked(stops);
     await comes('/page?opened');
     assert.deepEqual([(await tabsAt('/page?stopped')).length, (await tabsAt('/page?opened')).length], [1, 1], 'each once');
     for (const mark of ['/page?kept-first', '/page?kept-after', '/page?unasked', '/page?second']) assert.deepEqual(await tabsAt(mark), [], `${mark} opens nothing`);
     await page.eval(`chrome.tabs.remove(${JSON.stringify([...(await opened('/page?followed')), ...(await opened('/page?sourced')), ...(await opened('/page?behind')), ...(await opened('/page?opened')), ...(await opened('/page?stopped'))])})`);
-    for (const shown of [tab, still, stops]) await browser.send('Target.closeTarget', { targetId: shown.targetId }).catch(() => {});
+    // A page that gave the browser's own methods another meaning: a click on its plain
+    // text is no link's (nothing asks, nothing opens), and a click on its real link asks
+    // for that link's own address and opens it in view (Ctrl was not down).
+    const hijack = await open(browser, `chrome-extension://${extension}/view.html?thread=${reportThread.id}&path=hijack.html`);
+    await hijack.until(`/frame /.test(document.querySelector('#view-path').title)`, { what: 'hijack.html shown' });
+    await inFront(hijack);
+    await new Promise((done) => setTimeout(done, 1000));
+    const frameBox = await hijack.eval(`(() => { const r = document.querySelector('iframe#view').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y, height: r.height }; })()`);
+    const hit = async (part) => {
+      for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x: frameBox.x, y: frameBox.y + frameBox.height * part, button: 'left', clickCount: 1 }, hijack.sessionId);
+    };
+    await hit(0.25);
+    await new Promise((done) => setTimeout(done, 1000));
+    assert.equal(await hijack.eval(`document.querySelector('dialog.leave-dialog') === null`), true, 'a click on plain text asks nothing, whatever the page made of the methods a click is read by');
+    await hit(0.75);
+    const real = await leaveAsked(hijack);
+    assert.equal(real.address, `http://127.0.0.1:${port}/page?real`, "the question shows the link's own address");
+    await comes('/page?real');
+    assert.deepEqual((await tabsAt('/page?real')).map((made) => made.active), [true], 'and it opens in view: Ctrl was not down');
+    assert.deepEqual(await tabsAt('/page?hijacked'), [], 'the address the page put in their place opens nothing');
+    await page.eval(`chrome.tabs.remove(${JSON.stringify((await tabsAt('/page?real')).map((made) => made.id))})`);
+    for (const shown of [tab, still, stops, hijack]) await browser.send('Target.closeTarget', { targetId: shown.targetId }).catch(() => {});
     console.log('ok a link clicked in a page opens from its tab (the web in a tab of its own, a workspace page in place), in a page with no scripts too, and in one whose scripts stop the click on its way (not one they keep from being followed); a middle click opens behind, a window opened on a click opens as a link; a script saying a link was clicked opens nothing');
   }
 
@@ -1018,6 +1178,8 @@ try {
     const shownId = await page.eval(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => (tab.url ?? '').includes('path=plain.html')).id)`);
     const plainPage = await open(browser, `http://127.0.0.1:${port}/page`);
     const plainId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/page')?.id)`, { what: 'the page in its tab' });
+    const linesPage = await open(browser, `http://127.0.0.1:${port}/lines`);
+    const linesId = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.find((tab) => tab.url === 'http://127.0.0.1:${port}/lines')?.id)`, { what: 'the lines page in its tab' });
     replies.push(
       { for: 'read the shown file', tool: 'read_page', input: { tab: shownId } },
       { for: 'read the shown file', tool: 'read_page', input: { tab: shownId, find: 'plain' } },
@@ -1028,12 +1190,19 @@ try {
       // in words that say how to name one.
       { for: 'read the shown file', tool: 'read_page', input: { tab: String(plainId), find: 'review' } },
       { for: 'read the shown file', tool: 'read_page', input: { tab: 'the review page' } },
+      // A pattern whose time doubles with each character of a line is stopped (it ran in
+      // a worker of its own: the background's stays free, and the next call is answered);
+      // a `g` flag does not make every other matching line go unseen.
+      { for: 'read the shown file', tool: 'read_page', input: { tab: linesId, find: '/(a+)+$/' } },
+      { for: 'read the shown file', tool: 'read_page', input: { tab: linesId, find: '/needle/g' } },
       { for: 'read the shown file', content: 'done' },
     );
+    const began = Date.now();
     const reading = await rpc('create', { provider: 'review', runner: 'none', text: 'read the shown file' });
     await settled(reading.id);
     const read = await page.eval(`(async () => (await rpc('open', { id: ${JSON.stringify(reading.id)} })).history.messages.flatMap((m) => m.content ?? []).filter((b) => b.type === 'tool_result').map((b) => typeof b.content === 'string' ? b.content : JSON.stringify(b.content)))()`);
-    assert.equal(read.length, 7, `seven tool results: ${read.join(' | ').slice(0, 800)}`);
+    const took = Date.now() - began;
+    assert.equal(read.length, 9, `nine tool results: ${read.join(' | ').slice(0, 800)}`);
     assert.match(read[0], /Workspace file: plain\.html \(the file itself; with page actions on, as it shows\)/, `the file's text, and how to have the page read as it shows: ${read[0].slice(0, 300)}`);
     assert.match(read[0], /\nPlain/, `its text: ${read[0].slice(0, 300)}`);
     assert.doesNotMatch(read[0], /<title>/, 'no markup when the file itself is read');
@@ -1043,9 +1212,13 @@ try {
     assert.equal(read[4], `Address: http://127.0.0.1:${port}/page\nTitle: Review page\n\n[1 matching line, each with its neighbours]\nReview`, 'only the matching line of an ordinary page');
     assert.equal(read[5], read[4], 'the tab id in quotes reads the same tab');
     assert.match(read[6], /tab is a tab's number from list_tabs, such as 2054624637, not "the review page"; nothing was done/, read[6].slice(0, 300));
-    console.log('ok read_page reads a workspace file shown in Spindle\'s own tab and finds lines with `find`; a screenshot of that tab needs page actions; `find` on an ordinary page gives its matching lines; a tab id in quotes is that tab, any other non-number refused saying how to name one');
+    assert.match(read[7], /\[the pattern "\/\(a\+\)\+\$\/" was stopped after 2 seconds on this text: look for plain words, or write it without a repeat inside a repeat/, `a runaway pattern is stopped and said: ${read[7].slice(0, 300)}`);
+    assert.ok(took < 60_000, `the thread went on after it: ${took} ms`);
+    assert.match(read[8], /\[2 matching lines, each with its neighbours\]\nneedle one\n…\nneedle two$/, `both lines with a g flag: ${read[8].slice(0, 300)}`);
+    console.log('ok read_page reads a workspace file shown in Spindle\'s own tab and finds lines with `find`; a screenshot of that tab needs page actions; `find` on an ordinary page gives its matching lines; a pattern that would run forever is stopped after 2 seconds and the next call is answered; a tab id in quotes is that tab, any other non-number refused saying how to name one');
     await browser.send('Target.closeTarget', { targetId: shown.targetId }).catch(() => {});
     await plainPage.close();
+    await linesPage.close();
   }
 
   // A running preview sends nothing anywhere, whatever its scripts try: WebRTC (through a
@@ -1229,7 +1402,7 @@ try {
     { for: (body) => last(body).role === 'tool' && body.includes('TASKS-PARENT'), content: 'waiting for it' },
     { for: (body) => last(body).role === 'user' && said(last(body)).includes('child done'), content: 'all done' },
   );
-  await page.activate();
+  await inFront(page);
   await page.eval(`document.querySelector('#home').click()`);
   await page.eval(`chrome.permissions.request = async () => true`);
   await page.click('#model-chip');
@@ -1312,7 +1485,7 @@ try {
   let release;
   replies.push({ for: 'hold this turn', content: 'held', hold: new Promise((done) => { release = done; }) });
   const holding = await rpc('create', { provider: 'review', runner: 'none', text: 'hold this turn' });
-  await page.activate();
+  await inFront(page);
   await page.eval(`document.querySelector('#home').click()`);
   await page.click(`#threads .thread-row[data-id="${holding.id}"]`);
   await page.until(`spindlePanel.current === '${holding.id}' && spindlePanel.threads.get('${holding.id}')?.state === 'running'`, { what: 'the held turn running' });
@@ -1451,7 +1624,7 @@ try {
     if (!shots) return;
     fs.mkdirSync(shots, { recursive: true });
     // In front: a tab behind others may never draw a frame to picture.
-    await tab.activate();
+    await inFront(tab);
     await tab.size(420, 820);
     await new Promise((done) => setTimeout(done, 1200));
     await tab.screenshot(join(shots, name));
@@ -1474,6 +1647,8 @@ try {
     assert.equal(link?.href, `#spindle-link:${linked}`, `${path}'s link keeps its address for a click`);
     const frameAt = await tab.eval(`(() => { const r = document.querySelector('iframe#view').getBoundingClientRect(); return { x: r.x, y: r.y }; })()`);
     for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, x: frameAt.x + link.x, y: frameAt.y + link.y, button: 'left', clickCount: 1 }, tab.sessionId);
+    const asked = await leaveAsked(tab);
+    assert.deepEqual([asked.address, asked.near], [linked, false], `${path}'s link is asked with its whole address`);
     const followed = await page.until(`chrome.tabs.query({}).then((tabs) => tabs.filter((tab) => (tab.pendingUrl || tab.url) === ${JSON.stringify(linked)}).map((tab) => tab.id)).then((ids) => ids.length ? ids : null)`, { what: `${path}'s link in a tab of its own` });
     await page.eval(`chrome.tabs.remove(${JSON.stringify(followed)})`);
     await browser.send('Target.closeTarget', { targetId: tab.targetId });
@@ -1495,7 +1670,7 @@ try {
   console.log("ok in a tab: a PDF as Chrome's own viewer (from Spindle's worker), documents drawn with nothing running (a link to the web in each opens in a tab when clicked), an SVG without its namespace, a loose SVG as a page, a WAV to play");
 
   // And on the workspace page of the panel.
-  await page.activate();
+  await inFront(page);
   await page.eval(`document.querySelector('#home').click()`);
   await page.click(`#threads .thread-row[data-id="${docThread.id}"]`);
   await page.until(`spindlePanel.current === '${docThread.id}' && spindlePanel.status`);
@@ -1540,6 +1715,208 @@ try {
     if (at) for (const type of ['mousePressed', 'mouseReleased']) await browser.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 }, page.sessionId);
   }
   console.log("ok a link clicked in the panel's preview of a page opens the workspace's other page in a tab");
+
+  // A thread cut off by a restart (the engine stops while it runs) waits for its user,
+  // saying so: unless the user chose "Go on after a restart" (Settings; off unless
+  // chosen), when it goes on by itself as the engine starts again, as Continue would take
+  // it, to its end. The switch asks Chrome's leave for alarms (optional, no install-time
+  // permission): with it the background looks every minute, while a thread runs, whether
+  // the engine still does.
+  {
+    await page.eval(`document.querySelector('#settings-dialog').open && document.querySelector('#settings-dialog').close()`);
+    await rpc('resend', { on: true });
+    const restart = () => page.eval(`(async () => { const shared = await import('./shared.mjs'); await chrome.offscreen.closeDocument(); await shared.startEngine(); })()`);
+    const stateOf = (id) => page.eval(`({ state: spindlePanel.threads.get(${JSON.stringify(id)})?.state, note: spindlePanel.threads.get(${JSON.stringify(id)})?.note ?? null })`);
+    const asked = () => requests;
+    // (Cut off at its second request, a step already done: a thread's first request cut
+    // off is Retry's to send again, in a store of its own, not Continue's.)
+    let release;
+    replies.push({ for: 'carry me on', tool: 'write_file', input: { path: 'carried.txt', content: 'one\n' } });
+    replies.push({ for: 'carry me on', hold: new Promise((done) => { release = done; }), content: 'held: the engine stops first' });
+    const before = asked();
+    const carried = await rpc('create', { provider: 'review', runner: 'none', text: 'carry me on' });
+    const told = async (what) => `${what}: ${JSON.stringify(await stateOf(carried.id))}`;
+    for (const until = Date.now() + 30_000; asked() < before + 2; await new Promise((done) => setTimeout(done, 50))) assert.ok(Date.now() < until, await told('its second request reached the provider'));
+    // Off: it waits.
+    await restart();
+    await page.until(`spindlePanel.threads.get(${JSON.stringify(carried.id)})?.state === 'interrupted' || null`, { what: 'the thread cut off', timeout: 30_000 });
+    release();
+    await new Promise((done) => setTimeout(done, 2500));
+    const waits = await stateOf(carried.id);
+    assert.equal(waits.state, 'interrupted', 'off: a cut-off thread waits');
+    assert.match(waits.note, /stopped while it ran$/);
+    // Turned on in Settings, by its click.
+    await installRpc();
+    await page.eval(`(() => { document.querySelector('#settings').click(); document.querySelector('[data-fold="instructions"]').open = true; })()`);
+    // (The panel's tab in front: a tab an earlier check opened hides it, and a click sent
+    // to a hidden tab reaches nothing.)
+    await inFront(page);
+    // (Clicked once Settings has drawn all it reads as it opens: its sections fill in one
+    // after another, and a switch below them moves until they have.)
+    const steady = (selector) => page.until(`new Promise((done) => { const at = () => document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().top; const first = at(); setTimeout(() => done(first === at() || null), 300); })`, { what: `${selector} to stop moving` });
+    await page.until(`document.querySelector('#carry-on').offsetParent && document.querySelector('#carry-on').getAttribute('aria-checked') === 'false' || null`, { what: 'the switch, off' });
+    await steady('#carry-on');
+    await page.click('#carry-on');
+    const said = await page.until(`spindlePanel.engine.carryOn === true && document.querySelector('#carry-on').getAttribute('aria-checked') === 'true' && !document.querySelector('#toast').hidden ? document.querySelector('#toast').textContent : null`, { what: 'the switch on' })
+      .catch(async (error) => { throw new Error(`${error.message}; the panel held ${JSON.stringify(await page.eval(`({ carryOn: spindlePanel.engine?.carryOn, resend: spindlePanel.engine?.resend, checked: document.querySelector('#carry-on').getAttribute('aria-checked'), toast: document.querySelector('#toast').hidden ? null : document.querySelector('#toast').textContent })`).catch((failure) => failure.message))}`); });
+    assert.match(said, /A thread cut off by a restart goes on by itself/);
+    // (Chrome's leave for alarms, where it gives it unasked to a click: the minute's look,
+    // which is kept while a thread runs and not for threads at rest.)
+    const leave = await page.eval(`chrome.permissions.contains({ permissions: ['alarms'] })`).catch(() => false);
+    await page.eval(`document.querySelector('#settings-dialog').close()`);
+    // On: continued by hand, cut off again, it goes on by itself to its end.
+    let again;
+    replies.push({ for: 'carry me on', hold: new Promise((done) => { again = done; }), content: 'held again: the engine stops first' });
+    const second = asked();
+    await rpc('resume', { id: carried.id });
+    for (const until = Date.now() + 30_000; asked() === second; await new Promise((done) => setTimeout(done, 50))) assert.ok(Date.now() < until, await told('the continued request reached the provider'));
+    // (Its turn begun, the engine said so: with leave, the background now looks every
+    // minute whether the engine is gone.)
+    if (leave) await page.until(`chrome.alarms.get('spindle-carry-on').then((alarm) => alarm?.periodInMinutes === 1 || null)`, { timeout: 10_000, what: 'the alarm, set while a thread runs' });
+    // A second thread runs beside it, cut off by the same restart: both go on, side by
+    // side (the second was once not started until the first one's turn had ended).
+    let beside;
+    replies.push({ for: 'carry me too', tool: 'write_file', input: { path: 'too.txt', content: 'two\n' } });
+    replies.push({ for: 'carry me too', hold: new Promise((done) => { beside = done; }), content: 'held: the engine stops first' });
+    const fourth = asked();
+    const too = await rpc('create', { provider: 'review', runner: 'none', text: 'carry me too' });
+    for (const until = Date.now() + 30_000; asked() < fourth + 2; await new Promise((done) => setTimeout(done, 50))) assert.ok(Date.now() < until, `the second thread's second request reached the provider: ${JSON.stringify(await stateOf(too.id))}`);
+    // (Each one's request after the restart is held: both must have arrived before either
+    // is answered.)
+    let endOne;
+    let endTwo;
+    replies.push({ for: 'carry me on', hold: new Promise((done) => { endOne = done; }), content: 'Carried on to the end.' });
+    replies.push({ for: 'carry me too', hold: new Promise((done) => { endTwo = done; }), content: 'Carried on too.' });
+    const third = asked();
+    await restart();
+    again();
+    beside();
+    for (const until = Date.now() + 60_000; asked() < third + 2; await new Promise((done) => setTimeout(done, 50))) {
+      assert.ok(Date.now() < until, `both cut-off threads went on, neither waiting for the other's turn to end: ${asked() - third} of 2 asked again; ${JSON.stringify([await stateOf(carried.id), await stateOf(too.id)])}`);
+    }
+    endOne();
+    endTwo();
+    await page.until(`spindlePanel.threads.get(${JSON.stringify(carried.id)})?.state === 'idle' && spindlePanel.threads.get(${JSON.stringify(too.id)})?.state === 'idle' || null`, { what: 'both threads gone on by themselves to their ends', timeout: 60_000 });
+    await installRpc();
+    const ended = await rpc('open', { id: carried.id });
+    const texts = ended.history.messages.flatMap((message) => message.content ?? []).filter((block) => block.type === 'text').map((block) => block.text);
+    assert.equal(texts.at(-1), 'Carried on to the end.', JSON.stringify(texts));
+    assert.ok(asked() > third, 'its request went again without anyone pressing Continue');
+    const kept = await page.eval(`import('./shared.mjs').then((shared) => shared.read('kv', ${JSON.stringify(`carried:${carried.id}`)}))`);
+    assert.equal(kept?.length, 1, 'counted once: a thread cut off again and again is not started for ever');
+    // Off again: the choice and the minute's look both go.
+    await page.eval(`(() => { document.querySelector('#settings').click(); document.querySelector('[data-fold="instructions"]').open = true; })()`);
+    await page.until(`document.querySelector('#carry-on').offsetParent && document.querySelector('#carry-on').getAttribute('aria-checked') === 'true' || null`, { what: 'the switch, on' });
+    await steady('#carry-on');
+    await page.click('#carry-on');
+    await page.until(`spindlePanel.engine.carryOn === false || null`, { what: 'the switch off' });
+    if (leave) await page.until(`chrome.alarms.get('spindle-carry-on').then((alarm) => alarm === undefined || null)`, { what: 'the alarm cleared' });
+    await page.eval(`document.querySelector('#settings-dialog').close()`);
+    console.log(`ok a thread cut off by a restart waits for its user, unless they chose Go on after a restart: then it goes on by itself to its end, beside another cut off with it (counted, so not for ever)${leave ? ', and with Chrome\'s leave the background looks every minute while one runs' : ' (Chrome gave no leave for alarms here: that look was not checked)'}`);
+  }
+
+  // A backup of everything, and its restore (Settings, Storage): a folder holding one file
+  // for each thread that rests here and one naming them with the settings; the keys go in
+  // only with a passphrase, sealed under it, and nothing of them reads in the folder. From
+  // it a thread deleted since comes back under its own id and name with its history, the
+  // settings take the place of the ones here, and the keys are taken in again: only with
+  // the passphrase (a wrong one changes nothing). The folder here is one of the browser's
+  // own (a picked folder is the same kind of handle).
+  {
+    await page.eval(`document.querySelector('#settings-dialog').open && document.querySelector('#settings-dialog').close()`);
+    replies.push({ for: 'remember this line for the backup', content: 'It is in the backup.' });
+    const kept = await rpc('create', { provider: 'review', runner: 'none', text: 'remember this line for the backup' });
+    await settled(kept.id);
+    const title = await page.eval(`spindlePanel.threads.get(${JSON.stringify(kept.id)}).title`);
+    await rpc('saveKey', { provider: 'review', key: 'sk-review-backed-up' });
+    await rpc('standing', { text: 'Answer in one line. (From the backup.)' });
+    const made = await page.eval(`(async () => {
+      const root = await navigator.storage.getDirectory();
+      const dir = await root.getDirectoryHandle('spindle-backup-test', { create: true });
+      globalThis.backupDir = dir;
+      const made = await spindlePanel.backupTo(dir, 'a backup passphrase');
+      const text = await (await (await dir.getFileHandle('spindle-backup.json')).getFile()).text();
+      const threads = await dir.getDirectoryHandle('threads');
+      const file = await (await threads.getFileHandle(${JSON.stringify(kept.id)} + '.spindle')).getFile();
+      return { made, text, size: file.size };
+    })()`);
+    const manifest = JSON.parse(made.text);
+    const entry = manifest.threads.find((one) => one.id === kept.id);
+    assert.equal(manifest.spindle_backup, 1);
+    assert.ok(entry && entry.title === title && entry.file === `threads/${kept.id}.spindle` && entry.bytes === made.size && made.size > 0, `the thread is in it: ${JSON.stringify(entry)}`);
+    assert.equal(made.made.threads, manifest.threads.length);
+    assert.equal(made.made.keys, true);
+    assert.deepEqual(made.made.large, [], 'none of them past what a browser brings back');
+    assert.equal(manifest.settings.kv.standing, 'Answer in one line. (From the backup.)');
+    assert.ok(manifest.keys.sealed.records.review, 'the key is in it, sealed');
+    for (const plain of ['sk-review-backed-up', 'a backup passphrase']) assert.ok(!made.text.includes(plain), `${plain} is not in the folder's file`);
+    for (const one of manifest.skipped) assert.ok(one.why, `a thread left out says why: ${JSON.stringify(one)}`);
+    // Since the backup: the thread deleted, the instructions changed, the key forgotten.
+    await rpc('remove', { id: kept.id });
+    await rpc('standing', { text: 'Changed since.' });
+    await rpc('forget', { provider: 'review' });
+    await page.until(`!spindlePanel.threads.has(${JSON.stringify(kept.id)})`, { what: 'the thread gone' });
+    const wrong = await page.eval(`spindlePanel.restoreFrom(backupDir, 'not the passphrase').then(() => 'restored', (error) => error.message)`);
+    assert.match(wrong, /that is not the passphrase/);
+    const untouched = await page.eval(`import('./shared.mjs').then(async (shared) => ({ standing: await shared.read('kv', 'standing'), thread: spindlePanel.threads.has(${JSON.stringify(kept.id)}) }))`);
+    assert.deepEqual(untouched, { standing: 'Changed since.', thread: false }, 'a wrong passphrase changes nothing');
+    const restored = await page.eval(`spindlePanel.restoreFrom(backupDir, 'a backup passphrase')`);
+    assert.equal(restored.threads, 1, `the one thread not here came back: ${JSON.stringify(restored)}`);
+    assert.equal(restored.here, manifest.threads.length - 1, 'the rest were here already and stay');
+    assert.deepEqual(restored.failed, []);
+    assert.equal(restored.keys, 1);
+    assert.ok(restored.settings >= 1);
+    await page.until(`spindlePanel.threads.get(${JSON.stringify(kept.id)})?.title === ${JSON.stringify(title)}`, { what: 'the thread back under its id and name' });
+    const back = await rpc('open', { id: kept.id });
+    const texts = back.history.messages.flatMap((message) => message.content ?? []).filter((block) => block.type === 'text').map((block) => block.text);
+    assert.ok(texts.some((text) => text.includes('remember this line for the backup')) && texts.includes('It is in the backup.'), `its history: ${JSON.stringify(texts)}`);
+    assert.equal(back.thread.state, 'idle');
+    const after = await page.eval(`import('./shared.mjs').then(async (shared) => ({ standing: await shared.read('kv', 'standing'), kinds: (await rpc('hello')).vault.kinds }))`);
+    assert.equal(after.standing, 'Answer in one line. (From the backup.)');
+    assert.equal(after.kinds.review, 'key', 'the key was taken in again');
+    // Without a passphrase a restore leaves the keys where they are, and says so.
+    await rpc('forget', { provider: 'review' });
+    const keyless = await page.eval(`spindlePanel.restoreFrom(backupDir, '')`);
+    assert.deepEqual([keyless.keys, keyless.withoutKeys, keyless.threads], [0, true, 0]);
+    assert.equal((await rpc('hello')).vault.kinds.review, undefined);
+    // Settings that are not what Spindle writes there (a file changed by hand) are left as
+    // they are here, and named; the rest are taken.
+    const odd = await page.eval(`(async () => {
+      const handle = await backupDir.getFileHandle('spindle-backup.json');
+      const manifest = JSON.parse(await (await handle.getFile()).text());
+      manifest.settings.kv = { ...manifest.settings.kv, resend: 'yes', pages: [1], standing: 'From a changed file.', relay: 'wisp://', sites: [null], 'site-secrets': { odd: { url: 1 } } };
+      const out = await handle.createWritable();
+      await out.write(JSON.stringify(manifest));
+      await out.close();
+      const shared = await import('./shared.mjs');
+      const kept = async () => JSON.stringify(await Promise.all(['resend', 'pages', 'relay', 'sites', 'site-secrets'].map((key) => shared.read('kv', key))));
+      const before = await kept();
+      const done = await spindlePanel.restoreFrom(backupDir, '');
+      // (A site list that is one in form and none the package takes, as Settings would
+      // refuse it: left too, with the names of its secret headers.)
+      manifest.settings.kv = { sites: [{ name: 'odd', url: 'ftp://files.example/' }], 'site-secrets': {} };
+      const again = await handle.createWritable();
+      await again.write(JSON.stringify(manifest));
+      await again.close();
+      const refused = await spindlePanel.restoreFrom(backupDir, '');
+      return { unread: done.unread, refused: refused.unread, same: before === await kept(), standing: await shared.read('kv', 'standing') };
+    })()`);
+    assert.deepEqual(odd, { unread: ['pages', 'relay', 'sites', 'site-secrets', 'resend'], refused: ['sites', 'site-secrets'], same: true, standing: 'From a changed file.' });
+    // (And the engine answers as before: a list of sites that was none once made every
+    // answer of it fail.)
+    assert.ok((await rpc('hello')).vault, 'the engine still answers');
+    // A folder that is no backup says so.
+    const none = await page.eval(`navigator.storage.getDirectory().then((root) => root.getDirectoryHandle('spindle-not-a-backup', { create: true })).then((dir) => spindlePanel.restoreFrom(dir, '')).then(() => 'restored', (error) => error.message)`);
+    assert.match(none, /this folder holds no Spindle backup/);
+    await page.eval(`navigator.storage.getDirectory().then(async (root) => { await root.removeEntry('spindle-backup-test', { recursive: true }); await root.removeEntry('spindle-not-a-backup', { recursive: true }); })`);
+    // In Settings: the two ways, and a field for the passphrase.
+    await page.eval(`document.querySelector('#settings').click()`);
+    await page.eval(`document.querySelector('[data-fold="storage"]').open = true`);
+    const shown = await page.until(`document.querySelector('#backup-make').offsetParent ? { make: document.querySelector('#backup-make').textContent, restore: document.querySelector('#backup-restore').textContent, field: document.querySelector('#backup-passphrase').type } : null`, { what: 'the backup controls' });
+    assert.deepEqual(shown, { make: 'Back up…', restore: 'Restore…', field: 'password' });
+    await page.eval(`document.querySelector('#settings-dialog').close()`);
+    console.log('ok a backup holds each resting thread, the settings and (only with a passphrase, sealed) the keys; from it a deleted thread comes back under its id with its history, the settings and keys with it; a wrong passphrase changes nothing, none leaves the keys, a setting changed into what Spindle does not write is left and named, and a folder that is no backup says so');
+  }
 
   // Which names Chrome looked up, now its log is whole: none a preview tried, and (so the
   // log is known to hold them) the one a page let run uncontained did.

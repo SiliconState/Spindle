@@ -82,3 +82,23 @@ export function mdNodes(parent, list) {
   }
   return parent;
 }
+
+/** `list` drawn into `parent` over what an earlier call drew there (`parts`, returned:
+ * each block as it was drawn and the nodes it made), from the first block that reads
+ * otherwise; those before it stay as they are. For text that grows (a reply as it
+ * streams): drawn whole each time, it costs its whole length each time (laid out again
+ * too: 54 ms a frame at 64 KB, measured), and this what is new. */
+export function mdRedraw(parent, list, parts = []) {
+  const keys = list.map((block) => JSON.stringify(block));
+  let same = 0;
+  let kept = 0;
+  while (same < keys.length && same < parts.length && keys[same] === parts[same].key) kept += parts[same++].nodes;
+  while (parent.childNodes.length > kept) parent.lastChild.remove();
+  parts.length = same;
+  for (let at = same; at < list.length; at++) {
+    const before = parent.childNodes.length;
+    mdNodes(parent, [list[at]]);
+    parts.push({ key: keys[at], nodes: parent.childNodes.length - before });
+  }
+  return parts;
+}

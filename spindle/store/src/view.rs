@@ -607,6 +607,31 @@ impl<'a> ReadView<'a> {
         Ok(())
     }
 
+    /// Each model reply applied to the conversation, newest first, as the revision that
+    /// applied it and its effect's id; `visit` returns true to stop. Replies a rewind
+    /// left behind are among them (`counted_reply` tells which are on the head's line).
+    /// The revisions are walked from the newest (their own index, kept the outer loop),
+    /// so a long session is not read for the one reply asked for.
+    pub fn applied_model_replies(
+        &mut self,
+        mut visit: impl FnMut(u64, String) -> bool,
+    ) -> Result<()> {
+        let mut statement = self.db.prepare(
+            "SELECT p.revision,a.effect FROM applied_receipts p CROSS JOIN attempts a ON a.id=p.attempt CROSS JOIN revisions r ON r.revision=p.revision
+             WHERE r.scope=?1 AND a.implementation='dext-provider-v1' ORDER BY p.revision DESC",
+        )?;
+        let mut rows = statement.query([SCOPE])?;
+        while let Some(row) = rows.next()? {
+            if visit(
+                crate::nonnegative_id(row, 0)?,
+                crate::bounded_label(row, 1)?,
+            ) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     /// How many model replies are stored at or before receipt row `through`.
     pub fn model_receipt_count(&mut self, through: i64) -> Result<u64> {
         Ok(crate::cached_row(
@@ -761,6 +786,18 @@ impl<'a> ReadView<'a> {
                 abandoned: crate::nonnegative_id(row, 2)?,
             })
         })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The revisions that committed a compaction of the conversation (a summary in the
+    /// place of its older messages, or their long tool results cleared), oldest first:
+    /// each is named for the revision it was made from (`Step::compact_need`).
+    pub fn compactions(&mut self) -> Result<Vec<u64>> {
+        let mut statement = self.db.prepare(
+            "SELECT p.revision FROM proposals p JOIN revisions r ON r.revision=p.revision
+             WHERE r.scope=?1 AND p.id GLOB 'commit-compact-r*' ORDER BY p.revision",
+        )?;
+        let rows = statement.query_map([SCOPE], |row| crate::nonnegative_id(row, 0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 

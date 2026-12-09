@@ -207,6 +207,10 @@ body[data-view="workspace"] main { padding: 0 0 16px; }
 #intro { margin: 3vh 16px 20px; }
 #intro h2 { font-size: 22px; margin: 10px 0; }
 #intro p:not(.eyebrow) { color: var(--muted); font-size: 13px; line-height: 1.6; }
+/* A first run: the ways to give it a model, then things to try (the thread menu's rows). */
+#intro .start-lead { margin: 16px 0 0; color: var(--ink); font-weight: 600; }
+#intro .menu { margin-top: 6px; }
+#intro .menu button { width: 100%; }
 .search { display: flex; align-items: center; gap: 8px; height: 40px; padding: 0 12px; background: var(--surface); border: 1px solid var(--track); color: var(--muted); }
 .search:focus-within { border-color: var(--accent); }
 .search input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 0; font-size: 14px; color: var(--ink); outline: none; }
@@ -301,6 +305,11 @@ pre.code { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; paddin
 #history > .notice.state { margin-top: 0; }
 .halted-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .notice.compacted { white-space: normal; }
+/* A compaction under way: a dot breathing beside it until the summary is in. */
+.notice.compacting { display: flex; align-items: baseline; gap: 8px; white-space: normal; }
+.notice.compacting::before { content: ""; flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: breathe 1.6s ease-in-out infinite; }
+@keyframes breathe { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .notice.compacting::before { animation: none; } }
 .notice.compacted p { margin: 0 0 6px; }
 .notice.compacted summary { cursor: pointer; }
 .notice.compacted .summary-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; max-height: 320px; overflow: auto; margin: 6px 0; }
@@ -362,6 +371,19 @@ pre.code { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; paddin
 .tool-thumb img.shot { width: 100%; height: 100%; object-fit: cover; object-position: top; display: block; }
 .tool-lines { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .tool-in, .tool-out { font-family: var(--mono); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* What the model thought before a step: a line of it above its input (all of it with the
+   full input and output), and on a reply a quiet line that opens above it. */
+.tool-thought { font-size: 11.5px; font-style: italic; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thought-tag { margin-right: 6px; font-family: var(--mono); font-size: 10px; font-style: normal; letter-spacing: .08em; text-transform: uppercase; }
+.tool .thought-full { border-bottom: 1px solid var(--edge); }
+.tool pre.thought { color: var(--ink-2); padding-right: 36px; }
+.thought > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; min-height: 18px; font-family: var(--mono); font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.thought > summary::-webkit-details-marker { display: none; }
+.thought > summary:hover { color: var(--accent); }
+.thought[open] > summary .group-chevron { transform: rotate(90deg); }
+.thought-body { position: relative; margin: 4px 0 6px; border-left: 2px solid var(--edge); }
+.thought-text { padding: 2px 36px 2px 10px; font-size: 13px; line-height: 1.45; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40vh; overflow: auto; }
+.thought-body .copy { position: absolute; top: 0; right: 4px; }
 .tool-in { color: var(--ink); }
 .tool-out { color: var(--muted); }
 .tool.failed .tool-out { color: var(--error); }
@@ -553,6 +575,18 @@ body.dropping .composer-box { outline: 2px dashed var(--accent); outline-offset:
 #model-chip { height: 22px; min-height: 22px; display: inline-flex; align-items: center; gap: 5px; padding: 0 6px; border: 0; background: transparent; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; min-width: 0; max-width: 62%; flex-shrink: 1; }
 #model-words { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #model-chip:hover { color: var(--accent); }
+/* How full the model's context is (of where history compacts): a small ring and a number
+   beside the model, in the danger colour near the mark. */
+#context-chip { height: 22px; min-height: 22px; display: inline-flex; align-items: center; gap: 4px; padding: 0 4px; border: 0; background: transparent; font-family: var(--mono); font-size: 11px; color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+#context-chip:hover { color: var(--accent); }
+#context-chip.near { color: var(--error); }
+.context-ring { width: 10px; height: 10px; border-radius: 50%; background: conic-gradient(currentColor var(--full, 0%), var(--track) 0); }
+/* The same on the model page, under where history compacts: the ring, what the thread
+   holds now, and the link that compacts it after the words, read from the left. */
+#context-line { margin-top: 4px; }
+#context-line .context-ring { display: inline-block; vertical-align: -1px; margin-right: 6px; }
+#context-line.near .context-ring { color: var(--error); }
+#context-now:not(:empty) { margin-right: 6px; }
 .box-line { display: flex; align-items: center; gap: 6px; padding: 4px 4px 4px 10px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--hair); min-height: 28px; }
 .box-line > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .box-line .link-like { flex-shrink: 0; font-size: 12px; padding: 0 6px; }
@@ -580,6 +614,8 @@ body.dropping .composer-box { outline: 2px dashed var(--accent); outline-offset:
 /* ---- Pages (Settings, Model): the whole panel, a back button in their header. */
 dialog { color: var(--ink); background: var(--surface); border: 1px solid var(--line); border-radius: 0; padding: 16px; width: calc(100% - 20px); max-width: 520px; max-height: calc(100vh - 24px); overflow: auto; box-shadow: 0 10px 40px var(--shadow); }
 dialog::backdrop { background: #1a1b1555; }
+.leave-dialog .leave-address { font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; max-height: 9.5em; overflow: auto; padding: 8px; border: 1px solid var(--line); background: var(--input); margin: 0 0 10px; user-select: text; }
+.leave-dialog .leave-note { color: var(--muted); font-size: 12px; margin: 0 0 12px; }
 dialog h2 { margin: 4px 0 10px; overflow-wrap: anywhere; }
 dialog.page { position: fixed; inset: 0; width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; box-shadow: none; background-color: var(--page); overflow: hidden; flex-direction: column; }
 dialog.page[open] { display: flex; }
@@ -673,6 +709,10 @@ details[open] > summary > .chev { transform: rotate(90deg); }
 .storage-sub-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 12px; color: var(--ink-2); }
 .storage-sub-acts { display: flex; gap: 6px; flex-shrink: 0; }
 .storage-actions { padding: 0 16px; margin-top: 0; }
+/* A backup of everything: a passphrase for its keys (optional), then the two ways. */
+.backup-row { flex-wrap: wrap; align-items: center; }
+.backup-row input { flex: 1 1 160px; width: auto; min-width: 0; }
+.backup-row button { flex: none; }
 .storage-actions:has(> [hidden]:only-child) { display: none; }
 .facts { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12px; margin: 0; }
 .facts dt { color: var(--muted); }
@@ -682,6 +722,12 @@ details[open] > summary > .chev { transform: rotate(90deg); }
 .switch-row > div { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .switch-row strong, .switch-row label { font-size: 13px; font-weight: 600; color: var(--ink); }
 .switch-row small { font-size: 12px; color: var(--muted); line-height: 1.4; }
+/* A lesser setting folded under a row's note (the pause of a long turn, under the spend limit). */
+.row-fold > summary { list-style: none; cursor: pointer; width: fit-content; font-size: 12px; line-height: 1.4; color: var(--muted); text-decoration: underline dotted; text-underline-offset: 3px; }
+.row-fold > summary::-webkit-details-marker { display: none; }
+.row-fold > summary:hover, .row-fold[open] > summary { color: var(--ink); }
+.row-fold-body { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 6px 0 2px; font-size: 12px; line-height: 1.4; color: var(--muted); }
+dialog .row-fold-body input { width: 88px; padding: 4px 6px; font-size: 12px; }
 /* Switches say On or Off in words beside the track. */
 .switch { display: inline-flex; align-items: center; gap: 6px; height: 32px; min-height: 32px; padding: 0; border: 0; background: transparent; flex-shrink: 0; }
 .switch::before { content: "Off"; font-size: 11px; font-weight: 600; color: var(--muted); min-width: 20px; text-align: right; }

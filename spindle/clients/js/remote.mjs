@@ -199,6 +199,8 @@ export class RemoteClient {
   session(id, options) { return this.request('GET', `/v1/sessions/${id}`, options); }
   /** `{head, revision, messages}`. */
   messages(id, revision, options) { return this.request('GET', `/v1/sessions/${id}/messages${query({ revision })}`, options); }
+  /** The whole conversation as Markdown (`{text}`), from a host with the `transcript` feature. */
+  transcript(id, options) { return this.request('GET', `/v1/sessions/${id}/transcript`, options); }
   files(id, revision, options) { return this.request('GET', `/v1/sessions/${id}/files${query({ revision })}`, options); }
   /** A file's bytes (a Uint8Array). */
   async read(id, path, revision, options) {

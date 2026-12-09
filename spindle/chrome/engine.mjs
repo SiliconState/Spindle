@@ -38,10 +38,19 @@ worker.onmessage = async ({ data }) => {
     chrome.runtime.sendMessage({ type: data.type, thread: data.thread, tasks: data.tasks }).catch(() => {});
     return;
   }
+  // (A turn began: the service worker's minute's look for a stopped engine follows it.)
+  if (data?.type === 'carry_on') {
+    chrome.runtime.sendMessage({ type: data.type }).catch(() => {});
+    return;
+  }
+  if (data?.type === 'cycle') {
+    chrome.runtime.sendMessage({ type: data.type, thread: data.thread, path: data.path }).catch(() => {});
+    return;
+  }
   if (data?.type !== 'page_tool') return;
   let answer;
   try {
-    answer = await chrome.runtime.sendMessage({ type: 'page_tool', call: data.call, name: data.name, input: data.input, allowed: data.allowed, thread: data.thread, task: data.task });
+    answer = await chrome.runtime.sendMessage({ type: 'page_tool', call: data.call, name: data.name, input: data.input, allowed: data.allowed, thread: data.thread, task: data.task, path: data.path });
   } catch (error) {
     const { BROWSER, uncertain } = await tools;
     answer = uncertain(data.name, `${BROWSER}'s answer to the page tool was lost: ${error.message}`);

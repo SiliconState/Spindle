@@ -94,7 +94,8 @@ fn source_guidance() -> String {
     format!(
         "You can change Spindle itself (the app serving this chat, build {}) from this \
          thread: spindle_source with action checkout copies its current source into \
-         spindle/ (and gives your commands the Rust toolchain and the dext-engine sources); \
+         spindle/ (your commands get the dext-engine sources with the Rust toolchain, which \
+         only the user can turn on for a thread: the checkout says whether it is); \
          edit and test it there, then call spindle_install with a summary, which raises the \
          Spindle change card in the chat. Nothing is installed until the user taps its \
          Install (or types /install); the host then merges your \
@@ -598,6 +599,8 @@ impl Settings {
             compaction: Compaction::default(),
             compact_tokens: Some(driver::COMPACT_TOKENS),
             max_usd: None,
+            max_steps: Some(driver::TURN_STEPS),
+            show_thinking: false,
             self_edit: false,
             tools: vec![],
             builtin_tools: BuiltinTools::All,
@@ -771,6 +774,12 @@ pub(crate) fn execute_code_model_with_credentials(
         if prepared["endpoint"] != route.endpoint || prepared["contract"] != route.contract.as_str()
         {
             return Err("nested route changed; operator review required".into());
+        }
+        if !dext_native::attempt::endpoint_allowed(&route.endpoint) {
+            return Err(format!(
+                "{}. Nothing was sent",
+                driver::address_rule(&route.profile.id)
+            ));
         }
         let session = prepared["session"].as_str().ok_or("session required")?;
         let subscription = subscription_on(credentials, &route);
@@ -1568,6 +1577,11 @@ pub fn providers() -> Result<Vec<(String, Result<(String, String)>)>> {
             let state = match route(&profile.id, None)
                 .and_then(|route| live_headers(&route, "check").map(|_| route))
             {
+                // (Ready only where a request may go: said here, before a first turn
+                // meets the refusal.)
+                Ok(route) if !dext_native::attempt::endpoint_allowed(&route.endpoint) => {
+                    Err(driver::address_rule(&profile.id))
+                }
                 Ok(route) => Ok((route.contract.as_str().to_string(), route.model)),
                 Err(why) => Err(why),
             };
@@ -1837,6 +1851,26 @@ pub fn sandbox_available() -> bool {
     *AVAILABLE.get_or_init(|| open_isolated().is_ok())
 }
 
+/// Whether this host can run commands in its sandbox, and why not where it cannot (as
+/// `doctor` says it of a session: `spindle init` says it before there is one).
+pub fn sandbox_state() -> std::result::Result<(), String> {
+    open_isolated().map(|_| ())
+}
+
+/// Whether a run here gets a cgroup of its own (its memory and task count bounded, all
+/// of it ended at once): the host says its cgroup is delegated, and it is one this
+/// process can make children in. `spindle init` says it.
+pub fn runs_bounded() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        dext_native::cgroup::delegated_root().is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// The bubblewrap runner, proven to work on this host by a trivial run.
 fn open_isolated() -> std::result::Result<StrictExecutor, String> {
     let runner = open_bwrap()?;
@@ -2066,6 +2100,19 @@ impl Session {
         save_private(&self.dir.join("session.json"), &bytes)
     }
 
+    /// Saves the model requests a turn makes before it pauses (None: it never does).
+    /// Allowed wherever the session rests, a turn paused at its limit included: a turn
+    /// takes it as it begins and as it is continued past its pause, and it is part of
+    /// no request.
+    pub fn set_max_steps(&mut self, max_steps: Option<u32>) -> Result<()> {
+        if max_steps == Some(0) {
+            return Err("a step limit is a number of model requests, 1 or more, or none".into());
+        }
+        let mut settings = self.settings()?;
+        settings.max_steps = max_steps;
+        self.save_settings(&settings)
+    }
+
     /// Save new settings; refused while a turn is in progress. The user's own choice
     /// wins over a queued change for the fields it changes (`set_chosen_settings`).
     pub fn set_settings(&mut self, settings: Settings) -> Result<()> {
@@ -2084,7 +2131,16 @@ impl Session {
             && driver::before_model(
                 &crate::turn::restored(&snapshot.continuation).map_err(turn_error)?,
             );
-        if !before_model {
+        // The step limit alone shapes no request (a turn takes it as it begins, and as
+        // it is continued past its pause), so it may change wherever the session rests,
+        // a turn paused at its limit included. Nor does showing the model's thinking.
+        let steps_only = {
+            let mut now = self.settings()?;
+            now.max_steps = settings.max_steps;
+            now.show_thinking = settings.show_thinking;
+            now.to_json()? == settings.to_json()?
+        };
+        if !before_model && !steps_only {
             self.ensure_idle()?;
         }
         let before = self.settings()?.to_json()?;
@@ -2267,6 +2323,14 @@ impl Session {
             }
             need => self.drive_from(Some(need)),
         }
+    }
+
+    /// Compacts the history now, between turns, because the user asked
+    /// (`Driver::compact`): its summary is asked of the model as a turn's own is, and
+    /// the session rests again once it is committed.
+    pub fn compact_history(&mut self) -> Result<()> {
+        let need = self.driver.compact(&mut self.store)?;
+        self.drive_from(Some(need))
     }
 
     pub fn resume_until_unknown(&mut self) -> Result<()> {
@@ -2465,10 +2529,7 @@ impl Session {
         let (_, prior) = self.head()?;
         match prior.control().phase() {
             Phase::Stopped(Stop::Complete) => Ok(()),
-            Phase::Stopped(stop) => Err(format!(
-                "the last turn stopped ({}); rewind to a target first (`spindle targets`)",
-                stop_text(stop)
-            )),
+            Phase::Stopped(stop) => Err(driver::stopped_first(stop, "spindle")),
             Phase::ModelWait
                 if !self.settings()?.resend_unknown
                     && !self
@@ -2501,6 +2562,9 @@ impl Session {
             .credentials
             .route(&config.provider, Some(&config.model))
             .ok()?;
+        if !dext_native::attempt::endpoint_allowed(&route.endpoint) {
+            return None;
+        }
         let (source, input) = driver::summary_input(dropped, prompt);
         let prepared = code_model_request(&input, &route, state.execution(), &image_models).ok()?;
         // Journaled: counted once, reused after a crash, never sent twice.
@@ -2509,7 +2573,7 @@ impl Session {
             self.emit(Event::Usage { input, output });
             self.note_cost(driver::Counted::Summary(command));
         }
-        driver::summary_text(&reply)
+        driver::summary_text(&reply, dropped.room())
     }
 
     fn drive(&mut self) -> Result<()> {
@@ -2667,6 +2731,7 @@ impl Session {
             fresh: need.route.is_some(),
             observer: self.observer.clone(),
         });
+        let shown = self.settings().is_ok_and(|settings| settings.show_thinking);
         let (runtime, store, transport) = (&self.runtime, &mut self.store, &self.transport);
         let outcome = runtime.block_on(async {
             let watcher = watch.clone();
@@ -2690,7 +2755,11 @@ impl Session {
                             headers.ok_or(Error::Conflict)?,
                         )
                         .map(|live| {
+                            // Kept to be sent back where the request asked for thinking;
+                            // any other chat server's reasoning only where the thread's
+                            // reader asked to see it (`Settings::show_thinking`).
                             live.capture_reasoning(captures_reasoning(waiting.request().body()))
+                                .show_reasoning(shown)
                         })
                         .map_err(|_| Error::Invalid)?;
                         let recorded = transport
@@ -3675,7 +3744,7 @@ impl Session {
             .filter(|message| is_prompt(message))
             .count();
         let phase = match state.control().phase() {
-            Phase::Stopped(stop) => stop_text(stop).to_string(),
+            Phase::Stopped(stop) => driver::stop_words(stop, state.step_limit()).into_owned(),
             Phase::ModelWait
                 if !report.unresolved_attempts.is_empty() && !settings.resend_unknown =>
             {
@@ -4123,6 +4192,8 @@ impl driver::Env for NativeEnv {
             history_budget: history_budget(&route, effort)?,
             reply_reserve: reply_reserve(&route, effort)?,
             sent_tokens: reasoning.answer + reasoning.allowance,
+            window: crate::shape::window(&route),
+            thinking_sent: crate::shape::thinking_sent(&route, &reasoning),
         })
     }
     fn request(
@@ -4132,47 +4203,12 @@ impl driver::Env for NativeEnv {
         learned: Option<u32>,
         picture: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Result<PreparedRequest<Vec<u8>>> {
-        let mut route = self
-            .credentials
-            .route(&config.provider, Some(&config.model))?;
-        route.learned_limit = learned;
-        let source_offered = config.self_edit
-            || self
-                .observer
-                .host()
-                .is_some_and(|host| host.offers_source());
-        let mut guidance = if config.self_edit {
-            Some(self_edit_guidance())
-        } else {
-            source_offered.then(source_guidance)
-        };
-        let environment = environment_guidance();
-        if !environment.is_empty() {
-            match &mut guidance {
-                Some(text) => text.push_str(environment),
-                None => guidance = Some(environment.trim_start().to_string()),
-            }
-        }
-        if config.toolchain && shelf_of(self.observer.host().as_deref()).is_some() {
-            guidance
-                .get_or_insert_with(String::new)
-                .push_str(&shelf_guidance());
-        }
-        let subscription = subscription_on(self.credentials.as_ref(), &route);
-        let identity = subscription.then(|| self.credentials.identity()).flatten();
-        prepared_request(
-            state,
-            &RequestShape {
-                config: config.clone(),
-                route,
-                guidance,
-                tasks_offered: tasks::offered(config, &self.dir),
-                source_offered,
-                subscription,
-                identity,
-            },
-            picture,
-        )
+        prepared_request(state, &self.shape(config, learned)?, picture)
+    }
+    fn offered_bytes(&self, settings: &Settings) -> usize {
+        self.shape(settings, None)
+            .map(|shape| crate::shape::offered_bytes(&shape))
+            .unwrap_or(0)
     }
     fn refusal(&self, settings: &Settings, name: &str, input: &Value) -> Option<String> {
         let offered = tasks::offered(settings, &self.dir);
@@ -4212,6 +4248,9 @@ impl driver::Env for NativeEnv {
     ) -> Result<Option<String>> {
         cost::owner_budget(&self.dir, store, request)
     }
+    fn endpoint_allowed(&self, endpoint: &str) -> bool {
+        dext_native::attempt::endpoint_allowed(endpoint)
+    }
     fn counted(&self, store: &Store, counted: driver::Counted<'_>) -> Option<driver::Cost> {
         cost::owner_counted(&self.dir, store, counted)
     }
@@ -4229,6 +4268,50 @@ impl driver::Env for NativeEnv {
         store
             .pack_cancel_follow_up(SCOPE, revision, execution)
             .map_err(store_error)
+    }
+}
+
+impl NativeEnv {
+    /// What a request under `config` is shaped by here: its route, the host's guidance
+    /// (self-edit, source, environment, shelf), the tools offered, the sign-in's form.
+    fn shape(&self, config: &Settings, learned: Option<u32>) -> Result<RequestShape> {
+        let mut route = self
+            .credentials
+            .route(&config.provider, Some(&config.model))?;
+        route.learned_limit = learned;
+        let source_offered = config.self_edit
+            || self
+                .observer
+                .host()
+                .is_some_and(|host| host.offers_source());
+        let mut guidance = if config.self_edit {
+            Some(self_edit_guidance())
+        } else {
+            source_offered.then(source_guidance)
+        };
+        let environment = environment_guidance();
+        if !environment.is_empty() {
+            match &mut guidance {
+                Some(text) => text.push_str(environment),
+                None => guidance = Some(environment.trim_start().to_string()),
+            }
+        }
+        if config.toolchain && shelf_of(self.observer.host().as_deref()).is_some() {
+            guidance
+                .get_or_insert_with(String::new)
+                .push_str(&shelf_guidance());
+        }
+        let subscription = subscription_on(self.credentials.as_ref(), &route);
+        let identity = subscription.then(|| self.credentials.identity()).flatten();
+        Ok(RequestShape {
+            config: config.clone(),
+            route,
+            guidance,
+            tasks_offered: tasks::offered(config, &self.dir),
+            source_offered,
+            subscription,
+            identity,
+        })
     }
 }
 
@@ -4273,6 +4356,76 @@ mod tests {
     }
 
     #[test]
+    fn an_anthropic_request_never_ends_on_the_models_own_message() {
+        let claude = builtin("anthropic", "claude-opus-5-5");
+        let shaped = |messages: Value| -> Vec<(String, String)> {
+            let transcript = TranscriptCheckpoint {
+                route_binding: ROUTE.into(),
+                messages: serde_json::from_value(messages).unwrap(),
+            };
+            let body = request_body(&claude, "s", false, false, Effort::High, &transcript).unwrap();
+            body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| {
+                    (
+                        message["role"].as_str().unwrap().into(),
+                        message["content"][0]["text"].as_str().unwrap().into(),
+                    )
+                })
+                .collect()
+        };
+        let text = |role: &str, text: &str| json!({"role": role, "content": [{"type": "text", "text": text}]});
+        let pairs = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+            pairs
+                .iter()
+                .map(|(role, text)| ((*role).into(), (*text).into()))
+                .collect()
+        };
+        let note = crate::shape::CUT_OFF_NOTE;
+        // A reply cut off, asked again: the request ends with the note.
+        assert_eq!(
+            shaped(json!([text("user", "go"), text("assistant", "half")])),
+            pairs(&[("user", "go"), ("assistant", "half"), ("user", note)])
+        );
+        // Its answer came: the note stays where the request had it.
+        assert_eq!(
+            shaped(json!([
+                text("user", "go"),
+                text("assistant", "half"),
+                text("assistant", "rest"),
+                text("user", "more")
+            ])),
+            pairs(&[
+                ("user", "go"),
+                ("assistant", "half"),
+                ("user", note),
+                ("assistant", "rest"),
+                ("user", "more")
+            ])
+        );
+        // A reply a message of the user's follows (a prompt, tool results): no note.
+        assert_eq!(
+            shaped(json!([
+                text("user", "go"),
+                text("assistant", "done"),
+                text("user", "more")
+            ])),
+            pairs(&[("user", "go"), ("assistant", "done"), ("user", "more")])
+        );
+        // One that held only thinking cut off unsigned is not sent: nothing to note.
+        assert_eq!(
+            shaped(json!([
+                text("user", "go"),
+                {"role": "assistant", "content": [{"type": "thinking", "thinking": "hm"}]},
+                text("assistant", "answer")
+            ])),
+            pairs(&[("user", "go"), ("assistant", "answer"), ("user", note)])
+        );
+    }
+
+    #[test]
     fn explicit_request_shapes_match_the_original_request_bytes_on_every_contract() {
         let config = |route: &Route| Settings {
             provider: route.profile.id.clone(),
@@ -4285,6 +4438,8 @@ mod tests {
             compaction: Compaction::Digest,
             compact_tokens: None,
             max_usd: None,
+            max_steps: None,
+            show_thinking: false,
             self_edit: false,
             tools: vec![],
             builtin_tools: BuiltinTools::All,
@@ -4552,6 +4707,44 @@ mod tests {
         assert_eq!(answer + reasoning, 4096);
         assert_eq!(limit, Some(4096));
         assert_eq!(output_tokens(&unchanged, Effort::High), original);
+    }
+
+    #[test]
+    fn a_thinking_budget_never_asks_for_more_than_the_models_output_limit() {
+        let prompt = TranscriptCheckpoint {
+            route_binding: ROUTE.into(),
+            messages: vec![text("user", "go")],
+        };
+        // A model that takes a budget: the least is 1024 tokens, with a token of answer.
+        let mut route = builtin("anthropic", "claude-haiku-4-5-20251001");
+        assert_eq!(claude_thinking(&route.rules), ClaudeThinking::Budget);
+        for (limit, thinks) in [(4096, true), (1025, true), (1024, false), (600, false)] {
+            route.learned_limit = Some(limit);
+            let body = request_body(&route, "s", false, false, Effort::High, &prompt).unwrap();
+            let asked = body["max_tokens"].as_u64().unwrap();
+            assert!(
+                asked >= 1 && asked <= u64::from(limit),
+                "{limit}: asks for {asked}"
+            );
+            match thinks {
+                // At least the least budget, with room left for an answer.
+                true => {
+                    let budget = body["thinking"]["budget_tokens"].as_u64().unwrap();
+                    assert!(budget >= 1024 && budget < asked, "{limit}: {body}");
+                }
+                // No room for the least budget: thinking is off, and said so.
+                false => {
+                    assert_eq!(body["thinking"], json!({"type": "disabled"}), "{limit}");
+                    let said = reasoning(&route, Effort::High).unwrap().label;
+                    assert!(
+                        said.contains(&format!(
+                            "the model's {limit}-token output limit has no room"
+                        )),
+                        "{said}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -5191,12 +5384,22 @@ mod tests {
         let tools = body["tools"].as_array().unwrap();
         assert_eq!(tools.last().unwrap()["cache_control"], hour);
         assert!(tools[0].get("cache_control").is_none());
-        // The newest block that can carry a marker: signed thinking cannot.
+        // A history ending with the model's reply (one cut off, asked again): the note
+        // after it is the newest block, and where the request that got the reply had its
+        // marker (the prompt) keeps one. Signed thinking never carries one.
         let messages = body["messages"].as_array().unwrap();
-        let last = messages.last().unwrap()["content"].as_array().unwrap();
         assert!(
-            last.iter()
+            messages
+                .iter()
+                .flat_map(|message| message["content"].as_array().unwrap())
                 .all(|block| block["type"] != "thinking" || block.get("cache_control").is_none())
+        );
+        let note = &messages.last().unwrap()["content"][0];
+        assert_eq!(note["text"], crate::shape::CUT_OFF_NOTE);
+        assert_eq!(note["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(
+            messages[0]["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
         );
         let markers = |body: &Value| -> Vec<Value> {
             body["messages"]
@@ -5207,7 +5410,10 @@ mod tests {
                 .filter_map(|block| block.get("cache_control").cloned())
                 .collect()
         };
-        assert_eq!(markers(&body), [json!({"type": "ephemeral"})]);
+        assert_eq!(
+            markers(&body),
+            [json!({"type": "ephemeral"}), json!({"type": "ephemeral"})]
+        );
         // A step later: the newest block, and where the step before had its marker (a
         // step of many calls leaves that one past the newest's reach), kept five
         // minutes; after a long step, an hour.
@@ -5491,6 +5697,35 @@ mod tests {
     }
 
     #[test]
+    fn no_catalog_models_reply_comes_to_half_its_window() {
+        // `reply_cap` holds a reply to half the model's window for a model found on this
+        // computer; every catalog model is asked for as before, at every effort.
+        let catalog = provider::default_provider_catalog();
+        let mut checked = 0;
+        for profile in &catalog.providers {
+            for model in catalog::models_of(profile) {
+                let route = route_for(profile.clone(), Some(&model)).unwrap();
+                let Some(window) = crate::shape::window(&route) else {
+                    continue;
+                };
+                for effort in Effort::ALL {
+                    let Ok(reasoning) = reasoning(&route, effort) else {
+                        continue;
+                    };
+                    let total = u64::from(reasoning.answer + reasoning.allowance);
+                    assert!(
+                        2 * total <= window,
+                        "{}/{model} {effort:?}: {total} of {window}",
+                        profile.id
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 400, "{checked}");
+    }
+
+    #[test]
     fn a_max_effort_step_fits_beside_the_largest_history_kept() {
         // Worst case: the whole max allowance is visible reasoning, kept in a history
         // already at its budget and replayed by the next request. The adopting step
@@ -5694,6 +5929,8 @@ mod tests {
             compaction: Compaction::Model,
             compact_tokens: Some(64_000),
             max_usd: Some(2.5),
+            max_steps: Some(2500),
+            show_thinking: true,
             self_edit: false,
             tools: vec![],
             builtin_tools: BuiltinTools::All,

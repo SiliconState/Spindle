@@ -2,12 +2,12 @@
 //! conversation, the app state, the workspace, one file and the rewind targets. Both
 //! hosts answer them from a `ReadView` (the native one over a second connection, the
 //! embedded one over the store's own), so the same store reads the same everywhere.
-use crate::driver::{is_prompt, stop_text};
+use crate::driver::{COMPACTED, is_prompt, stop_words};
 use crate::protocol::{message_json, phase_name, rewind_kind, stop_code};
 use crate::view::ReadView;
 use dext_core::turn::{Phase, Stop};
-use dext_transcript::Message;
 use dext_transcript::turn::{Effect, TurnContinuation};
+use dext_transcript::{Block, Message};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -190,7 +190,7 @@ fn head_json(
         "head": head,
         "phase": phase_name(phase),
         "stop": stop.map(stop_code),
-        "stop_text": stop.map(stop_text),
+        "stop_text": stop.map(|stop| stop_words(stop, state.step_limit())),
         "complete": stop == Some(Stop::Complete),
         "accepts_prompt": stop == Some(Stop::Complete),
         // A message also goes on with a turn stopped part way (`Driver::takes_message`).
@@ -310,6 +310,313 @@ pub fn transcript_on(
         .into_transcript()
         .map_err(|_| "unreadable transcript".to_string())?;
     Ok((head, revision, transcript.messages))
+}
+
+/// The whole conversation of the line that leads to the head, as Markdown to read and
+/// keep: every prompt, what the model thought (where a reply kept it), said and called,
+/// and each result in full. What a compaction folded into a summary is read from just
+/// before it (`ReadView::compactions`), so the file holds the messages the model no
+/// longer sees, with a line where each summary took their place. It ends with a record
+/// line: the revision it was written at (`revision`: the head when None) and a digest
+/// of all above it, by which a copy is told from the thread it came of (`check_record`).
+pub fn transcript_markdown(
+    view: &mut ReadView<'_>,
+    title: Option<&str>,
+    revision: Option<u64>,
+) -> Result<String> {
+    let (_, head, now) = transcript_on(view, revision)?;
+    // The compactions on the head's line, oldest first, each with the revision on the
+    // line before it (what it was made from).
+    let made: std::collections::BTreeSet<u64> = view
+        .compactions()
+        .map_err(view_error)?
+        .into_iter()
+        .collect();
+    let (mut folds, mut newer) = (Vec::new(), None::<u64>);
+    view.line_revisions(head, |revision| {
+        if let Some(at) = newer.filter(|at| made.contains(at)) {
+            folds.push((revision, at));
+        }
+        newer = Some(revision);
+        false
+    })
+    .map_err(view_error)?;
+    folds.reverse();
+    let mut page = Page::default();
+    // (On one line, whatever the title holds: a saved copy is checked under the title
+    // its first line gives, `check_record`.)
+    page.out.push_str(&format!(
+        "# {}\n\nA Spindle thread, whole: what was asked, thought, said, run and read.\n",
+        title
+            .map(|title| title.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| "Thread".into())
+    ));
+    // The messages as the last compaction left them: what follows repeats them first.
+    let mut left: Vec<Message> = Vec::new();
+    for (before, at) in folds {
+        // A revision no longer kept (a store made smaller, a thread brought from a file)
+        // is said, and what can still be read is written: its summary stands for it.
+        let was = transcript_on(view, Some(before)).ok().map(|read| read.2);
+        let after = transcript_on(view, Some(at)).ok().map(|read| read.2);
+        match &was {
+            Some(was) => page.messages(&was[shared(&left, was)..]),
+            None => page.note("The messages before this point are no longer kept."),
+        }
+        match (was, after) {
+            (Some(_), Some(after)) => left = after,
+            // What it left is known, not what it took the place of: the summary alone
+            // is skipped below, and what was kept beside it follows.
+            (None, Some(mut after)) => {
+                after.truncate(1);
+                left = after;
+            }
+            // What it left is not known: the next stretch is written from its start.
+            (_, None) => left.clear(),
+        }
+        match left.is_empty() {
+            true => {
+                page.note("Here the history was compacted; what it was left as is no longer kept.")
+            }
+            false => page.folded(left.first()),
+        }
+    }
+    page.messages(&now[shared(&left, &now)..]);
+    // The digest is of all that stands above the record's line, the rule and the blank
+    // line before it included: what `head -n -1 FILE | sha256sum` gives of a copy.
+    page.out.push_str(RECORD_RULE);
+    let digest = digest_of(&page.out);
+    page.out.push_str(&format!(
+        "{RECORD_LINE}{head} of this thread; SHA-256 of every line above this one: {digest}\n"
+    ));
+    Ok(page.out)
+}
+
+/// What a transcript ends with: a rule, then its record's line, which begins so before
+/// the revision it was written at.
+const RECORD_RULE: &str = "\n---\n\n";
+const RECORD_LINE: &str = "Record: revision ";
+
+fn digest_of(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Whether a saved transcript is this thread's own (`check_record`).
+#[derive(Debug, PartialEq)]
+pub struct Checked {
+    /// The revision its record line names.
+    pub revision: u64,
+    /// The first line (from 1) that is not what the thread gives there; None: every
+    /// line is the thread's.
+    pub differs: Option<usize>,
+}
+
+/// Checks `saved`, a transcript `transcript_markdown` wrote (its title in its first
+/// line, its record in its last), against the thread: written again at the revision it
+/// names, under its title, it must come out the same, line for line (line ends aside:
+/// a copy that went through Windows has others). A thread that went on since is no
+/// matter: the record is of the revision it says.
+pub fn check_record(view: &mut ReadView<'_>, saved: &str) -> Result<Checked> {
+    let saved = saved.replace("\r\n", "\n");
+    let title = saved
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("# "))
+        .ok_or("this is no Spindle transcript: its first line is no title")?;
+    let record = format!("{RECORD_RULE}{RECORD_LINE}");
+    let at = saved.rfind(&record).ok_or(
+        "it ends with no record line: it was saved before transcripts had one, or its end \
+         was cut off",
+    )?;
+    let revision: u64 = saved[at + record.len()..]
+        .split(' ')
+        .next()
+        .and_then(|number| number.parse().ok())
+        .ok_or("its record line names no revision")?;
+    let written = transcript_markdown(view, Some(title), Some(revision))?;
+    // Line for line: a copy whose last line lost its end (an editor's doing) is the same
+    // transcript still; one with a line more, or fewer, is not.
+    let same = written
+        .lines()
+        .zip(saved.lines())
+        .take_while(|(ours, theirs)| ours == theirs)
+        .count();
+    let differs = (same < written.lines().count().max(saved.lines().count())).then_some(same + 1);
+    Ok(Checked { revision, differs })
+}
+
+/// How many leading messages `a` and `b` share.
+fn shared(a: &[Message], b: &[Message]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+/// A transcript being written (`transcript_markdown`).
+#[derive(Default)]
+struct Page {
+    out: String,
+    /// The model's part is being written (its heading is there).
+    spindle: bool,
+    /// The tool each call id names, for its result's line.
+    calls: std::collections::HashMap<String, String>,
+}
+
+impl Page {
+    fn heading(&mut self, text: &str) {
+        self.out.push_str(&format!("\n## {text}\n"));
+        self.spindle = false;
+    }
+    /// What follows is the model's: its heading, once per run of its messages.
+    fn model(&mut self) {
+        if !self.spindle {
+            self.heading("Spindle");
+            self.spindle = true;
+        }
+    }
+    fn note(&mut self, text: &str) {
+        self.out.push_str(&format!("\n---\n\n*{text}*\n"));
+        self.spindle = false;
+    }
+    /// The line where a compaction took the place of older messages, with its summary
+    /// (`first`: the conversation's first message after it).
+    fn folded(&mut self, first: Option<&Message>) {
+        let summary = first.and_then(|message| {
+            message.content.iter().find_map(|block| match block {
+                Block::Text { text } => text.strip_prefix(COMPACTED).map(str::trim),
+                _ => None,
+            })
+        });
+        match summary {
+            Some(summary) => {
+                self.note(
+                    "From here the model went on from a summary of the messages above \
+                     (they no longer fit its context window). The summary:",
+                );
+                self.fenced("", summary);
+            }
+            None => self.note(
+                "From here the model no longer saw the long tool results above: they were \
+                 cleared to make room in its context window.",
+            ),
+        }
+    }
+    /// `text` in a code fence longer than any run of backticks it holds.
+    fn fenced(&mut self, language: &str, text: &str) {
+        let (mut longest, mut run) = (0, 0);
+        for byte in text.bytes() {
+            run = if byte == b'`' { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+        let fence = "`".repeat(longest.max(2) + 1);
+        self.out.push_str(&format!(
+            "\n{fence}{language}\n{}\n{fence}\n",
+            text.trim_end_matches('\n')
+        ));
+    }
+    fn messages(&mut self, messages: &[Message]) {
+        for message in messages {
+            let thought = crate::protocol::thought_of(&message.content);
+            if message.role == "assistant" && !thought.is_empty() {
+                self.model();
+                let quoted = thought.replace('\n', "\n> ");
+                self.out
+                    .push_str(&format!("\n> **Thought**\n>\n> {quoted}\n"));
+            }
+            for block in &message.content {
+                match block {
+                    Block::Text { text } if message.role == "user" => {
+                        if let Some(user) = steered_text(text) {
+                            self.heading("You, while it ran");
+                            self.out.push_str(&format!("\n{}\n", user.trim()));
+                        } else if let Some(summary) = text.strip_prefix(COMPACTED) {
+                            self.heading("Summary of earlier messages");
+                            self.fenced("", summary.trim());
+                        } else if text.starts_with("[task ") {
+                            self.heading("A task's report");
+                            self.fenced("", text.trim());
+                        } else if !text.trim().is_empty() {
+                            self.heading("You");
+                            let written = crate::driver::unpictured(text).trim();
+                            self.out.push_str(&format!("\n{written}\n"));
+                        }
+                    }
+                    Block::Text { text } | Block::PartialStream { text } => {
+                        if !text.trim().is_empty() {
+                            self.model();
+                            self.out.push_str(&format!("\n{}\n", text.trim()));
+                        }
+                    }
+                    Block::ToolUse { id, name, input } => {
+                        self.model();
+                        self.calls.insert(id.clone(), name.clone());
+                        // A command or a file's text as it is; any other input as JSON.
+                        let path = input["path"].as_str().unwrap_or_default();
+                        let given = |key: &str| input[key].as_str();
+                        match (name.as_str(), given("command"), given("content")) {
+                            ("bash" | "start_job", Some(command), _) => {
+                                self.out.push_str(&format!("\n**Step: {name}**\n"));
+                                self.fenced("sh", command);
+                            }
+                            ("write_file", _, Some(content)) => {
+                                self.out
+                                    .push_str(&format!("\n**Step: write_file** `{path}`\n"));
+                                self.fenced("", content);
+                            }
+                            ("edit_file", ..) if given("old_string").is_some() => {
+                                self.out
+                                    .push_str(&format!("\n**Step: edit_file** `{path}`\n"));
+                                let marked = |mark: &str, text: &str| {
+                                    text.lines()
+                                        .map(|line| format!("{mark} {line}\n"))
+                                        .collect::<String>()
+                                };
+                                self.fenced(
+                                    "diff",
+                                    &format!(
+                                        "{}{}",
+                                        marked("-", given("old_string").unwrap_or_default()),
+                                        marked("+", given("new_string").unwrap_or_default())
+                                    ),
+                                );
+                            }
+                            _ => {
+                                self.out.push_str(&format!("\n**Step: {name}**\n"));
+                                self.fenced("json", &input.to_string());
+                            }
+                        }
+                    }
+                    Block::ToolResult {
+                        tool_use_id,
+                        content,
+                        is_error,
+                        metadata,
+                    } => {
+                        self.model();
+                        let name = self.calls.get(tool_use_id).map_or("step", String::as_str);
+                        let mut said = format!("Result of {name}");
+                        if *is_error == Some(true) {
+                            said.push_str(", failed");
+                        }
+                        if let Some(code) = metadata.exit_code {
+                            said.push_str(&format!(", exit code {code}"));
+                        }
+                        if let Some(ms) = metadata.duration_ms {
+                            said.push_str(&format!(", {:.1} s", ms as f64 / 1000.0));
+                        }
+                        self.out.push_str(&format!("\n*{said}:*\n"));
+                        self.fenced("", content);
+                    }
+                    Block::ImageReference { path, .. } => {
+                        self.out.push_str(&format!("\n*(a picture: {path})*\n"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
 }
 
 /// Messages from index `from` on in their JSON form, a `show` result's cards (`display`)

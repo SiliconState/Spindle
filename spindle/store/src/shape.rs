@@ -34,10 +34,10 @@ pub(crate) const MAX_OUTPUT_TOKENS: u32 = 32768;
 
 /// History (transcript bytes) kept verbatim before older turns are compacted: 80% of
 /// what the model's context window leaves beside the reply, at three bytes per token
-/// (JSON, code and non-English text run denser than Dext's four), within these bounds.
-/// Steps share unchanged chunks of history (schema 16), so a long history costs each
-/// step only what changed.
-pub(crate) const HISTORY_MIN: usize = 16 * 1024;
+/// (JSON, code and non-English text run denser than Dext's four), within these bounds
+/// (the floor, `driver::HISTORY_MIN`, is the driver's too). Steps share unchanged
+/// chunks of history (schema 16), so a long history costs each step only what changed.
+pub(crate) use crate::driver::HISTORY_MIN;
 
 pub(crate) const HISTORY_MAX: usize = 8 * 1024 * 1024;
 
@@ -343,10 +343,28 @@ fn route_output_limit(route: &Route) -> Option<u32> {
     }
 }
 
-/// The foreground answer cap and reasoning allowance, plus any model limit that reduced them.
+/// A model's context window in tokens, as its catalog entry (or what was found of a
+/// model on this computer) says; None where nothing does.
+pub(crate) fn window(route: &Route) -> Option<u64> {
+    provider::resolve_model_spec(&route.profile, &route.model).context_window
+}
+
+/// The most of a model's context window one reply may take: half, so the history always
+/// has the other half. A model found on this computer can have a smaller window than
+/// the largest reply an effort asks for (an answer and the max reasoning allowance are
+/// 98,304 tokens; Ollama runs a model with 4K, 32K or 256K by the machine's memory
+/// unless told otherwise): asked for in full, it leaves the history no room, and the
+/// window fills before the reply is done. No catalog model's reply comes to half its
+/// window.
+fn reply_cap(route: &Route) -> Option<u32> {
+    window(route).map(|window| u32::try_from(window / 2).unwrap_or(u32::MAX).max(1024))
+}
+
+/// The foreground answer cap and reasoning allowance, plus any model limit that reduced
+/// them; together at most half the model's window (`reply_cap`).
 pub(crate) fn output_tokens(route: &Route, level: Effort) -> (u32, u32, Option<u32>) {
     let wanted = level.reasoning_allowance();
-    match route_output_limit(route) {
+    let (answer, thinking, limit) = match route_output_limit(route) {
         Some(limit) if limit < MAX_OUTPUT_TOKENS + wanted => {
             let thinking = wanted.min(limit - MAX_OUTPUT_TOKENS.min(limit / 2));
             (
@@ -356,6 +374,14 @@ pub(crate) fn output_tokens(route: &Route, level: Effort) -> (u32, u32, Option<u
             )
         }
         _ => (MAX_OUTPUT_TOKENS, wanted, None),
+    };
+    match reply_cap(route) {
+        // The answer keeps at least half of the cap, as under a declared limit.
+        Some(cap) if answer + thinking > cap => {
+            let thinking = thinking.min(cap - answer.min(cap / 2));
+            (answer.min(cap - thinking), thinking, limit)
+        }
+        _ => (answer, thinking, limit),
     }
 }
 
@@ -630,7 +656,7 @@ fn official_glm(route: &Route, effort: Effort) -> Reasoning {
         None => level == Effort::Low,
     };
     let total = match route_output_limit(route) {
-        Some(limit) if !brief => limit,
+        Some(limit) if !brief => reply_cap(route).map_or(limit, |cap| limit.min(cap)),
         _ => {
             let (answer, allowance, _) =
                 output_tokens(route, if brief { Effort::Low } else { level });
@@ -724,6 +750,19 @@ pub(crate) fn reasoning(route: &Route, effort: Effort) -> Result<Reasoning> {
             // Anthropic refuses a thinking budget below 1024 tokens; the answer gives
             // way when a declared output limit leaves no more.
             let (answer, budget, limit) = output_tokens(route, level);
+            // A limit with no room for that budget and one token of answer (an
+            // Anthropic-style endpoint's small model): no thinking, and said so; the
+            // budget and a token asked for 1025, over the limit, which is refused.
+            if let Some(limit) = limit.filter(|limit| *limit <= 1024) {
+                return plain(
+                    vec![("thinking", off)],
+                    &format!(
+                        "thinking off (the model's {limit}-token output limit has no room \
+                         for the least thinking budget, 1024)"
+                    ),
+                    "think off",
+                );
+            }
             let budget = budget.max(1024);
             let answer = limit.map_or(answer, |limit| {
                 answer.min(limit.saturating_sub(budget)).max(1)
@@ -948,6 +987,18 @@ impl Offer<'_> {
             )
         }));
         tools
+    }
+    /// The bytes of the system text and the tools' definitions (`system`, `tools`), each
+    /// tool with its wire's keys and quotes (`{"name":..,"description":..,"input_schema":..}`).
+    pub(crate) fn bytes(&self, network: bool, toolchain: bool, guidance: Option<&str>) -> usize {
+        let tools: usize = self
+            .tools(network, toolchain)
+            .iter()
+            .map(|(name, description, schema)| {
+                name.len() + description.len() + schema.to_string().len() + 48
+            })
+            .sum();
+        self.system(network, toolchain, guidance).len() + tools
     }
     /// Whether the built-in tool `name` is offered.
     pub(crate) fn offers(&self, name: &str) -> bool {
@@ -1385,6 +1436,16 @@ pub(crate) fn captures_reasoning(body: &[u8]) -> bool {
     serde_json::from_slice::<Value>(body).is_ok_and(|body| body["thinking"]["type"] == "enabled")
 }
 
+/// Whether a request on `route` with this `reasoning` sends back thinking kept without a
+/// signature (`driver::Route::thinking_sent`). An OpenAI Chat request does only when it
+/// asks the server to think with `thinking` (`prepared_request` replays it then); its
+/// other replies' reasoning is kept for the reader alone (`LiveRoute::show_reasoning`).
+/// Every other contract counts as sending what it keeps, as before: theirs is signed, or
+/// is no thinking block at all.
+pub(crate) fn thinking_sent(route: &Route, reasoning: &Reasoning) -> bool {
+    route.contract != RequestContract::OpenAiChatCompletions || thinking_enabled(&reasoning.fields)
+}
+
 /// An image block that is none of a request's own (`pictured`): described, not sent.
 pub(crate) fn no_images(_: usize, _: &Block) -> wire::ImagePart {
     wire::ImagePart::Text("[image not available in spindle]".into())
@@ -1490,6 +1551,35 @@ fn shown(pictures: &mut [(String, String)], block: &Block) -> wire::ImagePart {
     }
 }
 
+/// The user message an Anthropic request carries after a reply that was cut off (at its
+/// output limit or with the model's window full): the history keeps the reply, and the
+/// engine asks again from there. A request may not end with the model's own message
+/// (Claude 4.6 on refuses it), nor have it run on into the next reply unmarked.
+pub(crate) const CUT_OFF_NOTE: &str = "[runtime-note] Your previous reply was cut off before it \
+     finished. Continue from where it stopped without repeating it: finish the answer, or make \
+     the next tool call (split large tool arguments into smaller calls).";
+
+/// `messages` (an Anthropic request's) with `CUT_OFF_NOTE` after each reply that is last or
+/// that another reply follows: one cut off and asked again. Read from the history alone, so
+/// the turn's later requests carry each note where the first did (the model's history only
+/// grows, as its thinking needs).
+fn cut_off_noted(messages: Vec<Value>) -> Vec<Value> {
+    let mut noted = Vec::with_capacity(messages.len() + 1);
+    let mut messages = messages.into_iter().peekable();
+    while let Some(message) = messages.next() {
+        let cut = message["role"] == "assistant"
+            && messages
+                .peek()
+                .is_none_or(|next| next["role"] == "assistant");
+        noted.push(message);
+        if cut {
+            noted
+                .push(json!({"role": "user", "content": [{"type": "text", "text": CUT_OFF_NOTE}]}));
+        }
+    }
+    noted
+}
+
 /// Shape a test request with Spindle's built-in tools.
 #[cfg(all(test, feature = "agent"))]
 pub(crate) fn request_body(
@@ -1551,8 +1641,10 @@ pub(crate) fn request_body_for(
                     !(provider::is_claude_haiku_5_5_model(&route.rules) && effort == Effort::Off),
                     allow_empty_signature,
                 );
-                wire::anthropic_messages(&sanitized, &mut image)
-                    .map_err(|error| error.to_string())?
+                cut_off_noted(
+                    wire::anthropic_messages(&sanitized, &mut image)
+                        .map_err(|error| error.to_string())?,
+                )
             };
             let mut body = json!({
             "model": model,
@@ -1845,9 +1937,7 @@ pub(crate) fn mark_prompt_cache(body: &mut Value, hour_ok: bool, long_step: bool
 
 /// History a session on this route keeps verbatim before compacting older turns.
 pub(crate) fn history_budget(route: &Route, effort: Effort) -> Result<usize> {
-    let window = provider::resolve_model_spec(&route.profile, &route.model)
-        .context_window
-        .unwrap_or(DEFAULT_WINDOW);
+    let window = window(route).unwrap_or(DEFAULT_WINDOW);
     let reasoning = reasoning(route, effort)?;
     let reply = u64::from(reasoning.answer + reasoning.allowance);
     Ok(crate::driver::token_bytes(window.saturating_sub(reply)).clamp(HISTORY_MIN, HISTORY_MAX))
@@ -1858,6 +1948,19 @@ pub(crate) fn reply_reserve(route: &Route, effort: Effort) -> Result<usize> {
     let reasoning = reasoning(route, effort)?;
     let tokens = reasoning.answer + reasoning.allowance;
     Ok((tokens as usize).saturating_mul(RESERVE_PER_TOKEN) + RESERVE_SLACK)
+}
+
+/// What a request on `shape` carries beside its history, in bytes: its system text and
+/// its tools' definitions (most of what else it holds; a request's other fields are a
+/// few hundred bytes), for the history's budget to leave them room where the model's
+/// window is small (`driver::Env::offered_bytes`).
+pub(crate) fn offered_bytes(shape: &RequestShape) -> usize {
+    let config = &shape.config;
+    Offer {
+        source: shape.source_offered,
+        ..config.offer(shape.tasks_offered)
+    }
+    .bytes(config.network, config.toolchain, shape.guidance.as_deref())
 }
 
 /// Request-shaping facts sampled by the host at the preparation boundary.

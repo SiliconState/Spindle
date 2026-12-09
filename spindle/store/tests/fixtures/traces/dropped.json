@@ -113,7 +113,7 @@
       {
         "command_id": "start",
         "kind": "dext-turn-v1",
-        "payload": "837be2ed61e0d946d7a39d7b",
+        "payload": "c8115d01535caae5af075040",
         "scope": "operator",
         "sequence": 1
       },
@@ -232,42 +232,42 @@
     ],
     "proposals": [
       {
-        "canonical": "f905163f1ea0c9063241d454",
+        "canonical": "ca120a94ff095bbf1cc928a1",
         "id": "commit-start",
         "revision": 1
       },
       {
-        "canonical": "2f0aa62ef7fd8ad2896e0dc3",
+        "canonical": "c7fc82349d176c0d8a1a8c29",
         "id": "adopt-r1",
         "revision": 2
       },
       {
-        "canonical": "bd4c8e652a781177155dc444",
+        "canonical": "578040efee4e7f28c99abd16",
         "id": "adopt-r2",
         "revision": 3
       },
       {
-        "canonical": "f960b9452419d1092eca88f5",
+        "canonical": "8713278ac0b01d2910b23e44",
         "id": "commit-prepare-r3",
         "revision": 4
       },
       {
-        "canonical": "821a8d8fe037d9bd530c874f",
+        "canonical": "6e290671bf58a9f869a73e06",
         "id": "rewind-3",
         "revision": 5
       },
       {
-        "canonical": "7ba109806f4d861e4e0d50f1",
+        "canonical": "27018be31d90045f597baa06",
         "id": "commit-prepare-r5",
         "revision": 6
       },
       {
-        "canonical": "c5c449f0a47be5437cd4ad0c",
+        "canonical": "49597c4a0b3714a03b5cd195",
         "id": "adopt-r6",
         "revision": 7
       },
       {
-        "canonical": "ec4cc24de9a978714d58d40d",
+        "canonical": "6d7034dd59e74a5738e135c8",
         "id": "commit-finish-r7",
         "revision": 8
       }
@@ -298,56 +298,56 @@
         "workspace": null
       },
       {
-        "continuation": "30c7d824f2cbeeae668a57a6",
+        "continuation": "f95be74a608f645a67ee7e5e",
         "engine": "dext-turn-v1",
         "revision": 1,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "fc0b8eea0987a593901600ad",
+        "continuation": "a473f3a3bedd3085a39ee007",
         "engine": "dext-turn-v1",
         "revision": 2,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "9ecb901f773fc8a105cecc07",
+        "continuation": "af3bd4cf65c1b6e09e46959a",
         "engine": "dext-turn-v1",
         "revision": 3,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "e992602af7f8e68122d676e3",
+        "continuation": "7b66ac9aa93e44f896719d71",
         "engine": "dext-turn-v1",
         "revision": 4,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "8d46584514419386dc68f770",
+        "continuation": "5029a0b476e44b405fa30258",
         "engine": "dext-turn-v1",
         "revision": 5,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "6102189a288e7af542336b00",
+        "continuation": "4676b93c6f7c109f49d4968b",
         "engine": "dext-turn-v1",
         "revision": 6,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "053d3de4f19c5a748c22c769",
+        "continuation": "39b3a05c98b96a1fb22ce969",
         "engine": "dext-turn-v1",
         "revision": 7,
         "scope": "operator",
         "workspace": "168c635084dfd00454c55a2fb8671c30c11c6270f54146c1b9b566f7707cf2fd"
       },
       {
-        "continuation": "7b538a1f482e32d0ad37ac0c",
+        "continuation": "a35563a4c2682b5ed0aca73b",
         "engine": "dext-turn-v1",
         "revision": 8,
         "scope": "operator",

@@ -185,6 +185,51 @@ pub(super) fn mime(path: &str) -> &'static str {
     }
 }
 
+/// Whether `mime` is a type a browser reads as an XML document: an SVG, or any other
+/// XML. Sent to a tab or a frame as it is, it is a document nothing here cleans, and a
+/// hint written in it in HTML's own namespace (`<link
+/// xmlns="http://www.w3.org/1999/xhtml" rel="preconnect" ...>`) reaches its host as a
+/// page's does (seen in Chrome 153, under a preview's policy and with DNS prefetch off).
+pub(super) fn xml_document(mime: &str) -> bool {
+    matches!(mime, "image/svg+xml" | "application/xml")
+}
+
+/// Whether a request asks for a document to show, a tab's or a frame's, by what the
+/// browser says of it: its `Sec-Fetch-Dest` where it sends one, else an `Accept` that
+/// asks for a page (every browser's navigation names `text/html`; no request for an
+/// image, a stylesheet or a script does). A page without scripts can change neither.
+pub(super) fn navigated(headers: &BTreeMap<String, String>) -> bool {
+    match headers.get("sec-fetch-dest") {
+        Some(to) => matches!(
+            to.trim().to_ascii_lowercase().as_str(),
+            "document" | "iframe" | "frame" | "embed" | "object" | "fencedframe"
+        ),
+        None => headers
+            .get("accept")
+            .is_some_and(|accept| accept.to_ascii_lowercase().contains("text/html")),
+    }
+}
+
+/// What a browser is given where it would show an SVG or XML file as a document (its
+/// type and bytes): an SVG as a page that shows it as an image, which loads and runs
+/// nothing and in which no hint is read (seen in Chrome 153); any other XML as its text.
+pub(super) fn inert(mime: &str, bytes: &[u8]) -> (&'static str, Vec<u8>) {
+    if mime == "image/svg+xml" {
+        (
+            "text/html; charset=utf-8",
+            format!(
+                "<!doctype html><meta charset=\"utf-8\"><style>html,body{{margin:0}}\
+                 img{{display:block;max-width:100%}}</style>\
+                 <img alt=\"\" src=\"data:image/svg+xml;base64,{}\">",
+                super::base64(bytes)
+            )
+            .into_bytes(),
+        )
+    } else {
+        ("text/plain; charset=utf-8", bytes.to_vec())
+    }
+}
+
 /// Every preview response's policy. `origin` is the host page's origin (the only page
 /// that may frame a preview) and `token` the grant whose prefix bounds every load;
 /// `scripts`: this response's page may run them (and with `github`, reach GitHub).
@@ -426,6 +471,13 @@ pub(super) fn serve(
                 "Content-Disposition: inline\r\n",
             )
         }
+        // An SVG or XML file asked for as a document (a frame's `src`, a link followed,
+        // the file opened in a tab) comes as what shows it and can do nothing; asked
+        // for as an image (a page's `<img>`, a stylesheet's `url()`), as it is.
+        Found::File(bytes) if xml_document(mime(&wanted)) && navigated(&request.headers) => {
+            let (kind, shown) = inert(mime(&wanted), &bytes);
+            reply(stream, 200, kind, &shown, "Content-Disposition: inline\r\n")
+        }
         Found::File(bytes) => reply(
             stream,
             200,
@@ -494,14 +546,7 @@ pub(super) fn bundle(
                     .len();
             let rest = &lower[start..];
             let skipped = if rest.starts_with("<!--") {
-                // A comment ends at `-->`, or at `--!>` as browsers also read it.
-                [
-                    rest.find("-->").map(|end| end + 3),
-                    rest.find("--!>").map(|end| end + 4),
-                ]
-                .into_iter()
-                .flatten()
-                .min()
+                comment_end(&lower, start).map(|end| end - start)
             } else if rest.starts_with("<?") {
                 rest.find('>').map(|end| end + 1)
             } else {
@@ -532,13 +577,7 @@ pub(super) fn bundle(
                     .len();
             let rest = &lower[at..];
             if rest.starts_with("<!--") {
-                at += [
-                    rest.find("-->").map(|end| end + 3),
-                    rest.find("--!>").map(|end| end + 4),
-                ]
-                .into_iter()
-                .flatten()
-                .min()?;
+                at = comment_end(&lower, at)?;
                 continue;
             }
             if !rest.starts_with('<') || !rest[1..].starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -583,18 +622,20 @@ pub(super) fn bundle(
                 .find(close)
                 .map_or(html.len(), |end| next + end + close.len())
         };
-        // A raw-text element ends at its end tag however it is spelled (`</SCRIPT >`):
-        // where that tag starts, and one past it (the page's end both, without one).
-        let raw_bounds = |name: &str| {
-            let mut at = next;
+        // A raw-text element ends at its end tag however it is spelled (`</SCRIPT >`),
+        // looked for from `from`, the end of its start tag (one written in an
+        // attribute of that tag ends nothing): where that tag starts, and one past it
+        // (the page's end both, without one).
+        let raw_bounds = |name: &str, from: usize| {
+            let mut at = from;
             while let Some(found) = lower[at..].find(&format!("</{name}")) {
                 let after = at + found + 2 + name.len();
                 match lower.as_bytes().get(after) {
                     None => return (html.len(), html.len()),
+                    // (An end tag is read as any tag is: a quoted value in it holds a
+                    // `>`, and one the page ends inside is no tag.)
                     Some(b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c') => {
-                        let end = lower[after..]
-                            .find('>')
-                            .map_or(html.len(), |end| after + end + 1);
+                        let end = tag_close(html, at + found).unwrap_or(html.len());
                         return (at + found, end);
                     }
                     Some(_) => at = after,
@@ -602,13 +643,51 @@ pub(super) fn bundle(
             }
             (html.len(), html.len())
         };
-        let raw_close = |name: &str| raw_bounds(name).1;
+        let raw_close = |name: &str, from: usize| raw_bounds(name, from).1;
         if rest.starts_with("<!--") {
-            // A comment ends at `-->`, or at `--!>` as browsers also read it.
-            let end = raw_end("-->").min(raw_end("--!>"));
+            let end = comment_end(&lower, next).unwrap_or(html.len());
             out.push_str(&html[next..end]);
             i = end;
             continue;
+        }
+        // A CDATA section is text inside SVG or MathML, up to its `]]>`, and in a page a
+        // comment that ends at the first `>`. Written as the text it holds, it is that
+        // text either way, with no `<` in it for either reading to start a tag at (read
+        // as a comment alone, a tag begun inside one swallowed the markup after it).
+        // Without its `]]>` all that follows is text to the one reading and what it
+        // is here to the other.
+        if let Some(text) = html[next..]
+            .strip_prefix("<![CDATA[")
+            .and_then(|rest| rest.split_once("]]>"))
+            .map(|(text, _)| text)
+        {
+            out.push_str(&text.replace('&', "&amp;").replace('<', "&lt;"));
+            i = next + "<![CDATA[".len() + text.len() + "]]>".len();
+            continue;
+        }
+        // What a browser reads as a tag, and nothing else: `<` before a letter starts
+        // one, and `</` before a letter ends one. `<!` and `<?` (and `</` before anything
+        // else) start a doctype or a comment that ends at the first `>`, whatever quotes
+        // it holds; any other `<` is text. Read otherwise, markup that follows inside
+        // such a piece (`<<link ...>`, `<!x a="> <link ...> ">`) passed as part of it.
+        let bytes = lower.as_bytes();
+        let letter = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_lowercase);
+        match bytes.get(next + 1) {
+            Some(b'a'..=b'z') => {}
+            Some(b'/') if letter(next + 2) => {}
+            Some(b'!' | b'?' | b'/') => {
+                let end = raw_end(">");
+                out.push_str(&html[next..end]);
+                i = end;
+                continue;
+            }
+            // (Written `&lt;`: a bare one would start a tag with whatever came to stand
+            // after it once a tag between them was taken out, `<<link ...>link` say.)
+            _ => {
+                out.push_str("&lt;");
+                i = next + 1;
+                continue;
+            }
         }
         let Some(tag_end) = tag_close(html, next) else {
             out.push_str(&html[next..]);
@@ -623,7 +702,7 @@ pub(super) fn bundle(
         match name.as_str() {
             // Without its scripts: none kept (an SVG's self-closed one is its tag alone).
             "script" if !scripts => {
-                let end = raw_close("script");
+                let end = raw_close("script", tag_end);
                 i = if end == html.len() && tag.ends_with("/>") {
                     tag_end
                 } else {
@@ -631,18 +710,20 @@ pub(super) fn bundle(
                 };
             }
             // No meta refresh, and no page's own say over DNS prefetching (the response
-            // turns it off).
+            // turns it off). Nor a `Link` header written as one: no browser tried here
+            // reads it, and a hint in one would be a hint (Gecko once read them).
             "meta"
                 if attributes(tag).get("http-equiv").is_some_and(|value| {
                     let value = value.trim();
                     value.eq_ignore_ascii_case("refresh")
                         || value.eq_ignore_ascii_case("x-dns-prefetch-control")
+                        || value.eq_ignore_ascii_case("link")
                 }) =>
             {
                 i = tag_end;
             }
             "script" => {
-                let end = raw_close("script");
+                let end = raw_close("script", tag_end);
                 let attributes = attributes(tag);
                 let classic = !["async", "defer", "nomodule"]
                     .iter()
@@ -667,21 +748,65 @@ pub(super) fn bundle(
             // Text in a page, markup inside SVG or MathML (where `<p>` or `<meta>`, say,
             // would break out as a page's own element): no `<` in it is read as a tag
             // either way (`&lt;` and `\3c ` read back as `<` where it is text).
+            // (A stylesheet inside SVG may be wrapped in a CDATA section: its marks go,
+            // which are no CSS in a page and stand for nothing inside SVG.)
             "style" | "textarea" | "title" => {
-                let (close, end) = raw_bounds(&name);
-                let close = close.max(tag_end);
+                let (close, end) = raw_bounds(&name, tag_end);
                 out.push_str(tag);
                 let text = &html[tag_end..close];
                 out.push_str(&if name == "style" {
-                    text.replace('<', "\\3c ")
+                    text.replace("<![CDATA[", "")
+                        .replace("]]>", "")
+                        .replace('<', "\\3c ")
                 } else {
                     text.replace('<', "&lt;")
                 });
                 out.push_str(&html[close..end]);
                 i = end;
             }
+            // The same of the elements whose text a browser reads and never shows (a
+            // frame's, the old fallbacks', and `<noscript>`'s where scripts run: where
+            // they do not, what is in one is the page's markup, read as such here). A
+            // tag or a comment begun in such text otherwise swallowed the markup after
+            // the element. A frame in a page without scripts gets no document written
+            // in an attribute either (`srcdoc`, renamed): what is in one is a page of
+            // its own to a browser (its hints reach out as a page's do) and text here.
+            // Its `src`, a file of the workspace, stays.
+            "iframe" | "noembed" | "noframes" | "noscript" if name != "noscript" || scripts => {
+                let (close, end) = raw_bounds(&name, tag_end);
+                if name == "iframe" && !scripts {
+                    out.push_str(&unnamed(tag, "srcdoc"));
+                } else {
+                    out.push_str(tag);
+                }
+                out.push_str(&html[tag_end..close].replace('<', "&lt;"));
+                out.push_str(&html[close..end]);
+                i = end;
+            }
+            // And of `<xmp>`, whose text a browser shows as written: as a `<pre>` with
+            // no `<` in it, it shows the same (after a newline, which a `<pre>` drops
+            // and an `<xmp>` keeps).
+            "xmp" => {
+                let (close, end) = raw_bounds("xmp", tag_end);
+                out.push_str("<pre");
+                out.push_str(&tag["<xmp".len()..]);
+                out.push('\n');
+                out.push_str(
+                    &html[tag_end..close]
+                        .replace('&', "&amp;")
+                        .replace('<', "&lt;"),
+                );
+                if close < end {
+                    out.push_str("</pre>");
+                }
+                i = end;
+            }
             // Hints that reach a host before anything asks (a preconnect looks a name
-            // up and connects even in a sandbox without scripts): none here.
+            // up and connects even in a sandbox without scripts): none here. (Under a
+            // preview's policy Chrome 153 looks a host up for three of them, the two
+            // that only connect and `prerender`; its policy stops the others, and
+            // every other kind of link it fetches for. `next` is one Firefox fetches
+            // ahead as it does `prefetch`.)
             "link"
                 if attributes(tag).get("rel").is_some_and(|rel| {
                     rel.split_ascii_whitespace().any(|r| {
@@ -693,6 +818,7 @@ pub(super) fn bundle(
                                 | "prerender"
                                 | "preload"
                                 | "modulepreload"
+                                | "next"
                         )
                     })
                 }) =>
@@ -745,131 +871,219 @@ pub(super) fn bundle(
     out
 }
 
-/// The end (one past `>`) of the tag starting at `start`, skipping quoted attribute
-/// values (a quote starts one only right after `=`, as a browser reads a tag: a stray
-/// quote elsewhere is part of a name).
+/// Where the comment starting at `at` (its `<!--`) ends, as a browser reads one: past the
+/// first `-->`, for which the opener's own dashes count (`<!-->` and `<!--->` are whole
+/// comments), or past the first `--!>` after the opener (`<!--!>` ends nothing). None
+/// when it never ends.
+fn comment_end(lower: &str, at: usize) -> Option<usize> {
+    let close = |from: usize, close: &str| {
+        let end = lower.get(from..)?.find(close)?;
+        Some(from + end + close.len())
+    };
+    [close(at + 2, "-->"), close(at + 4, "--!>")]
+        .into_iter()
+        .flatten()
+        .min()
+}
+
+/// The end (one past `>`) of the tag starting at `start`; none when the page ends first.
 fn tag_close(html: &str, start: usize) -> Option<usize> {
-    let bytes = html.as_bytes();
-    let mut quote = None;
-    let mut after_equals = false;
-    for (offset, byte) in bytes[start..].iter().enumerate() {
-        match (quote, byte) {
-            (Some(q), b) if *b == q => quote = None,
-            (Some(_), _) => continue,
-            (None, b'"' | b'\'') if after_equals => {
-                quote = Some(*byte);
-                continue;
-            }
-            (None, b'>') => return Some(start + offset + 1),
-            _ => {}
-        }
-        match byte {
-            b'=' => after_equals = true,
-            b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' => {}
-            _ => after_equals = false,
-        }
-    }
-    None
+    read_tag(&html[start..]).0.map(|end| start + end)
 }
 
-/// A tag's attributes by lowercase name (values unquoted; a bare flag maps to "").
-fn attributes(tag: &str) -> BTreeMap<String, String> {
-    let inner = tag
-        .trim_start_matches('<')
-        .trim_end_matches('>')
-        .trim_end_matches('/');
-    let mut chars = inner.char_indices().peekable();
-    // Skip the element name.
-    while chars.peek().is_some_and(|(_, c)| !c.is_ascii_whitespace()) {
-        chars.next();
+/// One attribute of a tag: its lowercase name, its value as a browser reads it
+/// (character references decoded) and where it stands in the tag (name through value).
+struct Attribute {
+    name: String,
+    value: String,
+    span: std::ops::Range<usize>,
+}
+
+/// A tag's attributes in order.
+fn attribute_list(tag: &str) -> Vec<Attribute> {
+    read_tag(tag).1
+}
+
+/// The tag at the start of `text` (its `<` or `</`) as a browser's tokenizer reads it:
+/// where it ends (one past its `>`; none when the text ends first) and its attributes
+/// in order. The one reader of both, so that what ends a tag here is what ends it
+/// there: a quote holds a `>` only where it opens a value, right after the `=` that
+/// follows an attribute's name; anywhere else (in the element's name, in a value
+/// without quotes, after a second `=`) it is a character like any other and the next
+/// `>` ends the tag. After the element's name (up to space, `/` or `>`), names end at
+/// space, `/`, `=` or `>` (`/` parts them as space does: `<link/rel=preconnect>` has a
+/// `rel`) and may begin with anything, `=` too; a value is quoted, or runs to the next
+/// space or `>` (a `/` is part of it).
+fn read_tag(text: &str) -> (Option<usize>, Vec<Attribute>) {
+    let bytes = text.as_bytes();
+    let is = |at: usize, byte: u8| bytes.get(at) == Some(&byte);
+    let space = |at: usize| matches!(bytes.get(at), Some(b' ' | b'\t' | b'\n' | b'\r' | b'\x0c'));
+    let mut found = vec![];
+    let mut at = 1 + usize::from(is(1, b'/'));
+    while at < bytes.len() && !space(at) && !is(at, b'/') && !is(at, b'>') {
+        at += 1;
     }
-    let mut out = BTreeMap::new();
     loop {
-        while chars.peek().is_some_and(|(_, c)| c.is_ascii_whitespace()) {
-            chars.next();
+        while space(at) || is(at, b'/') {
+            at += 1;
         }
-        let Some(&(start, _)) = chars.peek() else {
-            return out;
-        };
-        while chars
-            .peek()
-            .is_some_and(|(_, c)| !c.is_ascii_whitespace() && *c != '=')
-        {
-            chars.next();
+        if at >= bytes.len() {
+            return (None, found);
         }
-        let end = chars.peek().map_or(inner.len(), |(at, _)| *at);
-        let name = inner[start..end].to_ascii_lowercase();
-        while chars.peek().is_some_and(|(_, c)| c.is_ascii_whitespace()) {
-            chars.next();
+        if is(at, b'>') {
+            return (Some(at + 1), found);
         }
-        let value = if chars.peek().is_some_and(|(_, c)| *c == '=') {
-            chars.next();
-            while chars.peek().is_some_and(|(_, c)| c.is_ascii_whitespace()) {
-                chars.next();
+        let start = at;
+        at += 1;
+        while at < bytes.len() && !space(at) && !is(at, b'/') && !is(at, b'=') && !is(at, b'>') {
+            at += 1;
+        }
+        let name = text[start..at].to_ascii_lowercase();
+        let mut span = start..at;
+        let mut value = String::new();
+        let mut after = at;
+        while space(after) {
+            after += 1;
+        }
+        if is(after, b'=') {
+            after += 1;
+            while space(after) {
+                after += 1;
             }
-            match chars.peek().copied() {
-                Some((at, quote @ ('"' | '\''))) => {
-                    chars.next();
-                    let mut end = inner.len();
-                    for (offset, c) in chars.by_ref() {
-                        if c == quote {
-                            end = offset;
-                            break;
-                        }
-                    }
-                    inner[at + 1..end].to_string()
+            match bytes.get(after) {
+                Some(quote @ (b'"' | b'\'')) => {
+                    let Some(length) = text[after + 1..].find(*quote as char) else {
+                        return (None, found);
+                    };
+                    value = unreferenced(&text[after + 1..after + 1 + length]);
+                    at = after + 1 + length + 1;
                 }
-                Some((at, _)) => {
-                    let mut end = inner.len();
-                    while let Some(&(offset, c)) = chars.peek() {
-                        if c.is_ascii_whitespace() {
-                            end = offset;
-                            break;
-                        }
-                        chars.next();
+                _ => {
+                    let from = after;
+                    while after < bytes.len() && !space(after) && !is(after, b'>') {
+                        after += 1;
                     }
-                    inner[at..end].to_string()
+                    value = unreferenced(&text[from..after]);
+                    at = after;
                 }
-                None => String::new(),
             }
-        } else {
-            String::new()
-        };
-        if !name.is_empty() {
-            out.entry(name).or_insert(value);
+            span.end = at;
         }
+        found.push(Attribute { name, value, span });
     }
 }
 
-/// `tag` with attribute `name` set to `value` (double-quoted; the old value dropped).
-fn replace_attribute(tag: &str, name: &str, value: &str) -> String {
-    let lower = tag.to_ascii_lowercase();
-    let mut search = 0;
-    while let Some(found) = lower[search..].find(name).map(|at| search + at) {
-        let before = lower[..found].chars().last().unwrap_or(' ');
-        let after = lower[found + name.len()..].trim_start();
-        if before.is_ascii_whitespace() && after.starts_with('=') {
-            let eq = found + name.len() + (lower[found + name.len()..].len() - after.len());
-            let rest = tag[eq + 1..].trim_start();
-            let start = tag.len() - rest.len();
-            let end = match rest.chars().next() {
-                Some(quote @ ('"' | '\'')) => {
-                    rest[1..].find(quote).map_or(tag.len(), |at| start + at + 2)
-                }
-                _ => rest
-                    .find(|c: char| c.is_ascii_whitespace() || c == '>')
-                    .map_or(tag.len(), |at| start + at),
-            };
-            return format!(
-                "{} {name}=\"{}\"{}",
-                tag[..found].trim_end(),
-                value.replace('"', "&quot;"),
-                &tag[end..]
-            );
-        }
-        search = found + name.len();
+/// A tag's attributes by lowercase name (a bare flag maps to ""; of two of one name the
+/// first counts, as to a browser).
+fn attributes(tag: &str) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    for attribute in attribute_list(tag) {
+        out.entry(attribute.name).or_insert(attribute.value);
     }
-    tag.to_string()
+    out
+}
+
+/// An attribute's value with its character references read as a browser reads them:
+/// every numeric one (`&#112;`, `&#x70`, a semicolon or none), and of the named ones
+/// those closed by a semicolon that come to what a keyword is told by. A keyword written
+/// with them (`rel="&#112;reconnect"`, `rel="a&Tab;preconnect"`) is that keyword to a
+/// browser. The rest stay as written: a keyword and its separators are made of letters,
+/// digits, a hyphen and ASCII space, and no other named one comes to any of those
+/// (but `&fjlig;`, the letters `fj`, which no keyword read here holds).
+fn unreferenced(value: &str) -> String {
+    const NAMED: [(&str, char); 12] = [
+        ("Tab", '\t'),
+        ("NewLine", '\n'),
+        ("amp", '&'),
+        ("AMP", '&'),
+        ("lt", '<'),
+        ("LT", '<'),
+        ("gt", '>'),
+        ("GT", '>'),
+        ("quot", '"'),
+        ("QUOT", '"'),
+        ("apos", '\''),
+        ("sol", '/'),
+    ];
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let body = &rest[1..];
+        let numeric = body.strip_prefix('#').and_then(|number| {
+            let (digits, radix) = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => (hex, 16),
+                None => (number, 10),
+            };
+            let length = digits
+                .bytes()
+                .take_while(|byte| (*byte as char).is_digit(radix))
+                .count();
+            (length > 0).then(|| {
+                // Every digit counts, as to a browser (`&#0000000112;` is `p`): a
+                // number too large for a character is none, whatever its length.
+                let code = digits[..length].bytes().fold(0u32, |code, digit| {
+                    code.saturating_mul(radix)
+                        .saturating_add((digit as char).to_digit(radix).unwrap_or(0))
+                });
+                let used = 1 + (number.len() - digits.len()) + length;
+                (
+                    char::from_u32(code)
+                        .filter(|c| *c != '\0')
+                        .unwrap_or('\u{fffd}'),
+                    used + usize::from(body[used..].starts_with(';')),
+                )
+            })
+        });
+        let named = || {
+            NAMED.iter().find_map(|(name, c)| {
+                body.strip_prefix(name)?
+                    .starts_with(';')
+                    .then_some((*c, name.len() + 1))
+            })
+        };
+        match numeric.or_else(named) {
+            Some((c, used)) => {
+                out.push(c);
+                rest = &rest[1 + used..];
+            }
+            None => {
+                out.push('&');
+                rest = body;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `tag` with its first attribute `name` set to `value` (double-quoted; the old value
+/// dropped). A tag without one is returned as it is.
+fn replace_attribute(tag: &str, name: &str, value: &str) -> String {
+    match attribute_list(tag).into_iter().find(|a| a.name == name) {
+        Some(attribute) => format!(
+            "{}{name}=\"{}\"{}",
+            &tag[..attribute.span.start],
+            value.replace('&', "&amp;").replace('"', "&quot;"),
+            &tag[attribute.span.end..]
+        ),
+        None => tag.to_string(),
+    }
+}
+
+/// `tag` with every attribute `name` renamed (`x-` put before it), so that it is no
+/// such attribute and the tag reads on exactly as it did. (With the attribute taken out,
+/// what stood on either side of it joined: `a srcdoc=x ="...` became `a ="...`, a quoted
+/// value that held the tag's own `>` and whatever followed.)
+fn unnamed(tag: &str, name: &str) -> String {
+    let mut out = tag.to_string();
+    for attribute in attribute_list(tag).into_iter().rev() {
+        if attribute.name == name {
+            out.insert_str(attribute.span.start, "x-");
+        }
+    }
+    out
 }
 
 /// A same-revision path for a relative URL under `base` (the document's directory):
@@ -939,6 +1153,125 @@ fn escape(text: &str, closing: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Hints and a refresh as a browser reads them and the cleaner once did not, each
+    /// with what the cleaner makes of it. Chrome 153's own parser, scripting off, finds
+    /// a live hint in every one as written and none in what is made of it
+    /// (`a_page_is_bundled_with_its_own_files_and_a_storage_shim`).
+    const WRITTEN: [(&str, &str); 33] = [
+        ("<link/rel=preconnect href=//leak.example>", ""),
+        ("<link\x0crel=\"dns-prefetch\"/href=//leak.example>", ""),
+        (
+            "<meta/http-equiv=refresh content=\"0;url=//leak.example\">",
+            "",
+        ),
+        ("<link rel=\"&#112;reconnect\" href=//leak.example>", ""),
+        ("<link rel=pre&#x63;onnect href=//leak.example>", ""),
+        (
+            "<link rel=\"&#0000000112;reconnect\" href=//leak.example>",
+            "",
+        ),
+        (
+            "<link rel=\"dns-&#x00000000070;refetch\" href=//leak.example>",
+            "",
+        ),
+        ("<link rel=\"x&#10preconnect\" href=//leak.example>", ""),
+        ("<link rel=\"x&Tab;dns-prefetch\" href=//leak.example>", ""),
+        (
+            "<meta http-equiv=\"&#82;efresh\" content=\"0;url=//leak.example\">",
+            "",
+        ),
+        (
+            "<iframe srcdoc=\"&lt;link rel=preconnect href=//leak.example&gt;\"></iframe>",
+            "<iframe x-srcdoc=\"&lt;link rel=preconnect href=//leak.example&gt;\"></iframe>",
+        ),
+        (
+            "<iframe/srcdoc='<link rel=preconnect href=//leak.example>'></iframe>",
+            "<iframe/x-srcdoc='<link rel=preconnect href=//leak.example>'></iframe>",
+        ),
+        ("<<link rel=preconnect href=//leak.example>", "&lt;"),
+        ("< <link rel=preconnect href=//leak.example>", "&lt; "),
+        (
+            "<!x a=\"> <link rel=preconnect href=//leak.example> \">",
+            "<!x a=\">  \">",
+        ),
+        (
+            "<?x a=\"> <link rel=dns-prefetch href=//leak.example> \">",
+            "<?x a=\">  \">",
+        ),
+        (
+            "</ a=\"> <link rel=prefetch href=//leak.example> \">",
+            "</ a=\">  \">",
+        ),
+        ("<link =x rel=preconnect href=//leak.example>", ""),
+        // A quote that opens no value holds no `>`: in an element's name, after a
+        // second `=`, in a value without quotes.
+        (
+            "<a b= = \"> <link rel=preconnect href=//leak.example> \">",
+            "<a b= = \">  \">",
+        ),
+        (
+            "<a= \"x> <link rel=preconnect href=//leak.example> \">",
+            "<a= \"x>  \">",
+        ),
+        (
+            "<a=\"x> <link rel=dns-prefetch href=//leak.example> \">",
+            "<a=\"x>  \">",
+        ),
+        (
+            "<a b=c=\"> <link rel=preconnect href=//leak.example> \">",
+            "<a b=c=\">  \">",
+        ),
+        (
+            "<p x=y='> <meta http-equiv=refresh content=0;url=//leak.example> '>",
+            "<p x=y='>  '>",
+        ),
+        // Text a browser does not read as markup: a tag or a comment begun in it
+        // ends with the element, and a CDATA section (text inside SVG) with its `]]>`.
+        (
+            "<xmp><!--</xmp><link rel=preconnect href=//leak.example>-->",
+            "<pre>\n&lt;!--</pre>-->",
+        ),
+        (
+            "<iframe><a title=\"</iframe><link rel=preconnect href=//leak.example>\">",
+            "<iframe>&lt;a title=\"</iframe>\">",
+        ),
+        (
+            "<noembed><!--</noembed><link rel=dns-prefetch href=//leak.example>-->",
+            "<noembed>&lt;!--</noembed>-->",
+        ),
+        (
+            "<noframes><a b=\"</noframes><link rel=preconnect href=//leak.example>",
+            "<noframes>&lt;a b=\"</noframes>",
+        ),
+        (
+            "<svg><![CDATA[ > <a b=\" ]]><p><link rel=preconnect href=//leak.example> \">",
+            "<svg> > &lt;a b=\" <p> \">",
+        ),
+        // `<!--!>` ends no comment; a quoted value in an end tag holds a `>`.
+        (
+            "<!--!> <a b=\"--> <link rel=preconnect href=//leak.example> \">",
+            "<!--!> <a b=\"-->  \">",
+        ),
+        (
+            "<title>t</title a=\"> <b x=\"> <link rel=preconnect href=//leak.example> \">",
+            "<title>t</title a=\"> <b x=\">  \">",
+        ),
+        (
+            "<style></style a=\"> <b x=\"> <link rel=dns-prefetch href=//leak.example> \">",
+            "<style></style a=\"> <b x=\">  \">",
+        ),
+        // What is taken out joins nothing: a bare `<` before it, the attributes on
+        // either side of a frame's document.
+        (
+            "<<link rel=prefetch href=//leak.example>link<link rel=preconnect href=//leak.example><!--!><link rel=prefetch href=//leak.example>",
+            "&lt;link<!--!><link rel=prefetch href=//leak.example>",
+        ),
+        (
+            "<iframe a srcdoc=x =\"> <b x=\"> </iframe><link rel=preconnect href=//leak.example> \">",
+            "<iframe a x-srcdoc=x =\"> &lt;b x=\"> </iframe> \">",
+        ),
+    ];
 
     // Minting draws from the host's random source, which serve has only on Unix.
     #[cfg(unix)]
@@ -1233,6 +1566,164 @@ mod tests {
         for kept in [r#"<p id=x">kept</p>"#, "<p>after</p>", "<!-- c --!>"] {
             assert!(tricky.contains(kept), "{kept}: {tricky}");
         }
+        // (What another browser may fetch ahead for, or once read as a header: gone too.)
+        assert_eq!(
+            bundle(
+                concat!(
+                    "<link rel=\"NEXT\" href=//leak.example/2><p>kept</p>",
+                    "<meta http-equiv=\" Link \" content=\"<//leak.example>; rel=preconnect\">",
+                    "<link rel=author href=//who.example>",
+                ),
+                "a.html",
+                "/p/",
+                |_| None,
+                false,
+                false,
+            ),
+            "<p>kept</p><link rel=author href=//who.example>"
+        );
+        // The same hints (and a refresh), written every way a browser still reads as one
+        // and this did not: `/` between a tag's parts; a keyword spelled with character
+        // references; a document in an attribute; markup after a `<` that starts no
+        // tag, or inside a doctype or comment a quote does not hold open; a quote that
+        // opens no value; text that is no markup to a browser; and what joined once a
+        // tag or an attribute between two pieces was taken out. What is made of each is
+        // what Chrome 153's own parser finds no hint in, and cleaning it again changes
+        // nothing.
+        let clean = |page: &str| bundle(page, "a.html", "/p/", |_| None, false, false);
+        for (written, cleaned) in WRITTEN {
+            assert_eq!(clean(written), cleaned, "from {written:?}");
+            assert_eq!(clean(cleaned), cleaned, "cleaned twice, from {written:?}");
+        }
+        // (Of two of one name a browser reads the first; neither stays one.)
+        assert_eq!(
+            clean(
+                "<iframe srcdoc=x SRCDOC=\"<link rel=preconnect href=//leak.example>\"></iframe>"
+            ),
+            "<iframe x-srcdoc=x x-SRCDOC=\"<link rel=preconnect href=//leak.example>\"></iframe>"
+        );
+        // What is no hint stays what it was to a reader: text with a `<` in it (written
+        // `&lt;`), a doctype, a frame's `src`, an attribute whose name only looks like
+        // one; and a page with scripts keeps a frame's document (its scripts could
+        // write one anyway).
+        let kept = concat!(
+            "<!doctype html><p>1 < 2 and 3 <4</p><iframe src=\"other.html\" srcdoc=\"<p>in</p>\">",
+            "</iframe><link =rel=preconnect href=x.css><img/alt=\"a src=b\" src=missing.png>",
+        );
+        assert_eq!(
+            clean(kept),
+            kept.replace("1 < 2 and 3 <4", "1 &lt; 2 and 3 &lt;4")
+                .replace(" srcdoc=", " x-srcdoc=")
+        );
+        assert!(
+            bundle(kept, "a.html", "/p/", |_| None, true, false).contains(" srcdoc=\"<p>in</p>\"")
+        );
+        // Text that is no markup to a browser keeps what it shows: an `<xmp>` as a
+        // `<pre>`; a stylesheet wrapped in a CDATA section (as SVG is exported) without
+        // the marks, which made one bracketed block of every rule in it; a CDATA
+        // section's text inside SVG. And an end tag written in an element's own start
+        // tag ends nothing (the one found there once put the end before the start).
+        for (written, cleaned) in [
+            (
+                "<xmp class=x>\n<b>&amp;</b></xmp >after",
+                "<pre class=x>\n\n&lt;b>&amp;amp;&lt;/b></pre>after",
+            ),
+            (
+                "<svg><style><![CDATA[ a{fill:red} b>c{} ]]></style></svg>",
+                "<svg><style> a{fill:red} b>c{} </style></svg>",
+            ),
+            (
+                "<svg><text><![CDATA[a<b & c]]></text></svg><![CDATA[ never closed",
+                "<svg><text>a&lt;b &amp; c</text></svg><![CDATA[ never closed",
+            ),
+            (
+                "<style title=\"</style>\">a{}</style><textarea a='</textarea>'><b></textarea>",
+                "<style title=\"</style>\">a{}</style><textarea a='</textarea>'>&lt;b></textarea>",
+            ),
+            (
+                "<script title=\"</script>\">a<b</script><p>after</p>",
+                "<p>after</p>",
+            ),
+            (
+                "<noscript><p>shown without scripts</p></noscript>",
+                "<noscript><p>shown without scripts</p></noscript>",
+            ),
+        ] {
+            assert_eq!(clean(written), cleaned, "from {written:?}");
+        }
+        // (Where scripts run, a `<noscript>`'s text is read and never shown, and a
+        // script's own end tag is looked for past its start tag too.)
+        assert_eq!(
+            bundle(
+                "<noscript><!--</noscript><p>after</p><script a=\"</script>\">1<2</script>",
+                "a.html",
+                "/p/",
+                |_| None,
+                true,
+                false
+            ),
+            format!(
+                "{SHIM}<noscript>&lt;!--</noscript><p>after</p><script a=\"</script>\">1<2</script>"
+            )
+        );
+        // Where a comment ends, as a browser reads one.
+        for (comment, end) in [
+            ("<!-- a -->b", Some(10)),
+            ("<!-->b", Some(5)),
+            ("<!--->b", Some(6)),
+            ("<!--!>b-->c", Some(10)),
+            ("<!---!>b", None),
+            ("<!----!>b", Some(8)),
+            ("<!-- a --!>b", Some(11)),
+            ("<!-- <!--!>b", Some(11)),
+            ("<!-- never", None),
+        ] {
+            assert_eq!(comment_end(comment, 0), end, "{comment}");
+        }
+        // Where a tag ends, as a browser reads one.
+        for (tag, end) in [
+            ("<a b=\"x>y\">z", Some(11)),
+            ("<a b = 'x>y' >z", Some(14)),
+            ("<a= \"x>y\">z", Some(7)),
+            ("<a b= = \"x>y\">z", Some(11)),
+            ("<a b=c=\"x>y\">z", Some(10)),
+            ("<a b \"x>y\">z", Some(8)),
+            ("<a/b=\"x>y\"/>z", Some(12)),
+            ("</a b=\"x>y\">z", Some(12)),
+            ("<a b=\"x>y", None),
+            ("<a b", None),
+        ] {
+            assert_eq!(tag_close(tag, 0), end, "{tag}");
+        }
+        let list = attribute_list("<a/b=1 c d = 'x&#32;y&amp;z&ampz' =e=2 f=g/>");
+        let read: Vec<(&str, &str)> = list
+            .iter()
+            .map(|attribute| (attribute.name.as_str(), attribute.value.as_str()))
+            .collect();
+        assert_eq!(
+            read,
+            [
+                ("b", "1"),
+                ("c", ""),
+                ("d", "x y&z&ampz"),
+                ("=e", "2"),
+                ("f", "g/")
+            ]
+        );
+        assert_eq!(
+            unreferenced("&#x70;&#114&Tab;&NewLine;&#0;&#x110000;&unknown;&"),
+            "pr\t\n\u{fffd}\u{fffd}&unknown;&"
+        );
+        // (However many digits: leading zeros count for nothing, and a number past
+        // every character is none.)
+        assert_eq!(
+            unreferenced("&#00000000000112;&#x0000000000070;&#99999999999999999999;z"),
+            "pp\u{fffd}z"
+        );
+        assert_eq!(
+            replace_attribute("<img alt=\"a src=b\" src=old.png>", "src", "a&\"b"),
+            "<img alt=\"a src=b\" src=\"a&amp;&quot;b\">"
+        );
         // Paths: relative only, never out of the workspace.
         assert_eq!(
             resolve("site", "./a/../b.js?x#y").as_deref(),
@@ -1251,6 +1742,69 @@ mod tests {
         ] {
             assert_eq!(resolve("site", refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn an_xml_document_is_shown_inert_where_a_browser_asks_for_a_document() {
+        assert!(xml_document(mime("a/pic.SVG")) && xml_document(mime("feed.xml")));
+        for other in [
+            "index.html",
+            "style.css",
+            "data.json",
+            "logo.png",
+            "notes.txt",
+        ] {
+            assert!(!xml_document(mime(other)), "{other}");
+        }
+        let says = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.to_string()))
+                .collect()
+        };
+        // What a browser says of a navigation: where it goes, or that it wants a page.
+        for navigation in [
+            says(&[("sec-fetch-dest", "document")]),
+            says(&[("sec-fetch-dest", "iframe"), ("accept", "*/*")]),
+            says(&[("sec-fetch-dest", " Frame ")]),
+            says(&[("sec-fetch-dest", "object")]),
+            says(&[("sec-fetch-dest", "embed")]),
+            says(&[("accept", "text/html,application/xhtml+xml,*/*;q=0.8")]),
+            says(&[("accept", "TEXT/HTML")]),
+        ] {
+            assert!(navigated(&navigation), "{navigation:?}");
+        }
+        // And of anything else: where it goes wins over what it would take.
+        for other in [
+            says(&[]),
+            says(&[("sec-fetch-dest", "image"), ("accept", "text/html")]),
+            says(&[("sec-fetch-dest", "empty"), ("accept", "text/html")]),
+            says(&[("sec-fetch-dest", "style")]),
+            says(&[("accept", "image/avif,image/webp,image/svg+xml,*/*;q=0.8")]),
+            says(&[("accept", "*/*")]),
+        ] {
+            assert!(!navigated(&other), "{other:?}");
+        }
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><link xmlns=\"http://www.w3.org/1999/xhtml\" rel=\"preconnect\" href=\"//leak.example\"/></svg>";
+        let (kind, shown) = inert("image/svg+xml", svg);
+        let shown = String::from_utf8(shown).unwrap();
+        assert_eq!(kind, "text/html; charset=utf-8");
+        assert_eq!(
+            shown,
+            format!(
+                "<!doctype html><meta charset=\"utf-8\"><style>html,body{{margin:0}}img{{display:block;max-width:100%}}</style><img alt=\"\" src=\"data:image/svg+xml;base64,{}\">",
+                crate::serve::base64(svg)
+            )
+        );
+        // (The page that shows it is one the cleaner leaves as it is.)
+        assert_eq!(
+            bundle(&shown, "pic.svg", "/p/", |_| None, false, false),
+            shown
+        );
+        assert_eq!(
+            inert("application/xml", b"<a/>"),
+            ("text/plain; charset=utf-8", b"<a/>".to_vec())
+        );
     }
 
     #[test]

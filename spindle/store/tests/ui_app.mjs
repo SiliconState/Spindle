@@ -1043,6 +1043,37 @@ test('a pack follow-up the host never delivered is offered as Continue', async (
   assert.equal(a.nodes.get('continue').hidden, true);
 });
 
+test('a turn paused at its step limit offers Continue, in the engine\'s own words for it', async () => {
+  // The engine's words, read from where it says them (`stop_text`, and `stop_words` for
+  // the number, a thread's own or the engine's): they once ended at "reached", and a
+  // match on the whole of them stopped offering Continue when the number was added.
+  const driver = await readFile(new URL('../src/driver.rs', import.meta.url), 'utf8');
+  const base = /Stop::Iterations => "([^"]+)",/.exec(driver)?.[1];
+  assert.equal(base, 'stopped: step limit reached');
+  assert.match(driver, /"\{\} \(the turn pauses every \{steps\} model \{\}; nothing failed, and continuing it goes on\)"/, 'the words the number is said in');
+  const steps = /pub const TURN_STEPS: u32 = (\d+);/.exec(driver)?.[1];
+  assert.equal(steps, '1000');
+  const words = `${base} (the turn pauses every ${steps} model requests; nothing failed, and continuing it goes on)`;
+  const a = await app(); await a.subject.openThread('a');
+  a.subject.render(state({complete: false, phase: 'Stopped(Iterations)', stop: words}));
+  assert.equal(a.nodes.get('continue').hidden, false, 'Continue is offered');
+  assert(a.nodes.get('continue').classList.contains('primary'));
+  assert.equal(a.nodes.get('retry').hidden, true, 'there is no request to send again');
+  assert.equal(a.nodes.get('recover').hidden, true, 'nor anything to recover');
+  assert.match(a.nodes.get('phase-text').textContent, /paused at its step limit · Continue/);
+  assert(a.nodes.get('live').children.some(n => new RegExp(`Nothing failed: this turn paused at its step limit, as it does every ${steps} model requests\\. Continue goes on from here`).test(n.textContent)), 'the end of the thread says so');
+  // A thread's own number is said the same way; and the words without one are read too
+  // (a turn that began under no number, or a host from before the number was said).
+  a.subject.render(state({complete: false, phase: 'Stopped(Iterations)', stop: `${base} (the turn pauses every 40 model requests; nothing failed, and continuing it goes on)`}));
+  assert.equal(a.nodes.get('continue').hidden, false);
+  assert(a.nodes.get('live').children.some(n => /as it does every 40 model requests\. Continue goes on from here/.test(n.textContent)));
+  a.subject.render(state({complete: false, phase: 'Stopped(Iterations)', stop: base}));
+  assert.equal(a.nodes.get('continue').hidden, false);
+  // Another stop is not taken for it.
+  a.subject.render(state({complete: false, phase: 'Stopped(ToolPolicy)', stop: 'stopped by tool policy'}));
+  assert.equal(a.nodes.get('continue').hidden, true);
+});
+
 test('a pending pack request survives a reload through the snapshot', async () => {
   const a = await app(); await a.subject.openThread('a'); const stream = a.streams.at(-1);
   stream.listeners.snapshot({lastEventId:'boot:1',data:JSON.stringify(state({busy:true,complete:false,pack_ui:{type:'pack_ui',id:'ui-9-1',pack:'counter',request_id:'q',method:'input',params:{title:'Name?',default:'Ada'}}}))});

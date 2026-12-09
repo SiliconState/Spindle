@@ -50,6 +50,16 @@ pub const FEATURES: &[&str] = &[
     "pictures",
     // `set_found` and `models_request`: models found live, over the app's catalog.
     "found_models",
+    // `max_steps` among a session's settings (what its turns pause at), and `continue`
+    // going by it.
+    "max_steps",
+    // `show_thinking` among a session's settings, `model_thought` among a turn's events
+    // and a reasoning item's summary as its block's `text`.
+    "show_thinking",
+    // `transcript`: the whole conversation as Markdown, across its compactions.
+    "transcript",
+    // `compact_history`: the history compacted now, between turns, as a turn's own is.
+    "compact_history",
 ];
 
 /// The `work` frame for work `id` of session `label` (a task's app call named as its
@@ -442,12 +452,21 @@ impl Embedded {
     /// request. Spindle never sees a key.
     pub fn models_request(&self, provider: &str) -> Result<Value, String> {
         let route = self.catalog.route(provider, None)?;
+        let endpoint = super::found::models_url(&route.profile.base_url, route.contract);
+        // The app adds the provider's key to this request: it goes only where a model
+        // request may (never in the clear to another machine).
+        if !dext_native::attempt::endpoint_allowed(&endpoint) {
+            return Err(format!(
+                "{}: its model list was not asked for",
+                crate::driver::address_rule(&route.profile.id)
+            ));
+        }
         let facts = Host::facts_of(&self.catalog, provider, &route.model, "models")?;
         Ok(json!({
             "kind": "authorize",
             "provider": route.profile.id,
             "model": route.model,
-            "endpoint": super::found::models_url(&route.profile.base_url, route.contract),
+            "endpoint": endpoint,
             "contract": route.contract.as_str(),
             "headers": pairs_object(facts.headers),
             "auth": pairs_object(facts.auth),
@@ -832,6 +851,7 @@ impl Embedded {
                     .prompt(&text, attached.unwrap_or(files), state, pictures),
                 TurnOp::Continue { until_unknown } => session.host.resume(until_unknown),
                 TurnOp::Retry => session.host.retry(),
+                TurnOp::Compact => session.host.compact_history(),
                 TurnOp::Rewind { revision } => session.host.rewind(revision),
                 TurnOp::Task {
                     task,
@@ -1217,8 +1237,18 @@ impl Embedded {
 /// Methods that only read a session's store: a store resting (`Store::rest`) stays so
 /// through them. Every other method that names a session ends its rest first (`wake`),
 /// before anything it does may write.
-const READS: [&str; 10] = [
-    "open", "status", "history", "files", "read", "targets", "tasks", "fit", "rest", "close",
+const READS: [&str; 11] = [
+    "open",
+    "status",
+    "history",
+    "transcript",
+    "files",
+    "read",
+    "targets",
+    "tasks",
+    "fit",
+    "rest",
+    "close",
 ];
 
 impl Embedded {
@@ -1420,7 +1450,7 @@ impl Embedded {
                     params.allow(&["dir"])?;
                     now(self.compact(&Self::dir(&params)?))
                 }
-                "prompt" | "continue" | "retry" | "rewind" | "task_start" => {
+                "prompt" | "continue" | "retry" | "rewind" | "task_start" | "compact_history" => {
                     self.start(method, params, id)?
                 }
                 "stop" => {
@@ -1587,6 +1617,21 @@ impl Embedded {
                             Some(_) => not_found(error),
                             None => failed(error),
                         })
+                    }))
+                }
+                "transcript" => {
+                    params.allow(&["dir", "title", "revision"])?;
+                    let dir = Self::dir(&params)?;
+                    let title = params.str("title")?.map(str::to_string);
+                    let revision = params.u64("revision")?;
+                    now(self.with_host(&dir, |host| {
+                        crate::reads::transcript_markdown(
+                            &mut host.view(),
+                            title.as_deref(),
+                            revision,
+                        )
+                        .map(|text| json!({"session": dir, "text": text}))
+                        .map_err(failed)
                     }))
                 }
                 "read" => {

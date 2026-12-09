@@ -120,6 +120,11 @@ pub enum Action {
     },
     /// Explicit operator Continue after the step limit: a fresh step count.
     Extend,
+    /// The same, the turn going on under another limit than it stopped at (None: none):
+    /// what its session says by then.
+    ExtendTo {
+        limit: Option<u32>,
+    },
     /// The app's change to the scope's app state, a JSON merge patch (RFC 7386); the
     /// store derives the new state from the prior one. The conversation is unchanged.
     State {
@@ -136,6 +141,19 @@ impl std::fmt::Debug for Action {
     }
 }
 impl Action {
+    /// How many first bytes of an encoded action say its kind: `DTA1`, then the kind's.
+    #[cfg(feature = "driver")]
+    pub(crate) const KIND_BYTES: usize = 5;
+    /// Whether an action whose encoding starts with `start` (its first `KIND_BYTES`)
+    /// leaves the provider's count of the reply before it standing (`Filled`): not a
+    /// turn's start (0) or a prepared request (1), each measured by it, and not a
+    /// compaction (7: the history it counted is gone).
+    #[cfg(feature = "driver")]
+    pub(crate) fn keeps_count(start: &[u8]) -> bool {
+        start.len() == Self::KIND_BYTES
+            && start.starts_with(b"DTA1")
+            && matches!(start[4], 2..=6 | 8..=12)
+    }
     pub fn encode(&self) -> Result<Vec<u8>> {
         fn field(bytes: &mut Vec<u8>, value: &[u8]) -> Result<()> {
             crate::fits((bytes.len() + 4).saturating_add(value.len()))?;
@@ -191,6 +209,15 @@ impl Action {
                 bytes.push(11);
                 field(&mut bytes, task.as_bytes())?;
                 field(&mut bytes, text.as_bytes())?;
+            }
+            // (No limit: an empty field; else its four bytes, never zero.)
+            Self::ExtendTo { limit } => {
+                bytes.push(12);
+                match limit {
+                    None => field(&mut bytes, &[])?,
+                    Some(0) => return Err(Error::Invalid),
+                    Some(steps) => field(&mut bytes, &steps.to_be_bytes())?,
+                }
             }
         }
         Ok(bytes)
@@ -262,6 +289,14 @@ impl Action {
                 text: std::str::from_utf8(field(&mut input)?)
                     .map_err(|_| Error::Invalid)?
                     .into(),
+            },
+            12 => Self::ExtendTo {
+                limit: match field(&mut input)? {
+                    [] => None,
+                    steps => Some(u32::from_be_bytes(
+                        steps.try_into().map_err(|_| Error::Invalid)?,
+                    )),
+                },
             },
             _ => return Err(Error::Invalid),
         };
@@ -693,6 +728,7 @@ impl Store {
                     .and_then(|verdict| verdict.ok_or(dext_transcript::continuation::Error::State)),
                 Action::Refuse { effect, reason } => before.refuse_tool(&effect, &reason),
                 Action::Extend => before.extend_steps(),
+                Action::ExtendTo { limit } => before.extend_steps_to(limit),
                 Action::Start { .. } | Action::State { .. } => unreachable!(),
             }
             .map_err(|_| Error::Invalid)?;

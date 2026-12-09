@@ -1,0 +1,53 @@
+diff --git a/arch/wasm/mm/page.c b/arch/wasm/mm/page.c
+index 53ba3ff989..b0fb3eedc5 100644
+--- a/arch/wasm/mm/page.c
++++ b/arch/wasm/mm/page.c
+@@ -1,19 +1,44 @@
++#include <linux/memblock.h>
+ #include <linux/mm.h>
+ #include <linux/panic.h>
++#include <linux/sizes.h>
+ #include <linux/spinlock.h>
+ 
+ static DEFINE_RAW_SPINLOCK(memory_grow_lock);
+ 
++/*
++ * Memory is grown to hold a page when the page is first allocated. Grown no further
++ * than that, a page could be handed out at once, and another CPU's worker may not have
++ * heard yet that the memory grew: V8 checks the bounds of an atomic access against the
++ * size its instance last learned (an interrupt tells it, at its next check; plain
++ * accesses go by the guard pages), so an atomic store to that page, such as the
++ * release that ends list_del_init_careful() in a wake-up taken in an interrupt, traps
++ * out of bounds. So once what is asked comes within MATERIALIZE_AHEAD pages of the
++ * memory's end, the memory grows to twice that past it: a page is in it well before it
++ * is handed out (and the memory grows about MATERIALIZE_AHEAD pages at a time, not a
++ * page at a time).
++ */
++#define MATERIALIZE_AHEAD (SZ_8M >> PAGE_SHIFT)
++
+ static void materialize_memory(unsigned long desired)
+ {
+-	unsigned long flags, current_pages;
++	unsigned long flags, current_pages, target;
+ 	long previous;
+ 
++	if (desired + MATERIALIZE_AHEAD <= __builtin_wasm_memory_size(0))
++		return;
++
+ 	raw_spin_lock_irqsave(&memory_grow_lock, flags);
+ 	current_pages = __builtin_wasm_memory_size(0);
+-	if (current_pages < desired) {
+-		previous = __builtin_wasm_memory_grow(0, desired - current_pages);
+-		if (previous < 0)
++	/* Ahead as far as the machine's memory goes (max_pfn: 0 during early boot). */
++	target = desired + 2 * MATERIALIZE_AHEAD;
++	if (max_pfn && target > max_pfn)
++		target = max(desired, max_pfn);
++	if (current_pages < target) {
++		previous = __builtin_wasm_memory_grow(0, target - current_pages);
++		if (previous < 0 && current_pages < desired)
++			previous = __builtin_wasm_memory_grow(0, desired - current_pages);
++		if (previous < 0 && current_pages < desired)
+ 			panic("wasm: failed to grow kernel memory from %lu to %lu pages",
+ 			      current_pages, desired);
+ 	}

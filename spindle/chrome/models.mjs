@@ -6,33 +6,75 @@
 
 // (What the panel and the background need of this computer's servers, the addresses and
 // the rule for Ollama, is shared.mjs's: they load none of the rest.)
-export { ORIGIN_RULE, THIS_COMPUTER, keepOriginRule, onThisComputer, originRule } from './shared.mjs';
+import { sameServer } from './shared.mjs';
+export { ORIGIN_RULE, THIS_COMPUTER, hasModel, keepOriginRule, onThisComputer, originRule } from './shared.mjs';
+export { sameServer };
 
 /** The servers Spindle looks for on this computer, at their usual addresses. `id` is the
  * provider each becomes (`local` is the catalog's own llama.cpp one); `start` says how
- * to start it (a sentence without its end, for "then ..." to follow). */
+ * to start it (a sentence without its end, for "then ..." to follow); `key` which key it
+ * takes, where it asks for one (none does unless it is set up to). */
 export const SERVERS = [
   {
     id: 'ollama', name: 'Ollama', base: 'http://127.0.0.1:11434', kind: 'ollama',
     start: 'Open the Ollama app (or run `ollama serve`)',
     get: 'https://ollama.com/download',
+    key: 'Ollama itself takes none, so it is the key of what stands in front of it (a proxy)',
   },
   {
     id: 'lmstudio', name: 'LM Studio', base: 'http://127.0.0.1:1234', kind: 'lmstudio',
     start: 'In LM Studio, open Developer and turn on Start server (or run `lms server start`)',
     get: 'https://lmstudio.ai',
+    key: 'an API token made in LM Studio (Developer, Server Settings, Manage Tokens)',
   },
   {
     id: 'local', name: 'llama.cpp', base: 'http://127.0.0.1:8080', kind: 'openai',
     start: 'Start llama-server (`llama-server -m MODEL.gguf --jinja`, which listens on 127.0.0.1:8080)',
     get: 'https://github.com/ggml-org/llama.cpp',
+    key: 'the one llama-server was started with (`--api-key` or `--api-key-file`)',
   },
 ];
 
 /** The fewest tokens of context Spindle works in: its instructions and tools alone are
  * about 6K tokens (measured: 20 tools, 20 KB), before the conversation and the answer. A
- * server giving a model less is warned about. */
+ * model a thread would run with less is warned about (`thinContext`). */
 export const MIN_CONTEXT = 16_384;
+
+/** The warning for a model a thread would run with `tokens` of context, under
+ * `MIN_CONTEXT` (null otherwise): `name` on `server` (one of SERVERS' ids; with no name,
+ * its server's every model), as `how` says the count is known: `runs` (what the server
+ * runs it with now), `ran` (what it ran with when last loaded) or `most` (the most it
+ * takes: trained for, or its server's limit, as no setting raises). */
+export function thinContext(server, name, tokens, how) {
+  if (!(tokens < MIN_CONTEXT)) return null;
+  const count = `${tokens.toLocaleString('en-US')} tokens of context`;
+  const few = 'too few for Spindle, which needs 16K at the least (32K or more works well)';
+  const who = name ?? 'The server';
+  if (how === 'most') return { ...(name && { model: name }), context: true, text: `${who} takes at most ${count}, ${few}: pick a model made for more.` };
+  const said = how === 'ran' ? `ran with ${count} when it was last loaded` : name && server === 'lmstudio' ? `is loaded with ${count}` : `runs with ${count}`;
+  const fix = {
+    ollama: "set Context length to 32K or more in Ollama's settings (or OLLAMA_CONTEXT_LENGTH=32768), then restart Ollama",
+    lmstudio: 'load it with 32K or more (Context Length in LM Studio)',
+  }[server] ?? 'start it with -c 32768 or more';
+  return { ...(name && { model: name }), context: true, text: `${who} ${said}, ${few}: ${fix}.` };
+}
+
+/** A server's look (`seen`, from `lookAt`) with each model it lists that is not loaded
+ * now taken to run with the context it ran with when last loaded (`ran`, by model id),
+ * not a guess of 32K: Ollama lets an idle model go and loads it again as it ran. Such a
+ * model's context warning says so (in place of one by what it takes at most). */
+export function asItRan(server, seen, ran) {
+  const models = seen.models.map((m) => (seen.ran?.[m.id] === undefined && ran[m.id] ? { ...m, context_window: ran[m.id] } : m));
+  const warnings = [...seen.warnings];
+  for (const m of seen.models) {
+    if (seen.ran?.[m.id] !== undefined || !ran[m.id]) continue;
+    const said = warnings.findIndex((warning) => warning.context && warning.model === m.id);
+    if (said >= 0) warnings.splice(said, 1);
+    const thin = thinContext(server, m.id, ran[m.id], 'ran');
+    if (thin) warnings.push(thin);
+  }
+  return { models, warnings };
+}
 
 /** A model id the engine takes (as found.rs checks it). */
 const VALID_ID = /^[A-Za-z0-9._:/+@-]{1,128}$/;
@@ -48,7 +90,30 @@ function model(id, facts = {}) {
   const entry = { id };
   for (const key of ['context_window', 'max_output_tokens']) if (count(facts[key]) !== undefined) entry[key] = facts[key];
   for (const key of ['image_input', 'tools', 'reasoning']) if (flag(facts[key]) !== undefined) entry[key] = facts[key];
+  if (facts.effort_levels?.length) entry.effort_levels = facts.effort_levels;
   return entry;
+}
+
+/** The efforts a model may take, lowest first. */
+const EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+
+/** The efforts the model llama-server runs takes, as its chat template has them (`caps`,
+ * from `/props`; none where it says nothing of them: before October 2026, or a template
+ * without efforts). It lists those that differ, the highest of any that are the same to it,
+ * and those it refuses: one neither listed nor refused, below a listed one, may be the same
+ * as that one, and is asked for by its own name. */
+export function templateEfforts(caps) {
+  const listed = rows(caps?.reasoning_effort_levels);
+  const refused = Array.isArray(caps?.reasoning_effort_rejected) ? caps.reasoning_effort_rejected : EFFORTS;
+  const highest = EFFORTS.findLastIndex((level) => listed.includes(level));
+  return EFFORTS.filter((level, at) => listed.includes(level) || (at < highest && !refused.includes(level)));
+}
+
+/** `list` (a provider's own list) with the efforts its server on this computer was seen to
+ * take for each model (`seen`, the models of a look at it). */
+export function withEfforts(list, seen) {
+  const efforts = new Map(rows(seen).filter((m) => m.effort_levels).map((m) => [m.id, m.effort_levels]));
+  return efforts.size ? list.map((m) => (efforts.has(m.id) ? { ...m, effort_levels: efforts.get(m.id) } : m)) : list;
 }
 
 /** Models OpenAI lists that a Spindle thread cannot use over Chat Completions: those
@@ -142,31 +207,54 @@ async function json(fetchImpl, url, { body, ms = 3000 } = {}) {
   }
 }
 
-/** What `server` ({id, name, base, kind}) on this computer has now:
- * `{running, models: [model], warnings: [{text, model?, context?}], error}`: `context`
- * marks a warning of too little context (for `model`, or every model without one).
- * Not running: nothing answered. Running with an `error`: something answered but gave no
- * model list: it is not that server, or it refused Spindle (`refused`: one that would
- * refuse a message too). */
-export async function lookAt(server, fetchImpl = fetch) {
+/** What to tell of a `server` that answered 401: which key it takes, that the one `sent`
+ * is not it, or that the one saved cannot be read now (`locked`). */
+export function keyAsked(server, { sent = false, locked = false } = {}) {
+  if (locked) return `${server.name} asks for its key, and Spindle's keys are locked: unlock them.`;
+  const which = server.key ?? 'the one it was set up with';
+  return sent ? `${server.name} refused the key saved for it: change it. The key is ${which}.` : `${server.name} asks for a key: ${which}.`;
+}
+
+/** What `server` ({id, name, base, kind}) on this computer has now, asked with the `key`
+ * saved for it, if any (`locked`: one is, and cannot be read now):
+ * `{running, models: [model], warnings: [{text, model?, context?}], error, ran?, names?}`:
+ * `context` marks a warning of too little context (for `model`, or every model without
+ * one); `ran` (Ollama) the context each model loaded now runs with, by name; `names`
+ * (llama.cpp, Ollama) every name its models go by, where it listed them all.
+ * Not running: nothing answered (`slow`: not in time, though something may listen there).
+ * Running with an `error`: something answered but gave no model list, or would take no
+ * message (`refused`): it is not that server, or it refused Spindle, for want of the right
+ * key where it `asks` for one. */
+export async function lookAt(server, fetchImpl = fetch, { key = null, locked = false } = {}) {
   const base = server.base.replace(/\/+$/, '').replace(/\/v1$/, '');
+  const asking = key === null ? fetchImpl : (url, init) => fetchImpl(url, { ...init, headers: { ...init.headers, authorization: `Bearer ${key}` } });
+  // (A server Spindle knows takes no message then either; one of the user's own may only
+  // keep its list to itself.)
+  const asked = () => ({ ...(server.key && { refused: true }), asks: true, error: keyAsked(server, { sent: key !== null, locked }) });
   try {
-    if (server.kind === 'ollama') return await ollama(base, fetchImpl);
-    if (server.kind === 'lmstudio') return await lmStudio(base, fetchImpl);
-    return await openaiCompatible(base, fetchImpl);
+    if (server.kind === 'ollama') return await ollama(base, asking);
+    if (server.kind === 'lmstudio') return await lmStudio(base, asking);
+    const { guarded, ...seen } = await openaiCompatible(base, asking);
+    return guarded ? { ...seen, ...asked() } : seen;
   } catch (error) {
     const status = error?.status;
-    if (status === 403 || status === 401) {
+    if (status === 401) return { running: true, models: [], warnings: [], ...asked() };
+    if (status === 403) {
       // Ollama refuses an extension's origin unless told otherwise (where the rule
-      // taking it off Spindle's requests is not at work); another asks for a key.
-      const why = server.kind === 'ollama' ? ': set OLLAMA_ORIGINS=chrome-extension://* for Ollama, then restart it'
-        : status === 401 ? ': it asks for a key (a providers.json can name it as a provider that takes one)' : '';
+      // taking it off Spindle's requests is not at work).
+      const why = server.kind === 'ollama' ? ': set OLLAMA_ORIGINS=chrome-extension://* for Ollama, then restart it' : '';
       // (Ollama and LM Studio then refuse a message too; another server may only keep
       // its list to itself.)
       return { running: true, ...(server.kind !== 'openai' && { refused: true }), models: [], warnings: [], error: `${server.name} refused Spindle (HTTP ${status})${why}` };
     }
+    // llama-server answers so to everything until its model is loaded (a minute or more
+    // for a large one).
+    if (status === 503 && server.kind === 'openai') {
+      return { running: true, models: [], warnings: [], error: `${server.name} is not ready (HTTP 503): it may still be loading its model. Look again in a moment.` };
+    }
     return {
       running: Boolean(status),
+      ...(error?.name === 'TimeoutError' && { slow: true }),
       models: [],
       warnings: [],
       error: status ? `Something answers at ${urlOf(base)?.host ?? base}, but not as ${server.name} does (${status === 200 ? 'no JSON' : `HTTP ${status}`} for its model list)` : null,
@@ -189,7 +277,8 @@ async function ollama(base, fetchImpl) {
     json(fetchImpl, `${base}/api/ps`).catch(() => null),
   ]);
   const loaded = new Map(rows(ps?.models).filter((m) => typeof m?.name === 'string' && count(m.context_length)).map((m) => [m.name, m.context_length]));
-  const listed = rows(tags?.models).filter((m) => typeof m?.name === 'string' && VALID_ID.test(m.name)).slice(0, 50);
+  const all = rows(tags?.models).filter((m) => typeof m?.name === 'string' && VALID_ID.test(m.name));
+  const listed = all.slice(0, 50);
   // Its GETs carry no Origin, its POSTs an extension's: refusing every model asked about
   // here (403; not one of its cloud, which it may refuse for its own reasons), it would
   // refuse a message too.
@@ -235,9 +324,10 @@ async function ollama(base, fetchImpl) {
       image_input: caps ? caps.includes('vision') : undefined,
       reasoning: caps ? caps.includes('thinking') : undefined,
     }));
-    if (now && now < MIN_CONTEXT) {
-      warnings.push({ model: name, context: true, text: `${name} runs with ${now.toLocaleString('en-US')} tokens of context, too few for Spindle: set Context length to 32K or more in Ollama's settings (or OLLAMA_CONTEXT_LENGTH=32768), then restart Ollama.` });
-    }
+    // On the window the thread would use: one not loaded now is warned about by what it
+    // takes at most (the worker warns of one that ran with too little, `ran`).
+    const thin = now ? thinContext('ollama', name, now, 'runs') : thinContext('ollama', name, trained, 'most');
+    if (thin) warnings.push(thin);
   });
   if (toolless.length) {
     warnings.push({ text: `Not offered: ${toolless.join(', ')}. ${toolless.length === 1 ? 'It cannot' : 'They cannot'} call tools, and Spindle's threads always use them.` });
@@ -245,7 +335,10 @@ async function ollama(base, fetchImpl) {
   if (cloud.length) {
     warnings.push({ text: `${cloud.join(', ')}: ${cloud.length === 1 ? 'it runs' : 'they run'} in Ollama's cloud, so what a thread on ${cloud.length === 1 ? 'it' : 'them'} sends leaves this computer.` });
   }
-  return { running: true, models, warnings, error: null };
+  // Every model it has for a thread: the ones past those asked about here too (a thread may
+  // be on one, its name typed in).
+  const names = [...models.map((m) => m.id), ...all.slice(listed.length).map((m) => m.name)];
+  return { running: true, models, warnings, error: null, ...(names.length && { names }), ...(loaded.size && { ran: Object.fromEntries(loaded) }) };
 }
 
 /** LM Studio: its REST API says each model's kind, whether it is loaded and its context;
@@ -255,7 +348,10 @@ async function lmStudio(base, fetchImpl) {
   try {
     rest = await json(fetchImpl, `${base}/api/v0/models`);
   } catch (error) {
-    if (error?.status) return openaiCompatible(base, fetchImpl);
+    if (error?.status && error.status !== 401) {
+      const { guarded, ...seen } = await openaiCompatible(base, fetchImpl, 'lmstudio');
+      return seen;
+    }
     throw error;
   }
   const models = [];
@@ -268,33 +364,54 @@ async function lmStudio(base, fetchImpl) {
       image_input: m.type === 'vlm' ? true : undefined,
       tools: Array.isArray(m.capabilities) ? m.capabilities.includes('tool_use') : undefined,
     }));
-    if (now && now < MIN_CONTEXT) warnings.push({ model: m.id, context: true, text: `${m.id} is loaded with ${now.toLocaleString('en-US')} tokens of context, too few for Spindle: load it with 32K or more (Context Length in LM Studio).` });
+    const thin = now ? thinContext('lmstudio', m.id, now, 'runs') : thinContext('lmstudio', m.id, count(m.max_context_length), 'most');
+    if (thin) warnings.push(thin);
   }
   return { running: true, models: models.slice(0, LIMIT), warnings, error: null };
 }
 
 /** An OpenAI-compatible server (llama.cpp's llama-server, vLLM, ...): `/v1/models`, and
- * llama.cpp's `/props` for the context it runs with. */
-async function openaiCompatible(base, fetchImpl) {
+ * llama.cpp's `/props` for the context it runs with and the efforts its model takes. `guarded`: it lists its models to
+ * anyone, but asks for a key for the rest (llama-server until August 2026). */
+async function openaiCompatible(base, fetchImpl, server = 'local') {
+  let guarded = false;
   const [listed, props] = await Promise.all([
     json(fetchImpl, `${base}/v1/models`),
-    json(fetchImpl, `${base}/props`, { ms: 1500 }).catch(() => null),
+    json(fetchImpl, `${base}/props`, { ms: 1500 }).catch((error) => {
+      guarded = error?.status === 401;
+      return null;
+    }),
   ]);
   const runtime = count(props?.default_generation_settings?.n_ctx);
   const warnings = [];
-  const models = rows(listed?.data ?? listed)
+  const found = rows(listed?.data ?? listed)
     .filter((m) => typeof m?.id === 'string' && VALID_ID.test(m.id))
-    .slice(0, LIMIT)
-    .map((m) => model(m.id, { context_window: runtime ?? count(m.meta?.n_ctx_train) ?? count(m.max_model_len) }));
-  if (runtime && runtime < MIN_CONTEXT) warnings.push({ context: true, text: `The server runs with ${runtime.toLocaleString('en-US')} tokens of context, too few for Spindle: start it with -c 32768 or more.` });
-  return { running: true, models, warnings, error: null };
+    .slice(0, LIMIT);
+  const models = found.map((m) => model(m.id, {
+    context_window: runtime ?? count(m.meta?.n_ctx_train) ?? count(m.max_model_len),
+    // (`/props` is of the one model it runs.)
+    effort_levels: found.length === 1 ? templateEfforts(props?.chat_template_caps) : undefined,
+  }));
+  // What it runs with, said for the server; without `/props`, each model's: the most it
+  // was trained for, else what the server runs it with (`max_model_len`).
+  const thin = runtime
+    ? [thinContext(server, null, runtime, 'runs')]
+    : found.map((m) => (count(m.meta?.n_ctx_train)
+      ? thinContext(server, m.id, count(m.meta.n_ctx_train), 'most')
+      : thinContext(server, m.id, count(m.max_model_len), 'runs')));
+  warnings.push(...thin.filter(Boolean));
+  // (llama-server answers as the model it runs whatever name it is asked by: the names
+  // that are that model's are told, so no thread goes on under another's.)
+  const names = found.length && found.every((m) => m.owned_by === 'llamacpp')
+    ? [...new Set(found.flatMap((m) => [m.id, ...rows(m.aliases).filter((name) => typeof name === 'string')]))] : null;
+  return { running: true, models, warnings, error: null, ...(names && { names }), ...(guarded && { guarded }) };
 }
 
 /** What to tell when a model server on this computer (one of `servers`) does not answer
- * a request; null for any other address. */
-export function notRunning(url, servers = SERVERS) {
+ * a request, and what to do once it does (`then`); null for any other address. */
+export function notRunning(url, servers = SERVERS, then = 'send again') {
   const at = urlOf(url);
-  const known = at && servers.find((server) => urlOf(server.base)?.origin === at.origin);
+  const known = at && servers.find((server) => sameServer(server.base, at));
   if (!known) return null;
-  return `${known.name} is not running on this computer (nothing answers at ${at.host}). ${known.start ?? 'Start it'}, then send again.`;
+  return `${known.name} is not running on this computer (nothing answers at ${at.host}). ${known.start ?? 'Start it'}, then ${then}.`;
 }

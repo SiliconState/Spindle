@@ -1,7 +1,7 @@
 // What Spindle for Browser reads of models found live (chrome/models.mjs), in Node: each
 // provider's own list as it answers it (the Codex backend, OpenAI, Anthropic, Kimi,
 // DeepSeek), and the servers on this computer as scripted ones here answer (Ollama, LM
-// Studio, llama.cpp, one that is not running, one that is something else).
+// Studio, llama.cpp, one that is not running, asks for a key, or is something else).
 //
 // The models these lists add (`gpt-6.3-sol`, `claude-opus-6-20270101`, `k3.2-pro`, ...)
 // are made up: no provider offers them. Each stands for one released after this build.
@@ -9,7 +9,7 @@
 // usage: node chrome/tests/models_found.mjs
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { ORIGIN_RULE, keepOriginRule, readListing, lookAt, notRunning, onThisComputer, originRule, SERVERS } from '../models.mjs';
+import { ORIGIN_RULE, MIN_CONTEXT, asItRan, hasModel, keepOriginRule, readListing, lookAt, notRunning, onThisComputer, originRule, sameServer, SERVERS, templateEfforts, thinContext, withEfforts } from '../models.mjs';
 
 // Codex backend
 const codex = readListing({ models: [
@@ -57,6 +57,7 @@ assert.ok(onThisComputer('http://127.0.0.1:11434/v1') && onThisComputer('http://
 // As the engine counts a server local (and Chrome's leave for this computer covers).
 assert.ok(!onThisComputer('http://spindle.localhost:8080'));
 assert.equal(notRunning('http://127.0.0.1:9/x'), null);
+assert.match(notRunning('http://localhost:8080/v1/chat/completions', SERVERS, 'press Retry'), /^llama\.cpp is not running on this computer \(nothing answers at localhost:8080\)\..*, then press Retry\.$/);
 assert.match(notRunning('http://127.0.0.1:11434/v1/chat/completions'), /^Ollama is not running on this computer \(nothing answers at 127\.0\.0\.1:11434\)\. Open the Ollama app .*then send again\.$/);
 assert.equal(originRule('abc').condition.initiatorDomains[0], 'abc');
 // The rule is set while Chrome lets Spindle reach either address, taken off otherwise.
@@ -139,12 +140,83 @@ const llama = await serve({ 'GET /v1/models': { data: [{ id: 'model.gguf', meta:
 const lc = await lookAt({ ...SERVERS[2], base: `http://127.0.0.1:${llama.address().port}/v1` });
 assert.deepEqual(lc.models, [{ id: 'model.gguf', context_window: 65536 }]);
 llama.close();
+// The efforts its model takes, as llama-server has them from the chat template (Qwen4's, as
+// build b2646 answers for it).
+const qwen = { reasoning_effort_levels: ['low', 'high', 'xhigh'], reasoning_effort_rejected: ['minimal', 'medium', 'max'] };
+for (const [data, efforts] of [[[{ id: 'one' }], ['low', 'high', 'xhigh']], [[{ id: 'one' }, { id: 'two' }], undefined]]) {
+  const effortful = await serve({ 'GET /v1/models': { data }, 'GET /props': { default_generation_settings: { n_ctx: 65536 }, chat_template_caps: qwen } });
+  const seen = await lookAt({ ...SERVERS[2], base: `http://127.0.0.1:${effortful.address().port}` });
+  effortful.close();
+  assert.deepEqual(seen.models.map((m) => m.effort_levels), data.map(() => efforts), 'the one model it runs, and no other');
+}
+// Levels the same to a template are listed by the highest: the others keep their names. One
+// above every level listed is the template's default by another name: not taken.
+assert.deepEqual(templateEfforts({ reasoning_effort_levels: ['low', 'max'], reasoning_effort_rejected: ['minimal'] }), ['low', 'medium', 'high', 'xhigh', 'max']);
+assert.deepEqual(templateEfforts({ reasoning_effort_levels: ['none', 'low', 'high'], reasoning_effort_rejected: [] }), ['minimal', 'low', 'medium', 'high']);
+// Until November 2026 it did not say which it refuses; before that, and where a template has
+// no efforts, nothing of them. Anything else says nothing.
+assert.deepEqual(templateEfforts({ reasoning_effort_levels: ['high', 'low'] }), ['low', 'high']);
+for (const caps of [undefined, null, {}, { reasoning_effort_levels: [], reasoning_effort_rejected: [] }, { reasoning_effort_levels: 'high' }, { reasoning_effort_levels: ['none'], reasoning_effort_rejected: [] }, { reasoning_effort_levels: [{}, 3, 'HIGH'] }]) {
+  assert.deepEqual(templateEfforts(caps), []);
+}
+const providersList = [{ id: 'one', context_window: 9 }, { id: 'two' }];
+assert.deepEqual(withEfforts(providersList, [{ id: 'one', effort_levels: ['low'] }, { id: 'gone', effort_levels: ['max'] }]), [{ id: 'one', context_window: 9, effort_levels: ['low'] }, { id: 'two' }]);
+for (const seen of [undefined, [], [{ id: 'one' }]]) assert.equal(withEfforts(providersList, seen), providersList);
 const down = await lookAt({ ...SERVERS[0], base: 'http://127.0.0.1:9' });
 assert.deepEqual(down, { running: false, models: [], warnings: [], error: null });
 const shortContext = await serve({ 'GET /v1/models': { data: [{ id: 'small.gguf' }] }, 'GET /props': { default_generation_settings: { n_ctx: 4096 } } });
 const thin = await lookAt({ ...SERVERS[2], base: `http://127.0.0.1:${shortContext.address().port}` });
 assert.deepEqual(thin.warnings.map((w) => [w.model ?? null, w.context]), [[null, true]], 'a server-wide context warning');
+assert.equal(thin.warnings[0].text, 'The server runs with 4,096 tokens of context, too few for Spindle, which needs 16K at the least (32K or more works well): start it with -c 32768 or more.');
 shortContext.close();
+// A model a thread would run with too little is said, wherever its window comes from:
+// not loaded now, by the most it takes (Ollama's trained context, LM Studio's largest, a
+// server without /props by its model's); loaded, by what it runs with (as above).
+const smallOllama = await serve({
+  'GET /api/tags': { models: [{ name: 'tiny:1b', digest: 't1' }, { name: 'roomy:8b', digest: 't2' }] },
+  'GET /api/ps': { models: [] },
+  'POST /api/show': (b) => ({
+    'tiny:1b': { capabilities: ['completion', 'tools'], model_info: { 'general.architecture': 'tiny', 'tiny.context_length': 8192 } },
+    'roomy:8b': { capabilities: ['completion', 'tools'], model_info: { 'general.architecture': 'roomy', 'roomy.context_length': 131072 } },
+  })[b.model],
+});
+const unloaded = await lookAt({ ...SERVERS[0], base: `http://127.0.0.1:${smallOllama.address().port}` });
+smallOllama.close();
+assert.deepEqual(unloaded.models.map((m) => [m.id, m.context_window]), [['tiny:1b', 8192], ['roomy:8b', 32768]]);
+assert.deepEqual(unloaded.warnings, [{ model: 'tiny:1b', context: true, text: 'tiny:1b takes at most 8,192 tokens of context, too few for Spindle, which needs 16K at the least (32K or more works well): pick a model made for more.' }]);
+const smallStudio = await serve({ 'GET /api/v0/models': { data: [
+  { id: 'small-llm', type: 'llm', max_context_length: 8192 },
+  { id: 'big-llm', type: 'llm', max_context_length: 131072 },
+] } });
+const studio = await lookAt({ ...SERVERS[1], base: `http://127.0.0.1:${smallStudio.address().port}` });
+smallStudio.close();
+assert.deepEqual(studio.warnings.map((w) => [w.model, w.context, /takes at most 8,192 tokens/.test(w.text)]), [['small-llm', true, true]]);
+const noProps = await serve({ 'GET /v1/models': { data: [{ id: 'small.gguf', meta: { n_ctx_train: 4096 } }, { id: 'big.gguf', meta: { n_ctx_train: 65536 } }] } });
+const bare = await lookAt({ ...SERVERS[2], base: `http://127.0.0.1:${noProps.address().port}` });
+noProps.close();
+assert.deepEqual(bare.warnings.map((w) => [w.model, w.context]), [['small.gguf', true]], 'without /props, each model by its own');
+// A server saying what it runs a model with (`max_model_len`), not the most the model
+// takes, and an older LM Studio (its OpenAI-compatible list alone): each told its way to
+// give it more.
+const setLimit = await serve({ 'GET /v1/models': { data: [{ id: 'served', max_model_len: 8192 }] } });
+const limited = await lookAt({ ...SERVERS[2], base: `http://127.0.0.1:${setLimit.address().port}` });
+const olderStudio = await lookAt({ ...SERVERS[1], base: `http://127.0.0.1:${setLimit.address().port}` });
+setLimit.close();
+const few = 'too few for Spindle, which needs 16K at the least (32K or more works well)';
+assert.deepEqual(limited.warnings.map((w) => w.text), [`served runs with 8,192 tokens of context, ${few}: start it with -c 32768 or more.`]);
+assert.deepEqual(olderStudio.warnings.map((w) => w.text), [`served is loaded with 8,192 tokens of context, ${few}: load it with 32K or more (Context Length in LM Studio).`]);
+// Let go since, a model is taken to run with what it ran with: warned about by that, in
+// place of what it takes at most; one that ran with enough is not, nor one loaded now.
+const ran = asItRan('ollama', unloaded, { 'tiny:1b': 4096, 'roomy:8b': 4096 });
+assert.deepEqual(ran.models.map((m) => [m.id, m.context_window]), [['tiny:1b', 4096], ['roomy:8b', 4096]]);
+assert.deepEqual(ran.warnings.map((w) => w.text), [
+  "tiny:1b ran with 4,096 tokens of context when it was last loaded, too few for Spindle, which needs 16K at the least (32K or more works well): set Context length to 32K or more in Ollama's settings (or OLLAMA_CONTEXT_LENGTH=32768), then restart Ollama.",
+  "roomy:8b ran with 4,096 tokens of context when it was last loaded, too few for Spindle, which needs 16K at the least (32K or more works well): set Context length to 32K or more in Ollama's settings (or OLLAMA_CONTEXT_LENGTH=32768), then restart Ollama.",
+]);
+assert.deepEqual(asItRan('ollama', unloaded, { 'roomy:8b': 65536 }).warnings, unloaded.warnings);
+assert.deepEqual(asItRan('ollama', { ...unloaded, ran: { 'tiny:1b': 8192 } }, { 'tiny:1b': 4096 }).warnings, unloaded.warnings, 'loaded now, it is said as it runs');
+assert.equal(thinContext('lmstudio', 'm', MIN_CONTEXT, 'runs'), null, 'the least it works in is enough');
+assert.match(thinContext('lmstudio', 'm', 8192, 'runs').text, /^m is loaded with 8,192 tokens of context, too few for Spindle, which needs 16K at the least \(32K or more works well\): load it with 32K or more \(Context Length in LM Studio\)\.$/);
 const other = await serve({});
 const elsewhere = await lookAt({ ...SERVERS[2], base: `http://127.0.0.1:${other.address().port}` });
 assert.equal(elsewhere.running, true);
@@ -179,14 +251,106 @@ const cloudOnly = await serve({ 'GET /api/tags': { models: [{ name: 'cloud:2', d
 const cloudSeen = await lookAt({ ...SERVERS[0], base: `http://127.0.0.1:${cloudOnly.address().port}` });
 assert.deepEqual([cloudSeen.running, cloudSeen.error, cloudSeen.models], [true, null, [{ id: 'cloud:2' }]]);
 cloudOnly.close();
-// A server asking for a key Spindle has none for.
-const keyed = await serve({});
-keyed.removeAllListeners('request');
-keyed.on('request', (req, res) => { res.writeHead(401); res.end(); });
-const locked = await lookAt({ ...SERVERS[2], base: `http://127.0.0.1:${keyed.address().port}` });
-assert.equal(locked.error, 'llama.cpp refused Spindle (HTTP 401): it asks for a key (a providers.json can name it as a provider that takes one)');
-assert.equal(locked.refused, undefined, 'a server of another kind may only keep its list to itself: a send is not held back');
-keyed.close();
+// Servers asking for a key: said, with which key it is; asked with the one saved, they
+// answer as any other, and a wrong one is said to be that.
+const KEY = 'local-key-0123';
+const guardedBy = (open, routes) => http.createServer((req, res) => {
+  const route = `${req.method} ${req.url}`;
+  req.resume();
+  const known = routes[route];
+  if (!open.includes(route) && req.headers.authorization !== `Bearer ${KEY}`) res.writeHead(401).end('{"error":{"message":"Invalid API Key"}}');
+  else if (!known) res.writeHead(404).end();
+  else res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(known));
+});
+const listening = async (server) => {
+  await new Promise((done) => server.listen(0, '127.0.0.1', done));
+  return `http://127.0.0.1:${server.address().port}`;
+};
+const llamaRoutes = {
+  'GET /v1/models': { data: [{ id: 'new-model', aliases: ['new-model', 'newer'], owned_by: 'llamacpp', meta: { n_ctx_train: 262144 } }] },
+  'GET /props': { default_generation_settings: { n_ctx: 131072 } },
+};
+// llama-server as it is now (its list guarded too), and until August 2026 (its list open
+// to anyone, every message guarded): both ask for the key.
+for (const [open, listed] of [[[], []], [['GET /v1/models'], ['new-model']]]) {
+  const keyed = guardedBy(open, llamaRoutes);
+  const server = { ...SERVERS[2], base: await listening(keyed) };
+  const without = await lookAt(server);
+  assert.deepEqual([without.running, without.refused, without.asks, without.models.map((m) => m.id)], [true, true, true, listed]);
+  assert.equal(without.error, 'llama.cpp asks for a key: the one llama-server was started with (`--api-key` or `--api-key-file`).');
+  const wrong = await lookAt(server, fetch, { key: 'another' });
+  assert.deepEqual([wrong.refused, wrong.asks], [true, true]);
+  assert.match(wrong.error, /^llama\.cpp refused the key saved for it: change it\./);
+  assert.ok(!wrong.error.includes('another'), 'a key is never said');
+  assert.equal((await lookAt(server, fetch, { locked: true })).error, "llama.cpp asks for its key, and Spindle's keys are locked: unlock them.");
+  assert.deepEqual(await lookAt(server, fetch, { key: KEY }), {
+    running: true, models: [{ id: 'new-model', context_window: 131072 }], warnings: [], error: null, names: ['new-model', 'newer'],
+  });
+  // A server of the user's own may only keep its list to itself: it asks, and a send is
+  // not held back.
+  const own = await lookAt({ id: 'own', name: 'Own', base: `${server.base}/v1`, kind: 'openai' });
+  assert.deepEqual([own.asks, own.refused, own.error], [true, undefined, 'Own asks for a key: the one it was set up with.']);
+  keyed.close();
+}
+// LM Studio with Require Authentication on (its own list and the OpenAI-compatible one),
+// and an Ollama behind a proxy that asks for a key: every request carries it.
+const studioKeyed = guardedBy([], { 'GET /api/v0/models': { data: [{ id: 'studio', type: 'llm', state: 'loaded', loaded_context_length: 65536, max_context_length: 65536 }] } });
+const studioAt = { ...SERVERS[1], base: await listening(studioKeyed) };
+assert.match((await lookAt(studioAt)).error, /^LM Studio asks for a key: an API token made in LM Studio/);
+assert.deepEqual((await lookAt(studioAt, fetch, { key: KEY })).models, [{ id: 'studio', context_window: 65536 }]);
+studioKeyed.close();
+const proxied = guardedBy([], {
+  'GET /api/tags': { models: [{ name: 'behind:8b' }] }, 'GET /api/ps': { models: [{ name: 'behind:8b', context_length: 65536 }] },
+  'POST /api/show': { capabilities: ['completion', 'tools'], model_info: {} },
+});
+const proxiedAt = { ...SERVERS[0], base: await listening(proxied) };
+const proxiedAsks = await lookAt(proxiedAt);
+assert.deepEqual([proxiedAsks.asks, proxiedAsks.refused], [true, true]);
+assert.match(proxiedAsks.error, /Ollama itself takes none/);
+assert.doesNotMatch(proxiedAsks.error, /OLLAMA_ORIGINS/);
+assert.deepEqual((await lookAt(proxiedAt, fetch, { key: KEY })).models.map((m) => [m.id, m.context_window, m.tools]), [['behind:8b', 65536, true]]);
+proxied.close();
+// llama-server loading its model answers 503 to everything: it is that server, not ready.
+const loading = http.createServer((req, res) => { res.writeHead(503).end('{"error":{"message":"Loading model"}}'); });
+const loadingSeen = await lookAt({ ...SERVERS[2], base: await listening(loading) });
+assert.deepEqual([loadingSeen.running, loadingSeen.refused, loadingSeen.error], [true, undefined, 'llama.cpp is not ready (HTTP 503): it may still be loading its model. Look again in a moment.']);
+loading.close();
+// One that takes the connection and does not answer in time is told apart from none there.
+const mute = http.createServer(() => {});
+const muteAt = { ...SERVERS[2], base: await listening(mute) };
+const muteSeen = await lookAt(muteAt);
+mute.closeAllConnections();
+await new Promise((done) => mute.close(done));
+const noneSeen = await lookAt(muteAt);
+assert.deepEqual([muteSeen.running, muteSeen.slow, noneSeen.running, noneSeen.slow], [false, true, false, undefined]);
+// One address is one server, by whichever name; another port, or computer, is another.
+assert.ok(sameServer('http://127.0.0.1:8080', 'http://localhost:8080/v1'));
+assert.ok(!sameServer('http://127.0.0.1:8080', 'http://127.0.0.1:8081'));
+assert.ok(!sameServer('http://192.168.1.5:8080', 'http://192.168.1.5:8080'), 'not on this computer');
+assert.ok(!sameServer('http://127.0.0.1:8080', 'not an address'));
+// Which models a server has: told only by one that just listed all of them.
+const has = (server, name) => hasModel({ running: true, error: null, models: [], ...server }, name);
+const llamaNow = { id: 'local', models: [{ id: 'new-model' }], names: ['new-model', 'newer'] };
+assert.deepEqual(['new-model', 'NEWER', 'old-model'].map((name) => has(llamaNow, name)), [true, true, false]);
+assert.ok(has({ ...llamaNow, running: false }, 'old-model'), 'not running: nothing is known of it now');
+assert.ok(has({ ...llamaNow, error: 'asks for a key' }, 'old-model'));
+assert.ok(has({ id: 'local', models: [{ id: 'other' }], names: null }, 'old-model'), 'not llama.cpp there: it may take a name it does not list');
+assert.ok(has({ id: 'lmstudio', models: [{ id: 'a' }] }, 'b'));
+const ollamaNow = { id: 'ollama', models: [], names: ['qwen3:8b', 'mini:latest'] };
+assert.deepEqual(['qwen3:8b', 'mini', 'gone:12b', 'big:cloud', 'gpt-oss:120b-cloud'].map((name) => has(ollamaNow, name)), [true, true, false, true, true]);
+assert.ok(has({ id: 'ollama', models: [{ id: 'qwen3:8b' }] }, 'gone:12b'), 'as an earlier build kept it (no names): not known');
+assert.ok(has(null, 'any'));
+// An Ollama with more models than are asked about one by one has them all: a thread on one
+// past those is not told it is gone. (One that cannot call tools is not there for a thread.)
+const crowded = await serve({
+  'GET /api/tags': { models: [...Array(60).keys()].map((n) => ({ name: `m${n}:1b`, digest: n === 3 ? 'many-toolless' : 'many' })) },
+  'GET /api/ps': { models: [] },
+  'POST /api/show': ({ model }) => ({ capabilities: model === 'm3:1b' ? ['completion'] : ['completion', 'tools'], model_info: {} }),
+});
+const crowdedSeen = { id: 'ollama', ...await lookAt({ ...SERVERS[0], base: `http://127.0.0.1:${crowded.address().port}` }) };
+crowded.close();
+assert.equal(crowdedSeen.models.length, 49);
+assert.deepEqual(['m0:1b', 'm59:1b', 'm3:1b', 'm60:1b'].map((name) => hasModel(crowdedSeen, name)), [true, true, false, false]);
 // An answer in a shape of its own is an answer: the server runs (its provider keeps the
 // models its catalog names), and a list without `data` around it is read.
 for (const [body, ids] of [[() => null, []], [{ data: {} }, []], [{ nope: 1 }, []], [[{ id: 'bare.gguf' }], ['bare.gguf']]]) {
@@ -199,4 +363,4 @@ const shapes = await serve({ 'GET /api/tags': { models: 'none' }, 'GET /api/ps':
 assert.deepEqual(await lookAt({ ...SERVERS[0], base: `http://127.0.0.1:${shapes.address().port}` }), { running: true, models: [], warnings: [], error: null });
 shapes.close();
 assert.deepEqual(readListing([{ id: 'listed/bare', created: 1 }], { contract: 'openai-chat-completions', profile: { base_url: 'https://api.together.xyz' } }), [{ id: 'listed/bare' }]);
-console.log('models-found passed: provider lists read (Codex, OpenAI, Anthropic, Kimi, DeepSeek) and servers on this computer looked at (Ollama, LM Studio, llama.cpp, stopped, refusing, something else)');
+console.log('models-found passed: provider lists read (Codex, OpenAI, Anthropic, Kimi, DeepSeek) and servers on this computer looked at (Ollama, LM Studio, llama.cpp, stopped, refusing, asking for a key, loading, something else)');

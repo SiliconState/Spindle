@@ -274,6 +274,22 @@ impl Facts {
     }
 }
 
+impl Facts {
+    /// What a request under `config` is shaped by in this host: its route and the tools
+    /// offered (no host guidance, no sign-in's form).
+    fn shape(&self, config: &Settings, learned: Option<u32>) -> Result<RequestShape> {
+        Ok(RequestShape {
+            config: config.clone(),
+            route: self.shape_route(&config.provider, Some(&config.model), learned)?,
+            guidance: None,
+            tasks_offered: driver::Env::tasks_offered(self, config),
+            source_offered: false,
+            subscription: false,
+            identity: None,
+        })
+    }
+}
+
 impl driver::Env for Facts {
     fn limit_key(&self, provider: &str, model: &str) -> Result<String> {
         let route = self.catalog.route(provider, Some(model))?;
@@ -301,6 +317,8 @@ impl driver::Env for Facts {
             history_budget: shape::history_budget(&route, effort)?,
             reply_reserve: shape::reply_reserve(&route, effort)?,
             sent_tokens: reasoning.answer + reasoning.allowance,
+            window: shape::window(&route),
+            thinking_sent: shape::thinking_sent(&route, &reasoning),
         })
     }
     fn request(
@@ -310,20 +328,12 @@ impl driver::Env for Facts {
         learned: Option<u32>,
         picture: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Result<PreparedRequest<Vec<u8>>> {
-        let route = self.shape_route(&config.provider, Some(&config.model), learned)?;
-        shape::prepared_request(
-            state,
-            &RequestShape {
-                config: config.clone(),
-                route,
-                guidance: None,
-                tasks_offered: self.tasks_offered(config),
-                source_offered: false,
-                subscription: false,
-                identity: None,
-            },
-            picture,
-        )
+        shape::prepared_request(state, &self.shape(config, learned)?, picture)
+    }
+    fn offered_bytes(&self, settings: &Settings) -> usize {
+        self.shape(settings, None)
+            .map(|shape| shape::offered_bytes(&shape))
+            .unwrap_or(0)
     }
     fn refusal(&self, settings: &Settings, name: &str, input: &Value) -> Option<String> {
         let offered = self.tasks_offered(settings);
@@ -383,6 +393,10 @@ impl driver::Env for Facts {
             self.publish(report.budget_spent() + worst.unwrap_or(0.0));
         }
         Ok(refused)
+    }
+    /// The engine's rule (`attempt::endpoint_allowed`), as the native host answers.
+    fn endpoint_allowed(&self, endpoint: &str) -> bool {
+        dext_native::attempt::endpoint_allowed(endpoint)
     }
     /// What a call just counted cost (its `cost` event), from the same ledger. Counted
     /// as the turn goes only under a budget: without one nothing is counted until the

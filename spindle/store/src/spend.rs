@@ -20,8 +20,20 @@ type Result<T> = std::result::Result<T, String>;
 pub(crate) const LEDGER: u64 = 2;
 /// ASCII bytes per token in a worst-case estimate (as the history budget assumes);
 /// every other byte counts as a token of its own, as a byte-level tokenizer never
-/// needs more.
+/// needs more, and so does each ASCII digit (`single_tokens`): a tokenizer that splits
+/// numbers into digits takes a table of them at a token a byte, three times what the
+/// letters' rate would count.
 pub(crate) const WORST_BYTES_PER_TOKEN: u64 = 3;
+
+/// (bytes counted at `WORST_BYTES_PER_TOKEN`, bytes counted as a token each) of text in
+/// a worst-case estimate: ASCII but digits, and the rest.
+pub(crate) fn worst_bytes(text: &[u8]) -> (u64, u64) {
+    let shared = text
+        .iter()
+        .filter(|byte| byte.is_ascii() && !byte.is_ascii_digit())
+        .count() as u64;
+    (shared, text.len() as u64 - shared)
+}
 /// Most input tokens one inline image is estimated at, whatever its encoded size:
 /// providers bill images by their pixels (Anthropic and OpenAI scale large ones down
 /// to under 2,000 tokens; Gemini charges 258 per 768-pixel tile), never by base64 bytes.
@@ -1151,7 +1163,7 @@ pub(crate) fn priced_at(rates: &ModelPricing, usage: &Usage) -> (Billing, f64) {
 }
 
 /// The most one request could cost: its body's text at three ASCII bytes per token
-/// (any other byte a token) and each inline image at `IMAGE_TOKENS`, all billed as
+/// (a digit or any other byte a token) and each inline image at `IMAGE_TOKENS`, all billed as
 /// fresh input (or as a cache write where that is dearer), plus every output token it
 /// allows (answer and reasoning). Some(0) for a subscription; None when the model has
 /// no price.
@@ -1173,9 +1185,9 @@ pub(crate) fn worst_case(
             has_hour_cache(&body),
         ),
         Err(_) => {
-            let ascii = body.iter().filter(|byte| byte.is_ascii()).count() as u64;
+            let (shared, single) = worst_bytes(body);
             (
-                ascii.div_ceil(WORST_BYTES_PER_TOKEN) + (body.len() as u64 - ascii),
+                shared.div_ceil(WORST_BYTES_PER_TOKEN) + single,
                 allowed_output(&Value::Null),
                 true,
             )
@@ -1227,9 +1239,9 @@ pub(crate) fn worst_input(body: &Value) -> u64 {
                 if text.starts_with("data:image/") || (image && text.len() > 256) {
                     size.images += 1;
                 } else {
-                    let ascii = text.bytes().filter(u8::is_ascii).count() as u64;
-                    size.ascii += ascii + 2;
-                    size.other += text.len() as u64 - ascii;
+                    let (shared, single) = worst_bytes(text.as_bytes());
+                    size.ascii += shared + 2;
+                    size.other += single;
                 }
             }
             Value::Object(object) => {
@@ -1256,7 +1268,9 @@ pub(crate) fn worst_input(body: &Value) -> u64 {
                     });
                 size.ascii += 2;
                 for (key, value) in object {
-                    size.ascii += key.len() as u64 + 4;
+                    let (shared, single) = worst_bytes(key.as_bytes());
+                    size.ascii += shared + 4;
+                    size.other += single;
                     measure(value, image, size);
                 }
             }
@@ -1267,7 +1281,12 @@ pub(crate) fn worst_input(body: &Value) -> u64 {
                     measure(item, image, size);
                 }
             }
-            other => size.ascii += other.to_string().len() as u64,
+            // (A number's digits as any: a long list of numbers is a table too.)
+            other => {
+                let (shared, single) = worst_bytes(other.to_string().as_bytes());
+                size.ascii += shared;
+                size.other += single;
+            }
         }
     }
     let mut size = Size::default();
@@ -1653,6 +1672,40 @@ pub(crate) fn on_branch(revision: u64, branch: &[(u64, u64)]) -> bool {
         .any(|(first, last)| (*first..=*last).contains(&revision))
 }
 
+/// The model reply whose count of the conversation still describes it at the head, by
+/// its effect's id (a parent call's `key`): the newest one applied on the line that
+/// leads to the head. None where the line has no reply, and where the conversation was
+/// compacted on that line after it: what the provider counted then is no longer what a
+/// request carries (a compaction made between turns, or before a turn's next request
+/// was answered). A reply a rewind left behind is not on the line, so the one before it
+/// is the one that counts.
+#[cfg(feature = "embedded")]
+pub(crate) fn counted_reply(view: &mut ReadView<'_>) -> crate::Result<Option<String>> {
+    let head = view.head_revision()?;
+    let forks: Vec<(u64, u64, u64)> = view
+        .forks()?
+        .into_iter()
+        .map(|fork| (fork.revision, fork.target, fork.abandoned))
+        .collect();
+    let line = branch(head, &forks);
+    let mut newest = None;
+    view.applied_model_replies(|revision, effect| {
+        let on_line = on_branch(revision, &line);
+        if on_line {
+            newest = Some((revision, effect));
+        }
+        on_line
+    })?;
+    let Some((applied, effect)) = newest else {
+        return Ok(None);
+    };
+    let compacted = view
+        .compactions()?
+        .into_iter()
+        .any(|revision| revision > applied && on_branch(revision, &line));
+    Ok((!compacted).then_some(effect))
+}
+
 /// Counts between the times a `HeldLedger` keeps its ledger in the store.
 #[cfg(feature = "embedded")]
 const SAVE_EVERY: u32 = 16;
@@ -2021,6 +2074,46 @@ mod tests {
             assert_eq!(nested.usage, usage);
             assert_eq!(nested.usd, usd);
         }
+    }
+
+    #[test]
+    fn a_worst_case_counts_a_digit_as_a_token() {
+        // Letters share a token three ways; a digit, like any byte that is not ASCII,
+        // is counted as one of its own (a tokenizer that splits numbers into digits
+        // takes a table of them at a token a byte).
+        assert_eq!(worst_bytes(b"abc def"), (7, 0));
+        assert_eq!(worst_bytes(b"12,345.60"), (2, 7));
+        assert_eq!(worst_bytes("né 7".as_bytes()), (2, 3));
+        let words = worst_input(&json!({"text": "a".repeat(3000)}));
+        let digits = worst_input(&json!({"text": "7".repeat(3000)}));
+        assert!(words < 1010, "{words}");
+        assert!((3000..3010).contains(&digits), "{digits}");
+        // A body that is no JSON is counted the same way.
+        let catalog = priced_catalog();
+        let raw = |body: &[u8]| {
+            worst_case(
+                Some(&catalog),
+                "anthropic",
+                "claude-opus-5-5",
+                "anthropic-messages",
+                false,
+                body,
+            )
+            .unwrap()
+        };
+        let body = |fill: &str| format!("not JSON: {}", fill.repeat(30_000));
+        // (Both allow the same output, which is most of either: the inputs differ by
+        // some 20,000 tokens.)
+        let more = raw(body("7").as_bytes()) - raw(body("a").as_bytes());
+        assert!(more > 0.0, "{more}");
+        let numbers = worst_input(&json!({"rows": vec![1234567; 100]}));
+        assert!(numbers >= 700, "a number's digits count too: {numbers}");
+        // (And a name's, as its value's: a table keyed by numbers, or in another script.)
+        let named = worst_input(&json!({"20261208": 1, "né": 2}));
+        let plain = worst_input(&json!({"abcdefgh": 1, "nee": 2}));
+        // (Eight digits and the two bytes of `é` a token each, where eleven letters
+        // are four.)
+        assert_eq!((named, plain), (16, 9));
     }
 
     #[test]

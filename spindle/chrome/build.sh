@@ -85,7 +85,7 @@ else
     echo "no wasm-opt (SPINDLE_WASM_OPT, or on PATH): the engine wasm is left as Rust made it" >&2
     built_wasm_opt=null
 fi
-cp chrome/manifest.json chrome/background.js chrome/boot.js chrome/engine.html chrome/engine.mjs chrome/engine-worker.mjs \
+cp chrome/manifest.json chrome/policy.json chrome/background.js chrome/boot.js chrome/engine.html chrome/engine.mjs chrome/engine-worker.mjs \
     chrome/linux-frames.mjs chrome/linux-net.mjs chrome/linux-route.mjs chrome/linux-runner.mjs chrome/linux-worker.mjs chrome/linux-workspace.mjs \
     chrome/wasm-linux-worker.mjs chrome/page-tools.mjs chrome/shared.mjs chrome/signin.mjs chrome/vault.mjs chrome/host-moves.mjs chrome/models.mjs chrome/panel.html \
     chrome/panel.css chrome/panel.mjs chrome/steps.mjs chrome/page.mjs chrome/documents.mjs chrome/markdown.mjs chrome/zip.mjs chrome/view.html chrome/view.mjs chrome/preview.html \
@@ -165,3 +165,17 @@ cat > "$out/build.json" <<BUILD
 }
 BUILD
 echo "Spindle for Browser$([ -n "$store" ] && echo " (store build)") in $out ($(du -h "$out/web/spindle_embed_bg.wasm" | cut -f1) wasm, $(du -sh "$out/linux" | cut -f1) Linux$([ -n "$wasm_linux" ] && echo ", $(du -sh "$out/wasm-linux" | cut -f1) wasm Linux"))"
+# What the package weighs, held to a budget: every file's bytes, by part. A build past
+# SPINDLE_MAX_BYTES (70.5 MiB unless set) fails here, so that growing it is a decision
+# made in this file, not something that arrives with a feature or an image's packages.
+max_bytes=${SPINDLE_MAX_BYTES:-73924608}
+parts=$(find "$out" -type f -printf '%s %P\n' | awk '
+    { n = split($2, part, "/"); by[n > 1 ? part[1] "/" : "its own code"] += $1 }
+    END { for (top in by) print by[top], top }' | sort -rn)
+total_bytes=$(echo "$parts" | awk '{ total += $1 } END { print total }')
+mb() { awk -v bytes="$1" 'BEGIN { printf "%.2f", bytes / 1048576 }'; }
+echo "It weighs $(mb "$total_bytes") MB ($(echo "$parts" | awk '$1 >= 52429 { name = $2; for (i = 3; i <= NF; i++) name = name " " $i; printf "%s%.1f MB %s", sep, $1 / 1048576, name; sep = ", " }')); the budget is $(mb "$max_bytes") MB."
+if [ "$total_bytes" -gt "$max_bytes" ]; then
+    echo "the package is $((total_bytes - max_bytes)) bytes over its budget: take something out, or raise SPINDLE_MAX_BYTES here on purpose" >&2
+    exit 1
+fi

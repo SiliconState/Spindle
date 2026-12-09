@@ -206,13 +206,25 @@ const refusal = (body) => (typeof body?.error === 'string' ? body.error : null);
 export function remoteRunner({ url, token, fetch = globalThis.fetch }) {
   const base = url.replace(/\/+$/, '');
   const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+  // Every request goes to the host's address alone, as RemoteClient's do: no cookies,
+  // and a redirect is never followed (it would carry the token and the workspace on to
+  // wherever it points; one before a host is a sign-in page as a rule). `manual`, not
+  // `error`: a redirect is then an answer that says the request went no further (a
+  // browser gives it as an opaque redirect, Node as the 3xx itself), told apart from an
+  // answer lost on the way, whose command may have run.
+  const ask = (path, init = {}) => fetch(`${base}${path}`, { ...init, headers, redirect: 'manual', credentials: 'omit', cache: 'no-store' });
+  const redirected = (response) => response.type === 'opaqueredirect' || (response.status >= 300 && response.status < 400);
+  const SIGN_IN = 'a redirect, which was not followed: something stands before the host and asks for a sign-in';
   return {
     kind: 'remote',
     async identity() {
       // A host that does not answer is told apart from a slow one soon.
-      const response = await fetch(`${base}/v1/runner`, { headers, signal: AbortSignal.timeout(10_000) });
+      const response = await ask('/v1/runner', { signal: AbortSignal.timeout(10_000) });
+      if (redirected(response)) throw new SpindleError('runner', `the runner's address answered with ${SIGN_IN}`, response.status || undefined);
       const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new SpindleError(body.code || 'runner', refusal(body) || `runner answered ${response.status}`, response.status);
+      if (!response.ok) throw new SpindleError(body?.code || 'runner', refusal(body) || `runner answered ${response.status}`, response.status);
+      // (A page some proxy answers 200 with is no runner's word.)
+      if (typeof body?.helper !== 'string') throw new SpindleError('runner', `the runner's address answered HTTP ${response.status} with what is no runner's answer`, response.status);
       return body.helper;
     },
     async run({ command, timeoutS, network, files, links, directories, read, signal }) {
@@ -227,7 +239,7 @@ export function remoteRunner({ url, token, fetch = globalThis.fetch }) {
       let admitted = false;
       const stop = () => {
         if (!admitted) { ended.abort(); return; }
-        fetch(`${base}/v1/run/${run}/stop`, { method: 'POST', headers, body: '{}', signal: AbortSignal.timeout(10_000) }).catch(() => {});
+        ask(`/v1/run/${run}/stop`, { method: 'POST', body: '{}', signal: AbortSignal.timeout(10_000) }).catch(() => {});
         waited = setTimeout(() => ended.abort(), REMOTE_STOP_MS);
       };
       signal?.addEventListener('abort', stop, { once: true });
@@ -236,13 +248,16 @@ export function remoteRunner({ url, token, fetch = globalThis.fetch }) {
         for (let attempt = 0; ; attempt += 1) {
           if (signal?.aborted) return { output: '', success: false, failure: 'the command was stopped before it ran' };
           admitted = true;
-          const response = await fetch(`${base}/v1/run`, {
-            method: 'POST', headers, signal: ended.signal, body: upload,
-          });
-          const body = await response.json().catch(() => ({}));
+          const response = await ask('/v1/run', { method: 'POST', signal: ended.signal, body: upload });
+          // A redirect went no further than the address: the command did not run.
+          if (redirected(response)) {
+            admitted = false;
+            return { output: '', success: false, failure: `the runner's address answered with ${SIGN_IN}; the command did not run` };
+          }
+          const body = await response.json().catch(() => null);
           // Only this explicit pre-admission refusal proves nothing ran. Never retry
           // a lost answer, another 5xx, or any response whose outcome is uncertain.
-          if (response.status === 503 && body.code === 'busy' && attempt < 8 && !signal?.aborted) {
+          if (response.status === 503 && body?.code === 'busy' && attempt < 8 && !signal?.aborted) {
             admitted = false;
             await new Promise((resolve) => {
               const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve(); };
@@ -252,6 +267,11 @@ export function remoteRunner({ url, token, fetch = globalThis.fetch }) {
             continue;
           }
           if (!response.ok) return { output: '', success: false, failure: refusal(body) || `the runner answered HTTP ${response.status}` };
+          // What is no runner's answer (a page some proxy answers 200 with) is never
+          // read as a run that printed nothing: whether the command ran is not known.
+          if (body === null || typeof body !== 'object' || typeof body.success !== 'boolean') {
+            return { output: '', success: false, failure: `the runner's address answered HTTP ${response.status} with what is no runner's answer: whether the command ran there is not known` };
+          }
           return body;
         }
       } finally {
@@ -311,6 +331,12 @@ function claimOf(key, path, provider) {
  *                before the package or the script sees it (one whose secret is under 4
  *                characters, which could not be found, is refused). Throwing refuses
  *                the request (nothing is sent).
+ *   openRequest  async ({ url, method }) => null to send, or why not: asked before each
+ *                request a script makes that no grant covers, in a session whose
+ *                commands have network (the package lets those through as plain
+ *                requests: no grant's headers, no cookies, no redirect followed). Without
+ *                it, none is sent. The app refuses what its commands could not reach
+ *                (this computer, its local network, say).
  *   fetch        the fetch to send model requests, and scripts' requests to their
  *                grants, with (default globalThis.fetch).
  *   runner       runs `bash`: `{ app, remote }`, each optional, or one runner (a
@@ -344,7 +370,7 @@ export class EmbeddedClient extends Emitter {
   #opfs = null;
   #growing = Promise.resolve();
 
-  constructor({ wasm, storage = 'memory', storageOptions = {}, fs, platform, pool, catalog, credentials, grantHeaders, fetch = globalThis.fetch, runner, deadlines = {}, resolveDir = (dir) => dir } = {}) {
+  constructor({ wasm, storage = 'memory', storageOptions = {}, fs, platform, pool, catalog, credentials, grantHeaders, openRequest, fetch = globalThis.fetch, runner, deadlines = {}, resolveDir = (dir) => dir } = {}) {
     super();
     if (!wasm?.Embedded) throw new TypeError('EmbeddedClient needs the spindle-embed wasm module');
     if (storage === 'node') {
@@ -357,7 +383,7 @@ export class EmbeddedClient extends Emitter {
     }
     this.#wasm = wasm;
     this.#embedded = new wasm.Embedded(storage, JSON.stringify(storageOptions), catalog ? JSON.stringify(catalog) : undefined);
-    Object.assign(this, { credentials, grantHeaders, fetchImpl: fetch, resolveDir });
+    Object.assign(this, { credentials, grantHeaders, openRequest, fetchImpl: fetch, resolveDir });
     this.deadlines = { ...DEADLINES, ...deadlines };
     this.tools = new Tools();
     this.runners = {};
@@ -401,8 +427,8 @@ export class EmbeddedClient extends Emitter {
 
   /** Adds what the app found live over its catalog: `{models: {provider: [model]},
    * local: [server]}`, each model `{id, context_window?, max_output_tokens?,
-   * image_input?, tools?, reasoning?}`, each server (one on the user's computer)
-   * `{id, name, base_url, models}`. A provider's list is its whole list, newest first:
+   * image_input?, tools?, reasoning?, effort_levels?}` (the efforts it takes by name,
+   * lowest first), each server (one on the user's computer) `{id, name, base_url, models}`. A provider's list is its whole list, newest first:
    * a new model follows its nearest known sibling (asked for as that one is, with its
    * settings, not its price), and a default model the list lacks gives way to the
    * first it names. A server's models
@@ -788,12 +814,27 @@ export class EmbeddedClient extends Emitter {
   /** A request a grant allows, as the package froze it: no cookies, no redirect
    * followed (one is reported as the server's answer), the grant's timeout, at most
    * its response size, with the headers the grant adds; every echo of their values
-   * is taken out of what comes back. */
+   * is taken out of what comes back. One no grant covers (`open`: its session's
+   * commands have network) goes so too, with no added header, once the app's
+   * `openRequest` lets it. */
   async #codeHttp(child, signal) {
     if (child.body != null && (child.method === 'GET' || child.method === 'HEAD')) {
       return { error: `a ${child.method} request carries no body here; nothing was sent`, sent: false };
     }
     if (signal?.aborted) return { error: 'stopped before it was sent', sent: false };
+    if (child.open === true) {
+      if (typeof this.openRequest !== 'function') {
+        return { error: 'no HTTP grant covers it, and this app sends no other request of a script; nothing was sent', sent: false };
+      }
+      let refused;
+      try {
+        refused = await this.openRequest({ url: child.url, method: child.method });
+      } catch (error) {
+        refused = String(error?.message ?? error);
+      }
+      if (refused) return { error: `${refused}; nothing was sent`, sent: false };
+      if (signal?.aborted) return { error: 'stopped before it was sent', sent: false };
+    }
     const { added, needles, refused } = await this.#added(child);
     if (refused) return { error: `${refused}; nothing was sent`, sent: false };
     if (signal?.aborted) return { error: 'stopped before it was sent', sent: false };
@@ -1086,6 +1127,11 @@ export class EmbeddedClient extends Emitter {
   retry(dir, { expectedHead } = {}) {
     return this.call('retry', { dir: this.#dir(dir), ...(expectedHead != null && { expected_head: expectedHead }) });
   }
+  /** Compacts the history now, between turns (a turn does it by itself when the history
+   * outgrows its room): it ends as a turn does. Refused when too little can be folded. */
+  compactHistory(dir, { expectedHead } = {}) {
+    return this.call('compact_history', { dir: this.#dir(dir), ...(expectedHead != null && { expected_head: expectedHead }) });
+  }
   rewind(dir, revision, { expectedHead } = {}) {
     return this.call('rewind', { dir: this.#dir(dir), revision, ...(expectedHead != null && { expected_head: expectedHead }) });
   }
@@ -1097,6 +1143,9 @@ export class EmbeddedClient extends Emitter {
   /** The transcript (at `revision`, or now); `from`: only the messages from that index on
    * (`total` counts them all). */
   history(dir, revision, { from } = {}) { return this.call('history', { dir: this.#dir(dir), revision, ...(from && { from }) }); }
+  /** The whole conversation as Markdown to read (`{text}`): what was asked, thought, said,
+   * run and read, what compactions folded away included; `title` heads it. */
+  transcript(dir, title, revision) { return this.call('transcript', { dir: this.#dir(dir), ...(title && { title }), ...(revision != null && { revision }) }); }
   /** Rewind targets, newest first, among the newest `limit` steps (48 unless said; at most 8192). */
   async targets(dir, { limit } = {}) { return (await this.call('targets', { dir: this.#dir(dir), ...(limit && { limit }) })).targets; }
   /** Where a stopped turn can go on from: `{targets, completed, prompt}`, the rewind

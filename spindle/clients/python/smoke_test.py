@@ -369,7 +369,78 @@ def supervised_close_during_respawn(env):
     print("supervised close during respawn ok")
 
 
+def redirects_and_headers():
+    """A redirect is never followed (the bearer token and the client's own headers go to
+    the host's address alone), and `headers` reach the host with every request."""
+    elsewhere_saw = []
+
+    class Elsewhere(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            elsewhere_saw.append(dict(self.headers))
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+    elsewhere = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Elsewhere)
+    away = "http://127.0.0.1:%d" % elsewhere.server_address[1]
+    front_saw = []
+
+    class Front(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            front_saw.append(dict(self.headers))
+            if self.path == "/v1/sessions":
+                body = json.dumps({"sessions": []}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+            # A sign-in page stands before everything else.
+            self.send_response(307 if self.path.endswith("/events") else 302)
+            self.send_header("Location", away + self.path + "?state=secret-in-the-address#part")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    front = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Front)
+    for server in (elsewhere, front):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        service = {"CF-Access-Client-Id": "id.access", "CF-Access-Client-Secret": "service-secret"}
+        client = HttpClient("http://127.0.0.1:%d" % front.server_address[1], "bearer-token-1", headers=service)
+        check(client.sessions() == [], "a request the host answers")
+        sent = {name.lower(): value for name, value in front_saw[-1].items()}
+        check(sent.get("authorization") == "Bearer bearer-token-1", sent)
+        check(sent.get("cf-access-client-id") == "id.access" and sent.get("cf-access-client-secret") == "service-secret", sent)
+        for ask in (client.info, lambda: list(client.events("s1"))):
+            try:
+                ask()
+                check(False, "a redirect was followed")
+            except SpindleError as error:
+                check(error.kind == "redirected" and error.status in (302, 307), (error.kind, error.status))
+                check(away in error.message and "secret" not in error.message and "#" not in error.message, error.message)
+                check(error.data.get("location", "").startswith(away), error.data)
+        check(elsewhere_saw == [], "nothing was sent where the redirect pointed: %r" % elsewhere_saw)
+        for bad in ({"Authorization": "Bearer other"}, {"X-Line": "a\r\nb"}, {"Host": "elsewhere"}):
+            try:
+                HttpClient("http://127.0.0.1:1", "t", headers=bad)
+                check(False, "headers %r were taken" % bad)
+            except SpindleError as error:
+                check(error.kind == "invalid", error.kind)
+    finally:
+        front.shutdown()
+        elsewhere.shutdown()
+
+
 def main():
+    redirects_and_headers()
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeProvider)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     root = tempfile.mkdtemp(prefix="spindle-py-smoke-")

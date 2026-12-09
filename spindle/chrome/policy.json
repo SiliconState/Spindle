@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "BeforeActing": {
+      "title": "The least Spindle asks before acting on a page",
+      "description": "ask: every action that changes a page or a tab is asked about first. auto: Spindle asks before what sends or submits. People may choose to be asked more, never less.",
+      "type": "string",
+      "enum": ["ask", "auto"]
+    },
+    "PageActions": {
+      "title": "Whether threads may act on pages",
+      "description": "false: threads cannot click, type or navigate in tabs, and the switch in Settings is off and cannot be turned on.",
+      "type": "boolean"
+    },
+    "PageReading": {
+      "title": "Whether threads may read pages",
+      "description": "false: threads cannot read or list tabs (nor act on them), and the switch in Settings is off and cannot be turned on.",
+      "type": "boolean"
+    }
+  }
+}

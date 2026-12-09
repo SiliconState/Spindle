@@ -261,10 +261,21 @@ function editDiff(before, after) {
   pre.append(...rows.map(([kind, line], i) => kind === '@' ? el('span','diff-hunk', i ? '⋯\n' : '') : el('span', kind === '+' ? 'diff-add' : kind === '-' ? 'diff-del' : '', `${kind === ' ' ? ' ' : kind === '+' ? '+' : '−'} ${line}\n`)));
   return pre;
 }
+// A turn that reached its step limit: nothing failed, and Continue gives it as many steps
+// again. The engine's words for it begin so and go on to name the number (they once
+// ended here, and a match on the whole of them stopped offering Continue).
+const STEP_LIMIT = 'stopped: step limit reached';
+const atStepLimit = stop => typeof stop === 'string' && stop.startsWith(STEP_LIMIT);
+// What the pause says, with the number of model requests when the engine names it.
+function stepLimitHelp(stop) {
+  const steps = /(\d+) model requests?/.exec(stop)?.[1];
+  return steps
+    ? `Nothing failed: this turn paused at its step limit, as it does every ${steps} model requests. Continue goes on from here; History rewinds instead.`
+    : 'Nothing failed: this turn paused at its step limit. Continue goes on from here; History rewinds instead.';
+}
 const STOP_HINTS = {
   'stopped: too many incomplete responses': 'The model hit the output limit three times without finishing. Recovering re-runs the step from an earlier point (a new model request).',
   'stopped: budget reached': 'This thread reached its history budget. Rewind to an earlier step, or start a new thread.',
-  'stopped: step limit reached': 'This turn used its step budget. Continue grants another full budget from here; History rewinds instead.',
   "stopped by the provider's content filter": 'The provider stopped this turn. Rewind to continue from an earlier point.',
   'stopped by tool policy': 'A tool call was refused and the turn stopped. Rewind to continue from an earlier point.',
   'cancelled': 'This run was stopped. Recover re-runs from the last step before a model request; History rewinds further.',
@@ -288,6 +299,7 @@ function statusHelp(data) {
   if(data.budget?.blocked && !data.busy) return `${data.budget.blocked}.`;
   if(data.phase?.includes('ModelWait') && !data.busy && data.recorded) return 'The model reply is already saved. Continue records it and carries on; nothing is sent or billed again.';
   if(data.phase?.includes('ModelWait') && !data.busy) return 'A model request was interrupted. Retry re-runs it from the step before (it may be billed again); Continue only works if it was never sent. A message goes too: the request is made again with your message read first.';
+  if(atStepLimit(data.stop) && !data.complete && !data.busy) return stepLimitHelp(data.stop);
   if(data.stop && !data.complete && !data.busy) return `${STOP_HINTS[data.stop] || data.stop}${data.recover ? '' : ' Open the revision list to pick a rewind point.'}`;
   if(data.complete && data.follow_up && !data.busy) return 'A session pack has a follow-up for this turn that the host stopped before sending. Continue delivers it now; a new message works too.';
   return '';
@@ -302,11 +314,12 @@ function renderBar(data) {
   $('hist-prev').disabled = data.revision <= 1;
   $('hist-next').disabled = data.revision >= data.head;
   if(historical) $('phase-text').textContent = data.target ? `viewing r${data.revision} · Rewind restores it` : `viewing r${data.revision} · not a rewind point`;
+  else if(stopped && atStepLimit(data.stop)) $('phase-text').textContent = 'paused at its step limit · Continue';
   else if(stopped) $('phase-text').textContent = `stopped · ${data.stop.replace(/^stopped:?\s*/,'')}`;
   $('recover').hidden = !stopped || !data.recover;
   if(data.recover) $('recover').textContent = `Recover r${data.recover}`;
   renderStop();
-  const extendable = data.stop === 'stopped: step limit reached';
+  const extendable = atStepLimit(data.stop);
   // A request the provider refused: Retry sends it again (after fixing the cause);
   // Continue would only meet the same refusal.
   const refused = Boolean(data.rejected) && !data.busy;
@@ -620,6 +633,7 @@ function preview(event, seq) {
       break;
     case 'warning': $('live').append(el('div','notice warning',event.text)); break;
     case 'notice': $('live').append(el('div','notice',event.text)); break;
+    case 'compacting': setActivity(`Compacting history (${Math.round(event.before/1024)} KiB): the model is writing a summary`); break;
     case 'compacted': $('live').append(el('div','notice',`${event.cleared ? 'Cleared long tool results from history' : 'Compacted history'}: ${Math.round(event.before/1024)} → ${Math.round(event.after/1024)} KiB. Older revisions remain inspectable.`)); break;
     case 'done':
     if(event.error) {lastError = event.error; toast(event.error);}

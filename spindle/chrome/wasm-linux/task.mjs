@@ -5,7 +5,7 @@
 // goes on (a process). It runs until the kernel halts it. What reaches beyond it goes to
 // the machine as messages.
 import { Halt, kernelImports } from './imports.mjs';
-import { copyImage, userImports } from './user.mjs';
+import { KernelFault, copyImage, faultLine, userImports } from './user.mjs';
 
 const ENOMEM = 12;
 /** How a clone takes its parent's memory (enum wasm_user_memory). */
@@ -68,7 +68,10 @@ port.once(async ({ module, memory, fn, arg, image, copied }) => {
     user.prepare();
     instance.exports.__indirect_function_table.get(fn)(arg);
   } catch (error) {
-    if (!(error instanceof Halt)) port.post({ type: 'error', message: String(error?.stack ?? error) });
+    // A fault out of the kernel says where in a line (user.mjs): under a program's
+    // call, or in the kernel's own work (its frames are the only wasm ones here).
+    if (error instanceof KernelFault) port.post({ type: 'error', message: error.message });
+    else if (!(error instanceof Halt)) port.post({ type: 'error', message: faultLine(error) ?? String(error?.stack ?? error) });
   }
   port.post({ type: 'exit' });
   port.close();

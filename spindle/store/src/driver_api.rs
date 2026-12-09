@@ -12,6 +12,13 @@ pub struct Route {
     pub history_budget: usize,
     pub reply_reserve: usize,
     pub sent_tokens: u32,
+    /// The model's context window in tokens, where its catalog entry says.
+    pub window: Option<u64>,
+    /// Whether a request on this route sends back the thinking a reply left without a
+    /// signature (an OpenAI Chat server's reasoning, kept for the reader). Where it does
+    /// not, that thinking takes none of the model's window and is not counted when the
+    /// history is measured against its room (`Step::compact_need`).
+    pub thinking_sent: bool,
 }
 
 #[derive(Clone)]
@@ -90,6 +97,12 @@ pub trait Env: Send + Sync {
         picture: &mut dyn FnMut(&str) -> Option<String>,
     ) -> Result<PreparedRequest<Vec<u8>>>;
     fn refusal(&self, settings: &Settings, name: &str, input: &Value) -> Option<String>;
+    /// The bytes a request under `settings` carries beside its history (its system text
+    /// and tools' definitions, `shape::offered_bytes`), for the history's budget to leave
+    /// them room (`Step::history_room`); 0 where the host does not say.
+    fn offered_bytes(&self, _settings: &Settings) -> usize {
+        0
+    }
     fn app_dispatch(
         &self,
         settings: &Settings,
@@ -103,6 +116,12 @@ pub trait Env: Send + Sync {
         store: &Store,
         request: &PreparedRequest<Vec<u8>>,
     ) -> Result<Option<String>>;
+    /// Whether a model request may go to `endpoint` at all (the engine's one rule,
+    /// `attempt::endpoint_allowed` of its native crate, which its transport holds to as
+    /// well; hosts answer with it, the driver itself names no native code).
+    /// Asked before a request is reserved, so one to an address refused is never
+    /// recorded as sent.
+    fn endpoint_allowed(&self, endpoint: &str) -> bool;
     fn counted(&self, store: &Store, counted: Counted<'_>) -> Option<Cost>;
     fn pack_active(&self, _store: &mut Store) -> Result<bool> {
         Ok(false)
@@ -119,6 +138,17 @@ pub trait Env: Send + Sync {
     }
 }
 
+/// The tokens a model request came to, and with its reply, as the provider counted
+/// them; whether the reply was cut off by a length limit, unfinished; and whether the
+/// provider said it stopped because the model's window filled (`at_window`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Filled {
+    pub(crate) prompt: u64,
+    pub(crate) total: u64,
+    pub(crate) cut: bool,
+    pub(crate) at_window: bool,
+}
+
 /// The driver only emits semantic events; streaming previews are host-owned.
 pub trait Observer: Send + Sync {
     fn event(&self, event: Event<'_>);
@@ -128,6 +158,14 @@ pub trait Observer: Send + Sync {
 /// Every call borrows the caller's sole authority connection.
 pub struct Driver {
     pub(crate) compact_next: bool,
+    /// What the provider counted of the newest model request and its reply (all of it
+    /// history now), until the next request is prepared (`Step::filled_window`).
+    pub(crate) filled: Option<Filled>,
+    /// Whether `filled` says what this driver saw (a reply it adopted, a rewind, or the
+    /// count read back once from the store): until then it is read from the reply
+    /// recorded last (`Step::recorded_fill`), so a session opened again measures its next
+    /// request as the one that adopted the reply would have.
+    pub(crate) filled_known: bool,
     pub(crate) until_unknown: bool,
     retries: u32,
     /// The head revision this driver last committed or read, and its turn (shared, not
@@ -169,6 +207,8 @@ impl Driver {
     pub fn new(env: Arc<dyn Env>, inbox: Arc<dyn Inbox>, observer: Arc<dyn Observer>) -> Self {
         Self {
             compact_next: false,
+            filled: None,
+            filled_known: false,
             until_unknown: false,
             retries: 0,
             task_changes: std::collections::HashMap::new(),
@@ -274,16 +314,16 @@ impl Driver {
         }
         match state.control().phase() {
             Phase::Stopped(Stop::Iterations) => {
-                let after = state.extend_steps().map_err(turn_error)?;
-                step.commit_action(
-                    format!("extend-r{revision}"),
-                    &Action::Extend,
-                    &state,
-                    after,
-                )?;
-                step.emit(Event::Extended {
-                    steps: super::TURN_STEPS,
-                });
+                // Under the limit its session says now (it may have changed, or gone,
+                // since the turn began): recorded when it is another than the turn had.
+                let limit = step.settings()?.max_steps;
+                let action = match limit == state.step_limit() {
+                    true => Action::Extend,
+                    false => Action::ExtendTo { limit },
+                };
+                let after = state.extend_steps_to(limit).map_err(turn_error)?;
+                step.commit_action(format!("extend-r{revision}"), &action, &state, after)?;
+                step.emit(Event::Extended { steps: limit });
                 Ok(Need::Continue)
             }
             Phase::Stopped(stop) => {
@@ -332,8 +372,10 @@ impl Driver {
             _ => false,
         })
     }
-    /// Retries an unresolved model request, or a stopped turn's last step (back to the
-    /// point before its request). Replacing a first store is host I/O.
+    /// Retries an unresolved model request, one never sent whose provider's address
+    /// has changed since it was prepared, a stopped turn's last step (back to the point
+    /// before its request), or a turn its replies halted (back to before the first of
+    /// them, `Step::retry_halted`). Replacing a first store is host I/O.
     pub fn retry(&mut self, store: &mut Store) -> Result<Retry> {
         self.retries = 0;
         let mut step = self.step(store);
@@ -367,7 +409,30 @@ impl Driver {
         {
             return step.retry_step(&state);
         }
-        if !unresolved {
+        // A turn its replies halted (cut off unfinished again and again, or filtered):
+        // asked again from before the first of them.
+        if model.is_none()
+            && matches!(
+                state.control().phase(),
+                Phase::Stopped(Stop::RecoveryBudget | Stop::ContentFilter)
+            )
+        {
+            return step.retry_halted();
+        }
+        // A request prepared and never sent, for an address its provider no longer has
+        // (corrected after `address_refused`, or changed): `model_need` does not send
+        // it there, so it is prepared again for the provider as it is now. Nothing was
+        // sent, so nothing is asked twice.
+        let moved = attempt.is_none()
+            && pending.iter().any(|effect| match effect {
+                Effect::Model { waiting, .. } => {
+                    let identity = waiting.request().identity();
+                    step.session_route(&identity.provider, Some(&identity.model))
+                        .is_ok_and(|route| route.endpoint != identity.endpoint)
+                }
+                _ => false,
+            });
+        if !unresolved && !moved {
             return Err(match (model, attempt.is_some()) {
                 (Some(_), true) => {
                     "the model response is already recorded; `spindle continue` uses it"
@@ -413,7 +478,7 @@ impl Driver {
             None => 0,
         };
         step.emit(Event::Stopped {
-            reason: stop_text(stop),
+            reason: &super::stop_words(stop, state.step_limit()),
             steps: state.control().iterations(),
             revision,
             files,
@@ -495,7 +560,7 @@ impl Driver {
         let mut step = self.step(store);
         let config = step.settings()?;
         let route = step.session_route(&config.provider, Some(&config.model))?;
-        let budget = config.history_budget(route.history_budget);
+        let budget = step.history_room(&config, &route);
         step.start_need(prompt, start, state, config, route, budget)
     }
     /// Delivers an answer only after the host has emitted the need's preview events

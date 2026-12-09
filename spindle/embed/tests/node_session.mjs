@@ -471,6 +471,73 @@ async function aGrantsSecretHeader() {
   }
 }
 
+// With the session's network on, a script's request no grant covers goes as a plain one
+// once the app's `openRequest` lets it (no cookies, no redirect followed, no grant's
+// header); the app's refusal, or an app with no such check, sends nothing.
+async function aPlainRequestWithNetwork() {
+  const dir = join(root, 'open');
+  const fetch = scriptedFetch([call('bash', { command: 'python3 fetch.py' }), text('done')]);
+  const sent = [];
+  const web = async (url, init) => {
+    if (!/^https:\/\/(open|lan|notes)\.example\//.test(String(url))) return fetch(url, init);
+    sent.push({ url: String(url), init });
+    return new Response('<p>hi</p>', { headers: { 'content-type': 'text/html' } });
+  };
+  const asked = [];
+  const openRequest = async (facts) => {
+    asked.push(facts);
+    return facts.url.startsWith('https://lan.example/') ? 'lan.example is on this computer or its local network' : null;
+  };
+  const replies = [];
+  let c;
+  const runner = {
+    async run({ session, network }) {
+      replies.push(network);
+      replies.push(await c.code(session, { method: 'http', id: 0, input: { url: 'https://open.example/page', timeout: 5 } }));
+      replies.push(await c.code(session, { method: 'http', id: 1, input: { url: 'https://lan.example/admin' } }));
+      return { output: 'ran\n', success: true };
+    },
+  };
+  c = client(web, { runner, openRequest });
+  c.setHttpGrants([{ name: 'notes', url: 'https://notes.example/api/', risk: 'read' }]);
+  await c.create(dir, 'fake', { runner: 'app', network: true });
+  await c.prompt(dir, 'run the script');
+  await c.close();
+  const [network, page, lan] = replies;
+  assert.equal(network, true, 'the command had network');
+  assert.equal(page.ok, true, JSON.stringify(page));
+  assert.equal(page.data.status, 200);
+  assert.equal(page.data.body, '<p>hi</p>');
+  assert.deepEqual(asked, [{ url: 'https://open.example/page', method: 'GET' }, { url: 'https://lan.example/admin', method: 'GET' }]);
+  assert.equal(sent.length, 1, 'only the request the app let go');
+  assert.equal(sent[0].init.credentials, 'omit', 'no cookies go with it');
+  assert.equal(sent[0].init.redirect, 'manual', 'no redirect is followed');
+  assert.equal(lan.ok, false);
+  assert.equal(lan.may_have_run, false, JSON.stringify(lan));
+  assert.match(lan.error, /local network; nothing was sent/, JSON.stringify(lan));
+
+  // An app without the check sends none of them.
+  const bare = join(root, 'open-bare');
+  const again = scriptedFetch([call('bash', { command: 'python3 fetch.py' }), text('done')]);
+  const out = [];
+  let d;
+  d = client(async (url, init) => {
+    if (String(url).startsWith('https://open.example/')) throw new Error('sent without a check');
+    return again(url, init);
+  }, {
+    runner: { async run({ session }) {
+      out.push(await d.code(session, { method: 'http', id: 0, input: { url: 'https://open.example/page' } }));
+      return { output: 'ran\n', success: true };
+    } },
+  });
+  await d.create(bare, 'fake', { runner: 'app', network: true });
+  await d.prompt(bare, 'run the script');
+  await d.close();
+  assert.equal(out[0].ok, false, JSON.stringify(out[0]));
+  assert.equal(out[0].may_have_run, false);
+  assert.match(out[0].error, /sends no other request of a script; nothing was sent/);
+}
+
 async function aKilledOwner() {
   const dir = join(root, 'crash');
   const child = spawn(process.execPath, [fileURLToPath(new URL('node_session_child.mjs', import.meta.url)), glue, dir], { stdio: ['ignore', 'pipe', 'inherit'] });
@@ -592,7 +659,8 @@ async function readItNowAndStop() {
  * the client authorizes and fetches like any other, its text in the compacted history. */
 async function aModelWrittenSummary() {
   const dir = join(root, 'summary');
-  const long = (tag) => text(`${tag} ${'lorem ipsum dolor sit amet '.repeat(1700)}`);
+  // About 15 KB each: three go past the small model's history budget, with enough to drop.
+  const long = (tag) => text(`${tag} ${'lorem ipsum dolor sit amet '.repeat(575)}`);
   const fetch = scriptedFetch([long('first'), long('second'), long('third'), text(`SUMMARY: carry on. ${'The three answers are done; the fourth comes next, in the same style. '.repeat(40)}`), text('done')]);
   const c = client(fetch);
   const events = [];
@@ -608,6 +676,9 @@ async function aModelWrittenSummary() {
   assert.match(fetch.seen[4].body, /SUMMARY: carry on/);
   assert.doesNotMatch(fetch.seen[4].body, /first lorem/);
   assert.equal(events.filter((e) => e.type === 'compacted').length, 1);
+  // Said as the summary is asked for, before it is done.
+  const compacting = events.findIndex((e) => e.type === 'compacting');
+  assert.ok(compacting >= 0 && compacting < events.findIndex((e) => e.type === 'compacted'), 'compacting is said first');
   await c.close();
 }
 
@@ -617,7 +688,8 @@ async function aModelWrittenSummary() {
 async function aBudget() {
   const dir = join(root, 'budget');
   const priced = catalog();
-  // Dear enough that one request's worst case ($4.80 here) is over a small budget.
+  // Dear enough that one request's worst case ($4.82 here: its text at three bytes a
+  // token, each digit in it a token) is over a small budget.
   priced.providers[0].model_specs['fake-model'].pricing = { input_usd_per_mtok: 1000, output_usd_per_mtok: 1000, cache_read_usd_per_mtok: 0, cache_create_usd_per_mtok: 0 };
   const fetch = scriptedFetch([text('within budget')]);
   const c = client(fetch, { catalog: priced });
@@ -625,7 +697,7 @@ async function aBudget() {
   c.on('event', (event) => events.push(event));
   await c.create(dir, 'fake', { max_usd: 0.5 });
   assert.equal((await c.settings(dir)).max_usd, 0.5, 'a budget is kept here');
-  await assert.rejects(c.prompt(dir, 'hi'), /spending limit: .* could cost up to \$4\.80, so nothing was sent/);
+  await assert.rejects(c.prompt(dir, 'hi'), /spending limit: .* could cost up to \$4\.82, so nothing was sent/);
   assert.equal(fetch.seen.length, 0);
   await c.settings(dir, { max_usd: 100 });
   assert.equal((await c.resume(dir)).stopped.complete, true);
@@ -831,6 +903,36 @@ async function aBusyRemoteRunner() {
   } });
   assert.equal((await busy.run({ ...inputs, signal: signal.signal })).success, false);
   assert.equal(attempts, 1, 'Stop during backoff never starts a run or sends a Stop tombstone');
+  // Its requests go to the host's address alone: no cookies, no redirect followed. A
+  // redirect (a sign-in page before the host) is a known refusal, the command not run;
+  // a page answered 200 is no run that printed nothing, and no runner's identity.
+  const asked = [];
+  const answers = [];
+  const fronted = remoteRunner({ url: 'http://runner', token: 't', fetch: async (address, init) => {
+    asked.push({ address, redirect: init.redirect, credentials: init.credentials, authorization: init.headers.authorization });
+    return answers.shift();
+  } });
+  answers.push(new Response(null, { status: 302, headers: { location: 'https://signin.example/login?next=x' } }));
+  const away = await fronted.run(inputs);
+  assert.deepEqual([away.success, away.output], [false, '']);
+  assert.match(away.failure, /a redirect, which was not followed[\s\S]*the command did not run/);
+  // (As a browser gives a redirect it did not follow.)
+  answers.push({ type: 'opaqueredirect', status: 0, ok: false, json: async () => { throw new Error('no body'); } });
+  assert.match((await fronted.run(inputs)).failure, /a redirect, which was not followed/);
+  answers.push(new Response('<html>Sign in</html>', { status: 200, headers: { 'content-type': 'text/html' } }));
+  const page = await fronted.run(inputs);
+  assert.equal(page.success, false);
+  assert.match(page.failure, /HTTP 200 with what is no runner's answer: whether the command ran there is not known/);
+  answers.push(Response.json({}));
+  assert.match((await fronted.run(inputs)).failure, /no runner's answer/);
+  answers.push(new Response('<html>Sign in</html>', { status: 200 }));
+  await assert.rejects(fronted.identity(), /no runner's answer/);
+  answers.push(new Response(null, { status: 307, headers: { location: 'https://signin.example/' } }));
+  await assert.rejects(fronted.identity(), /a redirect, which was not followed/);
+  answers.push(Response.json({ helper: 'abc' }));
+  assert.equal(await fronted.identity(), 'abc');
+  assert.equal(asked.length, 7);
+  for (const one of asked) assert.deepEqual([one.redirect, one.credentials, one.authorization], ['manual', 'omit', 'Bearer t'], one.address);
 }
 
 async function aRemoteRunner() {
@@ -985,6 +1087,7 @@ try {
   await twoRunners();
   await aScriptsCalls();
   await aGrantsSecretHeader();
+  await aPlainRequestWithNetwork();
   await aKilledOwner();
   await aKilledStopping();
   await readItNowAndStop();
@@ -1002,7 +1105,7 @@ try {
 console.log(
   'node-session passed: wasm package via EmbeddedClient against a scripted model (file tools, ' +
     'Responses reasoning snapshots budgeted as a batch, final copies replayed only within their turn, duplicate placeholders rejected without resend, ' +
-    'credentials kept out of the store, app tool with files/state, an answer\'s picture and a message\'s pictures shown to a model that takes images, app runner, a command the user stops (recorded with its output, a reply going on after a reopen, never run again), app and remote runners at once (a declared sandbox isolates), Spindle calls from a script journaled and replayed (http() only where a grant allows; a secret header a grant adds, never kept or shown), reopen, second ' +
+    'credentials kept out of the store, app tool with files/state, an answer\'s picture and a message\'s pictures shown to a model that takes images, app runner, a command the user stops (recorded with its output, a reply going on after a reopen, never run again), app and remote runners at once (a declared sandbox isolates), Spindle calls from a script journaled and replayed (http() only where a grant allows, or with network on where the app lets a plain one go; a secret header a grant adds, never kept or shown), reopen, second ' +
     'owner refused, killed owner: its lock taken over (only for a process of this machine that is gone), unknown kept and sent once by retry, killed between a stop and its record: not completed, never run again, read-it-now cut, stop, ' +
     'compaction by a model-written summary, a budget (refused unsent, raised, sent once, costed, usage), a background task (queued, driven after its answer, reported next turn with the files it made, none when it discards them; its app call going on when its parent\'s turn is stopped, while the turn\'s own call is told it ended), ' +
     'remote runner on spindle serve with a runner token, and Stop stopping its command, when SPINDLE_BIN is set)',

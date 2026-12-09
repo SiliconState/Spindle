@@ -38,6 +38,9 @@ impl Drop for Realm {
 struct Facts {
     events: Mutex<Vec<&'static str>>,
     interrupted: AtomicBool,
+    /// The route leaves thinking kept without a signature out of its requests
+    /// (`driver::Route::thinking_sent` false).
+    thinking_unsent: AtomicBool,
 }
 impl Inbox for Facts {
     fn next_steer(&self) -> Option<String> {
@@ -59,6 +62,7 @@ impl Observer for Facts {
         self.events.lock().unwrap().push(match event {
             Event::Prompt { .. } => "prompt",
             Event::ModelStep { .. } => "model_step",
+            Event::ModelThought { .. } => "model_thought",
             Event::ModelText { .. } => "model_text",
             Event::Usage { .. } => "usage",
             Event::ResponseReused => "response_reused",
@@ -90,6 +94,8 @@ impl Env for Facts {
             history_budget: 512 * 1024,
             reply_reserve: 1024,
             sent_tokens: learned.unwrap_or(4096),
+            window: None,
+            thinking_sent: !self.thinking_unsent.load(Ordering::SeqCst),
         })
     }
     fn request(
@@ -143,6 +149,9 @@ impl Env for Facts {
         _: &PreparedRequest<Vec<u8>>,
     ) -> driver::Result<Option<String>> {
         Ok(None)
+    }
+    fn endpoint_allowed(&self, _: &str) -> bool {
+        true
     }
     fn counted(&self, _: &Store, _: driver::Counted<'_>) -> Option<driver::Cost> {
         None
@@ -1769,6 +1778,383 @@ fn compact_tokens_compacts_below_the_window_and_reads_back_as_set() {
             compacts
         );
     }
+}
+
+/// Thinking a reply left without a signature is kept to be read. On a route whose
+/// requests leave it out it takes none of the model's window, so it does not bring a
+/// compaction on; where a request sends it back it counts, as everything sent does.
+/// Either way a step that kept some says so before its text.
+#[test]
+fn thinking_kept_for_the_reader_takes_none_of_the_history_room() {
+    for (unsent, compacts) in [(false, true), (true, false)] {
+        let (_realm, mut store, facts, mut engine) = setup();
+        facts.thinking_unsent.store(unsent, Ordering::SeqCst);
+        let mut value: Value =
+            serde_json::from_slice(&store.metadata("settings").unwrap().unwrap()).unwrap();
+        value["compact_tokens"] = json!(16_000);
+        store
+            .set_metadata("settings", &serde_json::to_vec(&value).unwrap())
+            .unwrap();
+        start(&mut engine, &mut store);
+        for round in 0..4 {
+            let need = send(&mut engine, &mut store);
+            let outcome = record(
+                &mut store,
+                &need,
+                vec![
+                    Block::Thinking {
+                        text: "weighing it ".repeat(4 * 1024),
+                        signature: None,
+                    },
+                    text(&format!("step {round}")),
+                    call(),
+                ],
+            );
+            deliver(&mut engine, &mut store, need, outcome);
+            answer(&mut engine, &mut store, "found");
+        }
+        let need = send(&mut engine, &mut store);
+        let outcome = record(&mut store, &need, vec![text("done")]);
+        deliver(&mut engine, &mut store, need, outcome);
+        finish(&mut engine, &mut store);
+        let events = facts.events.lock().unwrap();
+        assert_eq!(events.contains(&"compacted"), compacts, "unsent: {unsent}");
+        let thought = events.iter().position(|event| *event == "model_thought");
+        let said = events.iter().position(|event| *event == "model_text");
+        assert!(thought.is_some() && thought < said, "{events:?}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| **event == "model_thought")
+                .count(),
+            4
+        );
+    }
+}
+
+/// The whole conversation reads across a compaction, of either kind. Where a summary
+/// took the place of older messages they are there once each, as they were, with a line
+/// where the model went on from the summary, and what was kept beside it is not written
+/// twice. Where only long tool results were cleared, each is there whole. Thinking a
+/// reply kept is with what it led to.
+#[test]
+fn the_whole_conversation_reads_across_a_compaction() {
+    // (The bulk in the replies: a summary; in the results: they are cleared instead.)
+    for summarized in [true, false] {
+        let (_realm, mut store, facts, mut engine) = setup();
+        let mut value: Value =
+            serde_json::from_slice(&store.metadata("settings").unwrap().unwrap()).unwrap();
+        value["compact_tokens"] = json!(16_000);
+        store
+            .set_metadata("settings", &serde_json::to_vec(&value).unwrap())
+            .unwrap();
+        start(&mut engine, &mut store);
+        let bulk = "```` x ".repeat(4 * 1024);
+        let (wordy, long) = match summarized {
+            true => (bulk.as_str(), ""),
+            false => ("", bulk.as_str()),
+        };
+        for round in 0..4 {
+            let need = send(&mut engine, &mut store);
+            let outcome = record(
+                &mut store,
+                &need,
+                vec![
+                    Block::Thinking {
+                        text: format!("weighing step {round}"),
+                        signature: None,
+                    },
+                    text(&format!("said at step {round} {wordy}")),
+                    call(),
+                ],
+            );
+            deliver(&mut engine, &mut store, need, outcome);
+            answer(
+                &mut engine,
+                &mut store,
+                &format!("found at step {round} {long}"),
+            );
+        }
+        let need = send(&mut engine, &mut store);
+        let outcome = record(&mut store, &need, vec![text("all done")]);
+        deliver(&mut engine, &mut store, need, outcome);
+        finish(&mut engine, &mut store);
+        assert!(facts.events.lock().unwrap().contains(&"compacted"));
+        let mut view = spindle_store::view::ReadView::from_store(&store);
+        assert!(!view.compactions().unwrap().is_empty());
+        // What the model sees now has lost the first step's own words (or its result).
+        let seen = spindle_store::reads::messages_on(&mut view, None)
+            .unwrap()
+            .to_string();
+        let gone = match summarized {
+            true => "weighing step 0".to_string(),
+            false => format!("found at step 0 {}", long.trim_end()),
+        };
+        assert!(
+            !seen.contains(&gone),
+            "{summarized}: the head still holds it"
+        );
+        let whole =
+            spindle_store::reads::transcript_markdown(&mut view, Some(" A thread "), None).unwrap();
+        assert!(whole.starts_with("# A thread\n"), "{}", &whole[..80]);
+        // Each step's thinking, reply and result once, in full.
+        for round in 0..4 {
+            for part in [
+                format!("weighing step {round}"),
+                format!("said at step {round} {}", wordy.trim_end()),
+                format!("found at step {round} {}", long.trim_end()),
+            ] {
+                let part = part.trim_end();
+                let times = whole.matches(part).count();
+                assert_eq!(times, 1, "{summarized}: `{}` {times} times", &part[..24]);
+            }
+        }
+        assert_eq!(whole.matches("\nall done\n").count(), 1);
+        let note = match summarized {
+            true => "went on from a summary",
+            false => "no longer saw the long tool results",
+        };
+        assert!(
+            whole.matches(note).count() >= 1,
+            "{summarized}: no line for it"
+        );
+        let at = |text: &str| whole.find(text).unwrap_or_else(|| panic!("no `{text}`"));
+        assert!(at("## You") < at("## Spindle"));
+        assert!(at("> **Thought**") < at("weighing step 0"));
+        assert!(at("weighing step 0") < at("said at step 0"));
+        assert!(at("said at step 0") < at("**Step: lookup**"));
+        assert!(at("*Result of lookup:*") < at("found at step 0"));
+        assert!(at("found at step 0") < at(note));
+        assert!(at(note) < at("\nall done\n"));
+        // A result holding runs of backticks stays inside its fence.
+        if !summarized {
+            assert!(
+                whole.contains("\n`````\nfound at step 0"),
+                "the fence is too short"
+            );
+        }
+    }
+}
+
+/// A session at rest compacts when its user asks, as a turn's own compaction would (here
+/// by digest: no model is asked), though its history is far from outgrowing its room;
+/// the whole conversation still reads in full afterwards. Asked of a session with too
+/// little history, or of one that has no turn yet, it says so and changes nothing.
+#[test]
+fn a_session_at_rest_compacts_when_asked() {
+    let (_realm, mut store, facts, mut engine) = setup();
+    assert!(engine.compact(&mut store).is_err(), "no turn yet");
+    start(&mut engine, &mut store);
+    let need = send(&mut engine, &mut store);
+    let outcome = record(&mut store, &need, vec![text("a short answer")]);
+    deliver(&mut engine, &mut store, need, outcome);
+    finish(&mut engine, &mut store);
+    let head = store.head_revision().unwrap();
+    let little = engine
+        .compact(&mut store)
+        .err()
+        .expect("too little to fold");
+    assert_eq!(little, driver::NOTHING_TO_COMPACT);
+    assert_eq!(
+        store.head_revision().unwrap(),
+        head,
+        "nothing was committed"
+    );
+
+    // A long turn, well within its room (512 KiB here): nothing compacts by itself.
+    let bulk = "words ".repeat(5 * 1024);
+    assert!(matches!(
+        engine
+            .start(&mut store, "and more".into(), Start::Same, None)
+            .unwrap(),
+        Need::Continue
+    ));
+    for round in 0..4 {
+        let need = send(&mut engine, &mut store);
+        let outcome = record(
+            &mut store,
+            &need,
+            vec![text(&format!("said at step {round} {bulk}")), call()],
+        );
+        deliver(&mut engine, &mut store, need, outcome);
+        answer(&mut engine, &mut store, &format!("found at step {round}"));
+    }
+    let need = send(&mut engine, &mut store);
+    let outcome = record(&mut store, &need, vec![text("all done")]);
+    deliver(&mut engine, &mut store, need, outcome);
+    finish(&mut engine, &mut store);
+    assert!(!facts.events.lock().unwrap().contains(&"compacted"));
+    let seen = |store: &Store| {
+        spindle_store::reads::messages_on(
+            &mut spindle_store::view::ReadView::from_store(store),
+            None,
+        )
+        .unwrap()
+        .to_string()
+    };
+    let first = format!("said at step 0 {}", bulk.trim_end());
+    assert!(seen(&store).contains(&first));
+
+    // Asked: it compacts, and rests as after a turn.
+    let mut need = engine.compact(&mut store).unwrap();
+    for _ in 0..20 {
+        need = match need {
+            Need::Summarize(need) => engine
+                .deliver(
+                    &mut store,
+                    Answer::Summary {
+                        need,
+                        summary: None,
+                    },
+                )
+                .unwrap(),
+            Need::Continue => engine.next(&mut store).unwrap(),
+            Need::Stopped(Stop::Complete) => break,
+            _ => panic!("a compaction asks for a summary, then rests"),
+        };
+    }
+    assert!(matches!(need, Need::Stopped(Stop::Complete)));
+    assert!(facts.events.lock().unwrap().contains(&"compacted"));
+    assert!(
+        !seen(&store).contains(&first),
+        "the head still holds the first step"
+    );
+    let mut view = spindle_store::view::ReadView::from_store(&store);
+    let whole = spindle_store::reads::transcript_markdown(&mut view, None, None).unwrap();
+    // It ends with its record: the revision it was written at and a digest of all above
+    // it, by which a copy is told from the thread it came of.
+    use spindle_store::reads::{Checked, check_record};
+    let at = view.head_revision().unwrap();
+    let sealed = whole.lines().last().unwrap();
+    assert!(
+        sealed.starts_with(&format!(
+            "Record: revision {at} of this thread; SHA-256 of every line above this one: "
+        )),
+        "{sealed}"
+    );
+    assert_eq!(sealed.rsplit(' ').next().unwrap().len(), 64, "{sealed}");
+    // (Of exactly what it says: every line above the record's, as `head -n -1 | sha256sum`
+    // gives it of a copy.)
+    let above = &whole[..whole.len() - sealed.len() - 1];
+    assert!(
+        above.ends_with("\n---\n\n"),
+        "{:?}",
+        &above[above.len() - 12..]
+    );
+    let digest: String = {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(above.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    assert_eq!(sealed.rsplit(' ').next().unwrap(), digest);
+    let same = Checked {
+        revision: at,
+        differs: None,
+    };
+    assert_eq!(check_record(&mut view, &whole).unwrap(), same);
+    // (Under a title of several lines too: it is written on one.)
+    let titled =
+        spindle_store::reads::transcript_markdown(&mut view, Some(" Two\nlines  of it "), None)
+            .unwrap();
+    assert!(
+        titled.starts_with("# Two lines of it\n"),
+        "{}",
+        &titled[..40]
+    );
+    assert_eq!(check_record(&mut view, &titled).unwrap(), same);
+    assert_eq!(
+        check_record(&mut view, &whole.replace('\n', "\r\n")).unwrap(),
+        same,
+        "a copy that went through Windows"
+    );
+    assert_eq!(
+        check_record(&mut view, whole.trim_end_matches('\n')).unwrap(),
+        same,
+        "a copy whose last line lost its end"
+    );
+    assert_eq!(
+        check_record(&mut view, &format!("{whole}\n"))
+            .unwrap()
+            .differs,
+        Some(whole.lines().count() + 1),
+        "a blank line more is a line more"
+    );
+    // One word changed, a line taken out, a line added: told, from the line it begins at.
+    let third = whole.lines().nth(2).unwrap();
+    let changed = whole.replacen("said at step 2", "said at step two", 1);
+    let line = changed
+        .lines()
+        .position(|line| line.contains("said at step two"))
+        .unwrap()
+        + 1;
+    assert_eq!(
+        check_record(&mut view, &changed).unwrap().differs,
+        Some(line)
+    );
+    assert_eq!(
+        check_record(&mut view, &whole.replacen(&format!("{third}\n"), "", 1))
+            .unwrap()
+            .differs,
+        Some(3)
+    );
+    assert_eq!(
+        check_record(&mut view, &format!("{whole}and one more line\n"))
+            .unwrap()
+            .differs,
+        Some(whole.lines().count() + 1)
+    );
+    // No title, no record, a revision the thread never had: said, not guessed at.
+    for (odd, why) in [
+        (whole.replacen("# ", "", 1), "its first line is no title"),
+        (
+            whole.rsplit_once("\n---\n").unwrap().0.to_string(),
+            "ends with no record line",
+        ),
+        (
+            whole.replace(
+                &format!("Record: revision {at} "),
+                &format!("Record: revision {} ", at + 100),
+            ),
+            "",
+        ),
+    ] {
+        let said = check_record(&mut view, &odd).unwrap_err();
+        assert!(said.contains(why), "{said}");
+    }
+    for round in 0..4 {
+        let said = format!("said at step {round} {}", bulk.trim_end());
+        assert_eq!(
+            whole.matches(&said).count(),
+            1,
+            "step {round} in the whole thread"
+        );
+    }
+    assert_eq!(whole.matches("went on from a summary").count(), 1);
+    // The thread goes on from it.
+    assert!(matches!(
+        engine
+            .start(&mut store, "next".into(), Start::Same, None)
+            .unwrap(),
+        Need::Continue
+    ));
+    let need = send(&mut engine, &mut store);
+    let outcome = record(&mut store, &need, vec![text("went on")]);
+    deliver(&mut engine, &mut store, need, outcome);
+    finish(&mut engine, &mut store);
+    // The thread went on: the copy saved before is still its transcript at the revision
+    // it names, and the whole thread now is another, later record.
+    let mut view = spindle_store::view::ReadView::from_store(&store);
+    assert_eq!(check_record(&mut view, &whole).unwrap(), same);
+    let later = spindle_store::reads::transcript_markdown(&mut view, None, None).unwrap();
+    assert!(later.len() > whole.len() && later.contains("went on"));
+    assert_ne!(later.lines().last(), whole.lines().last());
+    assert_eq!(
+        spindle_store::reads::transcript_markdown(&mut view, None, Some(at)).unwrap(),
+        whole,
+        "written again at that revision, it is the same file"
+    );
 }
 
 /// A step restores its head once: every read until the head moves shares that turn,

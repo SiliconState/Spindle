@@ -14,6 +14,13 @@ mod api;
 /// six bytes per token of it): each compaction leaves room for one.
 pub(crate) const SUMMARY_TOKENS: u64 = 8192;
 pub(crate) const SUMMARY_BYTES: usize = SUMMARY_TOKENS as usize * 6;
+/// The output a summary request asks for: as much as any request on the session's
+/// route asks (`Route::sent_tokens`: the history budget leaves the model's window that
+/// much beside a history, and the text summarized is no longer than that budget), at
+/// most `SUMMARY_TOKENS`, so a model that thinks first has room to.
+pub(crate) fn summary_tokens(reply: u32) -> u64 {
+    u64::from(reply).clamp(1, SUMMARY_TOKENS)
+}
 // Model-written compaction: for the hosts that ask a model for its summary.
 #[cfg(any(feature = "agent", feature = "embedded"))]
 #[path = "driver_summary.rs"]
@@ -52,9 +59,10 @@ const MAX_UNREACHED_RETRIES: u32 = 3;
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(300);
 const COMPACT_KEEP_SHARE: usize = 4;
 /// A model summary under this many bytes, for a dropped part over eight times as
-/// long, is too thin to stand alone (the summary asks for about 1,500 words).
+/// long, is too thin to stand alone (the summary asks for up to about 1,500 words).
 const THIN_SUMMARY: usize = 2048;
-const COMPACTED: &str = "[Earlier conversation compacted by spindle to stay within session limits]";
+pub(crate) const COMPACTED: &str =
+    "[Earlier conversation compacted by spindle to stay within session limits]";
 pub(crate) const COMPACTED_TRAILER: &str =
     "The workspace files are current; inspect them rather than relying on this summary.";
 pub(crate) const CURRENT_REQUEST: &str = "(the current request follows verbatim)";
@@ -114,8 +122,9 @@ pub struct ModelSent {
 
 impl Step<'_> {
     /// The model request the head waits on: for a fresh send, its endpoint is still
-    /// the route's and the budget allows it (both refuse before reservation, so
-    /// Continue sends it once they are fixed), and `ModelStep` announces it.
+    /// the route's, is one a request may go to (`Env::endpoint_allowed`), and the
+    /// budget allows it (all refuse before reservation, so nothing is recorded as
+    /// sent and it goes once they are fixed), and `ModelStep` announces it.
     pub fn model_need(&mut self, revision: u64, state: &TurnContinuation) -> Result<ModelNeed> {
         let Some(Effect::Model { id, waiting }) = state
             .pending_effects()
@@ -132,9 +141,14 @@ impl Step<'_> {
             let route = self.session_route(&identity.provider, Some(&identity.model))?;
             if route.endpoint != identity.endpoint {
                 return Err(format!(
-                    "the `{}` endpoint changed to {} since this request was prepared for {}; restore it or start a new session",
+                    "the `{}` endpoint changed to {} since this request was prepared for {}. \
+                     Nothing was sent. `spindle retry` prepares it again for the new address; \
+                     or restore the address",
                     route.provider, route.endpoint, identity.endpoint
                 ));
+            }
+            if !self.env.endpoint_allowed(&route.endpoint) {
+                return Err(address_refused(&route.provider));
             }
             self.check_budget(waiting.request())?;
             self.emit(Event::ModelStep {
@@ -276,6 +290,10 @@ impl Step<'_> {
                 error => store_error(error),
             })?;
         self.committed(committed, after);
+        let thought = crate::protocol::thought_of(&response.blocks);
+        if !thought.is_empty() {
+            self.emit(Event::ModelThought { text: &thought });
+        }
         let text = text_of(&response.blocks);
         if sent.streamed {
             self.emit(Event::ModelText { text: "" });
@@ -283,10 +301,16 @@ impl Step<'_> {
             self.emit(Event::ModelText { text: &text });
         }
         let usage = response.usage;
+        let prompt = usage.input + usage.cache_read + usage.cache_create;
         self.emit(Event::Usage {
-            input: usage.input + usage.cache_read + usage.cache_create,
+            input: prompt,
             output: usage.output,
         });
+        // What the provider counted of this request and its reply (nothing from one that
+        // says nothing, unless it said the window filled), for the next request to be
+        // measured by (`filled_window`).
+        self.driver.filled = filled_by(&response);
+        self.driver.filled_known = true;
         // A reply adopted from the store was counted when it was recorded.
         if !reused {
             self.note_cost(Counted::Reply(&id));
@@ -1199,15 +1223,18 @@ impl Step<'_> {
         }
         let config = self.settings()?;
         let route = self.session_route(&config.provider, Some(&config.model))?;
-        let budget = config.history_budget(route.history_budget);
-        let overflowed = std::mem::take(&mut self.driver.compact_next);
+        let budget = self.history_room(&config, &route);
+        let (full, wall) = self.filled_window(&route);
+        let overflowed = std::mem::take(&mut self.driver.compact_next) || wall;
         let prepared = PrepareNext {
             config,
             route,
             budget,
             overflowed,
         };
-        if let Some(compact) = self.compact_need(revision, state, budget, overflowed)? {
+        if let Some(compact) =
+            self.compact_need(revision, state, budget, &prepared.route, overflowed || full)?
+        {
             return self.compact_then(
                 revision,
                 state,
@@ -1230,7 +1257,14 @@ impl Step<'_> {
         compact: CompactCall,
         next: PrepareStage,
     ) -> Result<Need> {
-        if matches!(compact.replacement, CompactReplacement::Summary { .. }) {
+        if let CompactReplacement::Summary { dropped, .. } = &compact.replacement {
+            // Said before a summary is asked of the model (it has text to read: not a
+            // session compacting by digest), as the turn may wait on it a while.
+            if !dropped.source.is_empty() {
+                self.emit(Event::Compacting {
+                    before: compact.size,
+                });
+            }
             return Ok(Need::Summarize(Box::new(SummaryNeed { compact, next })));
         }
         let changed = self.compact_done(state, compact, None)?;
@@ -1268,7 +1302,7 @@ impl Step<'_> {
                     // is prepared again from the compacted head.
                     drop((request, after, continuation));
                     if let Some(compact) =
-                        self.compact_need(revision, state, prepared.budget, true)?
+                        self.compact_need(revision, state, prepared.budget, &prepared.route, true)?
                     {
                         return self.compact_then(
                             revision,
@@ -1297,6 +1331,8 @@ impl Step<'_> {
                 )?;
                 Ok(Need::Continue)
             }
+            // (Compacted, it went on above: here nothing was folded.)
+            PrepareStage::Rest => Err(NOTHING_TO_COMPACT.into()),
             // The history could not be compacted: the request does not fit, and says so.
             PrepareStage::Overflow { needed } => {
                 self.ensure_room(needed)?;
@@ -1315,6 +1351,96 @@ impl Step<'_> {
         let changed = self.compact_done(state, need.compact, summary)?;
         self.prepare_after_compact(revision, state, need.next, changed)
     }
+
+    /// What the provider counted of the newest request says of the next one on `route`
+    /// (taken: one request is measured once), as (full, wall). Full: that request alone
+    /// left the largest reply the next one asks for no room in the model's window, so
+    /// the history is compacted first, as far as it can be (the byte budget is an
+    /// estimate; a small window has little room for its misses, and the system text and
+    /// tools take a share of it). Wall: its reply was cut off with the window full (the
+    /// provider said so, `WINDOW_FILLED`, or its count came within a 64th of the window),
+    /// which asking the same again cannot finish: the history is compacted, or, when it
+    /// cannot be, the turn stops saying so (`OVERFLOW_STUCK`) instead of asking again.
+    /// Full needs a window the catalog states and a count from the provider; wall too,
+    /// but for the provider's own word.
+    fn filled_window(&mut self, route: &Route) -> (bool, bool) {
+        if !std::mem::replace(&mut self.driver.filled_known, true) {
+            self.driver.filled = self.recorded_fill();
+        }
+        let Some(filled) = self.driver.filled.take() else {
+            return (false, false);
+        };
+        let full = route
+            .window
+            .is_some_and(|window| filled.prompt + u64::from(route.sent_tokens) > window);
+        let wall = filled.cut
+            && (filled.at_window
+                || route
+                    .window
+                    .is_some_and(|window| filled.total >= window - window / 64));
+        (full, wall)
+    }
+
+    /// `filled` of a driver that did not adopt the reply recorded last (a session opened
+    /// again since: a browser's rests between turns, serve opens one per command), read
+    /// from that reply's receipt as its adoption set it; only while nothing since used
+    /// or left the count: no request prepared, no turn started (each measured by it),
+    /// no compaction or rewind (the history it counted is gone). Commits since are read
+    /// by their first bytes, at most `RECORDED_SPAN` of them; one this cannot read counts
+    /// as none (a request then goes measured by its estimate alone, as before).
+    fn recorded_fill(&mut self) -> Option<Filled> {
+        let bytes = self
+            .store
+            .last_reply(
+                SCOPE,
+                MODEL_ADAPTER,
+                (RECORDED_SPAN, Action::KIND_BYTES),
+                |commit| {
+                    commit.is_none_or(|(kind, start)| kind == ENGINE && Action::keeps_count(start))
+                },
+            )
+            .ok()??;
+        let recorded = ModelWait::restore(&bytes).ok()?;
+        filled_by(&NativeResponse::restore(recorded.response()?).ok()?)
+    }
+}
+
+/// The adapter of a model request's effect (`turn::new_intents`).
+const MODEL_ADAPTER: &str = "dext-model-v1";
+/// The commits after the reply recorded last that `recorded_fill` reads at most: one
+/// step's tool results and the steering beside them, many times over.
+const RECORDED_SPAN: usize = 4 * crate::transition::MAX_EFFECTS;
+
+/// What the provider counted of a request and `response` to it (`Filled`): none from one
+/// that says nothing, unless it said the window filled.
+fn filled_by(response: &NativeResponse) -> Option<Filled> {
+    let usage = response.usage;
+    let prompt = usage.input + usage.cache_read + usage.cache_create;
+    let at_window = response.stop_reason.as_deref() == Some(WINDOW_FILLED);
+    (prompt > 0 || at_window).then_some(Filled {
+        prompt,
+        total: prompt + usage.output,
+        cut: cut_short(response),
+        at_window,
+    })
+}
+
+/// The stop reason of a reply that stopped because the model's context window filled,
+/// not at its output cap (Anthropic's, Claude 4.5 on). On Anthropic's wire the engine's
+/// recovery asks again after such a reply, and that request compacts first; on another
+/// (a server that says it on the chat wire) the reply is taken as finished, and the next
+/// turn's request compacts first.
+const WINDOW_FILLED: &str = "model_context_window_exceeded";
+
+/// Whether a reply stopped unfinished at a length limit: its output cap, or the model's
+/// window (`length`, `max_tokens`, a Responses `max_output_tokens`, `WINDOW_FILLED`, a
+/// tool call cut).
+fn cut_short(response: &NativeResponse) -> bool {
+    response.unfinished_tool_calls > 0
+        || matches!(
+            response.stop_reason.as_deref(),
+            Some("length" | "max_tokens" | "incomplete:max_output_tokens" | WINDOW_FILLED)
+        )
 }
 
 /// The driver's input queue. Hosts own synchronization and waking; consuming input
@@ -1826,9 +1952,30 @@ pub enum CompactReplacement {
 }
 
 /// The dropped part of a compaction as its summary request reads it (`summary_input`):
-/// bounded text, made only for a session whose model writes its summaries.
+/// bounded text, made only for a session whose model writes its summaries; the most
+/// bytes the summary may take (`summary_room`), and the output its request asks for.
 #[cfg_attr(not(any(feature = "agent", feature = "embedded")), allow(dead_code))]
-pub struct Dropped(pub(crate) String);
+pub struct Dropped {
+    pub(crate) source: String,
+    pub(crate) room: usize,
+    /// The output its summary request asks for (`summary_tokens`).
+    pub(crate) tokens: u64,
+}
+
+impl Dropped {
+    /// The most bytes of a summary written for it that are kept (`summary_text`).
+    pub fn room(&self) -> usize {
+        self.room
+    }
+}
+
+/// The most bytes a compaction's summary takes: a quarter of the history `budget`, at
+/// most `SUMMARY_BYTES`. A compaction must drop that much and a quarter of the history
+/// besides, so a summary sized for a large window would leave a small one (a model
+/// found on this computer, or a low `compact_tokens`) no compaction at all.
+pub(crate) fn summary_room(budget: usize) -> usize {
+    (budget / COMPACT_KEEP_SHARE).min(SUMMARY_BYTES)
+}
 
 /// The most messages and blocks a compaction keeps verbatim, and past which history
 /// is compacted whatever its size: the engine refuses a history past `MAX_MESSAGES`
@@ -1836,6 +1983,72 @@ pub struct Dropped(pub(crate) String);
 /// saved but never adopted), so a long thread of small steps is compacted well before.
 const KEEP_MESSAGES: usize = dext_transcript::checkpoint::MAX_MESSAGES / 2;
 const KEEP_BLOCKS: usize = dext_transcript::checkpoint::MAX_TRANSCRIPT_BLOCKS / 2;
+
+/// The bytes of thinking `messages` keep without a signature: an OpenAI Chat server's
+/// reasoning, which only a request that asked for thinking sends back
+/// (`Route::thinking_sent`).
+fn unsent_thinking(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .map(|block| match block {
+            Block::Thinking {
+                text,
+                signature: None,
+            } => text.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// The history's bytes (`size`) as a request on `route` carries them: without thinking
+/// kept for the reader alone, where the route's requests leave it out.
+fn sent_size(messages: &[Message], size: usize, route: &Route) -> usize {
+    match route.thinking_sent {
+        true => size,
+        false => size.saturating_sub(unsent_thinking(messages)),
+    }
+}
+
+impl Driver {
+    /// Compacts the session's history now, between turns, because its user asked (a
+    /// turn's own compaction waits for the history to outgrow its room): the older
+    /// part folded into a summary the session's model writes, or its long tool results
+    /// cleared where that alone makes it a quarter smaller, exactly as a turn's is. The
+    /// need that follows is the summary to ask for, or the session's next step at rest
+    /// (its stop, as after a turn). An error when a turn is under way or stopped part
+    /// way (it compacts as it goes on), and when nothing can be folded
+    /// (`NOTHING_TO_COMPACT`).
+    pub fn compact(&mut self, store: &mut Store) -> Result<Need> {
+        let mut step = self.step(store);
+        step.ensure_idle()?;
+        let (revision, state) = step.head()?;
+        let config = step.settings()?;
+        let route = step.session_route(&config.provider, Some(&config.model))?;
+        let budget = step.history_room(&config, &route);
+        match step.compact_need(revision, &state, budget, &route, true)? {
+            Some(compact) => step.compact_then(revision, &state, compact, PrepareStage::Rest),
+            None => Err(NOTHING_TO_COMPACT.into()),
+        }
+    }
+
+    /// The session's history as its next request would carry it, and the room it has
+    /// before its older turns are compacted, in bytes: the measure `Step::compact_need`
+    /// goes by, for a client to say how near a compaction is. None before the first turn.
+    pub fn history_fill(&mut self, store: &mut Store) -> Result<Option<(usize, usize)>> {
+        let mut step = self.step(store);
+        let (revision, state) = step.head()?;
+        if revision == 0 {
+            return Ok(None);
+        }
+        let config = step.settings()?;
+        let route = step.session_route(&config.provider, Some(&config.model))?;
+        let room = step.history_room(&config, &route);
+        let transcript = state.transcript_ref().map_err(turn_error)?;
+        let size = transcript_len(&transcript)?;
+        Ok(Some((sent_size(&transcript.messages, size, &route), room)))
+    }
+}
 
 /// Whether `messages` are past three quarters of either engine count limit.
 fn crowded(messages: &[Message]) -> bool {
@@ -1854,8 +2067,10 @@ impl Step<'_> {
         revision: u64,
         state: &TurnContinuation,
         budget: usize,
+        route: &Route,
         force: bool,
     ) -> Result<Option<CompactCall>> {
+        let reply = route.sent_tokens;
         let transcript = state.transcript_ref().map_err(turn_error)?;
         let size = transcript_len(&transcript)?;
         let crowded = crowded(&transcript.messages);
@@ -1864,7 +2079,11 @@ impl Step<'_> {
         // A compaction admitted before a crash is committed exactly as admitted (its
         // summary was paid for once and is never asked for again), whatever the size.
         let admitted = self.store.admitted(SCOPE, &command).map_err(store_error)?;
-        if admitted.is_none() && size <= budget && !force {
+        // The budget is the room a request has: thinking kept for the reader alone, which
+        // this route's request leaves out, takes none of it (the history's own limits are
+        // kept by its counts and by `MAX_PAYLOAD`, whatever it holds).
+        let sent = sent_size(&transcript.messages, size, route);
+        if admitted.is_none() && sent <= budget && !force {
             return Ok(None);
         }
         let replacement = match admitted {
@@ -1880,12 +2099,15 @@ impl Step<'_> {
                 }
             },
             None => {
-                // A forced compaction (the provider said the request did not fit) keeps
-                // a quarter of what there is, however the budget was estimated.
+                // A forced compaction (the request did not fit, or the window was
+                // counted full) keeps a quarter of what there is, however the budget was
+                // estimated; else a quarter of the budget stays (`summary_room` and the
+                // check below then leave a compaction its share to drop, however small
+                // the model's window).
                 let keep = if force {
                     (size / 4).min(budget / COMPACT_KEEP_SHARE).max(8 * 1024)
                 } else {
-                    (budget / COMPACT_KEEP_SHARE).max(24 * 1024)
+                    budget / COMPACT_KEEP_SHARE
                 };
                 let Some((cut, prompt)) = compaction_cut(&transcript.messages, keep) else {
                     return Ok(None);
@@ -1907,7 +2129,7 @@ impl Step<'_> {
                     }));
                 }
                 // Each compaction must shrink history by a quarter (below); when the part
-                // it can drop is too small for that even with the largest summary,
+                // it can drop is too small for that with its summary (`summary_room`),
                 // nothing is asked of the model.
                 let dropped: usize = transcript.messages[..cut]
                     .iter()
@@ -1915,11 +2137,11 @@ impl Step<'_> {
                     .filter(|(index, _)| Some(*index) != prompt)
                     .map(|(_, message)| message_size(message))
                     .sum();
-                if dropped < size / 4 + SUMMARY_BYTES && !crowded {
+                if dropped < size / 4 + summary_room(budget) && !crowded {
                     return Ok(None);
                 }
                 CompactReplacement::Summary {
-                    dropped: self.dropped(&transcript.messages[..cut], prompt)?,
+                    dropped: self.dropped(&transcript.messages[..cut], prompt, budget, reply)?,
                     prompt,
                     keep,
                 }
@@ -2010,15 +2232,34 @@ impl Step<'_> {
         Ok(Some(text))
     }
 
-    /// What a compaction's summary request reads of its dropped part: nothing for a
-    /// session that compacts by digest, or a host that asks no model.
-    fn dropped(&self, dropped: &[Message], prompt: Option<usize>) -> Result<Dropped> {
+    /// What a compaction's summary request reads of its dropped part (no more than the
+    /// history `budget`, so the request fits the model's window beside its reply, which
+    /// asks no more than `reply`, the route's), the room its summary has, and the output
+    /// it asks for: nothing to read for a session that compacts by digest, or a host
+    /// that asks no model.
+    fn dropped(
+        &self,
+        dropped: &[Message],
+        prompt: Option<usize>,
+        budget: usize,
+        reply: u32,
+    ) -> Result<Dropped> {
+        let room = summary_room(budget);
+        let tokens = summary_tokens(reply);
         #[cfg(any(feature = "agent", feature = "embedded"))]
         if self.settings()?.compaction == Compaction::Model {
-            return Ok(Dropped(summary_source(dropped, prompt, SUMMARY_SOURCE)));
+            return Ok(Dropped {
+                source: summary_source(dropped, prompt, SUMMARY_SOURCE.min(budget)),
+                room,
+                tokens,
+            });
         }
         let _ = (dropped, prompt);
-        Ok(Dropped(String::new()))
+        Ok(Dropped {
+            source: String::new(),
+            room,
+            tokens,
+        })
     }
 
     /// Commits `need`'s compaction of the head `state` (a summary's is made from it now:
@@ -2063,6 +2304,13 @@ impl Step<'_> {
             state,
             after,
         )?;
+        // What the provider counted was of the history this replaces: the next request
+        // is not measured by it (a compaction made between turns, `Driver::compact`,
+        // comes after the count was kept and before anything took it; the request after
+        // it would be compacted again, by a window the history no longer fills). A
+        // turn's own compaction took the count before it was decided (`filled_window`).
+        self.driver.filled = None;
+        self.driver.filled_known = true;
         self.emit(Event::Compacted {
             before: size,
             after: compacted_size,
@@ -2087,6 +2335,9 @@ struct PrepareNext {
 enum PrepareStage {
     Start(Box<StartPending>),
     BeforeRequest(Box<PrepareNext>),
+    /// A compaction asked for between turns (`Driver::compact`): nothing follows it but
+    /// the session's rest.
+    Rest,
     /// The prepared request (and room for its reply) is `needed` bytes, more than a
     /// step holds: it goes only if a compaction makes it fit (prepared again then).
     Overflow {
@@ -2149,8 +2400,9 @@ impl Step<'_> {
             });
         }
         let history = transcript_len(&*prior.transcript_ref().map_err(turn_error)?)?;
-        let overflowed = std::mem::take(&mut self.driver.compact_next);
-        let force = overflowed || 2 * history + live.reply_reserve > crate::MAX_PAYLOAD;
+        let (full, wall) = self.filled_window(&live);
+        let overflowed = std::mem::take(&mut self.driver.compact_next) || wall;
+        let force = overflowed || full || 2 * history + live.reply_reserve > crate::MAX_PAYLOAD;
         let pending = StartPending {
             prompt,
             start,
@@ -2159,7 +2411,7 @@ impl Step<'_> {
             live,
             overflowed,
         };
-        if let Some(compact) = self.compact_need(revision, &prior, budget, force)? {
+        if let Some(compact) = self.compact_need(revision, &prior, budget, &pending.live, force)? {
             return self.compact_then(
                 revision,
                 &prior,
@@ -2219,7 +2471,7 @@ impl Step<'_> {
                     SCOPE.into(),
                     execution_id(SCOPE, &command).map_err(store_error)?,
                     live.contract,
-                    Some(TURN_STEPS),
+                    config.max_steps,
                     transcript,
                 )
                 .map_err(turn_error)?;
@@ -2538,10 +2790,7 @@ impl Step<'_> {
             Phase::Stopped(Stop::Complete) => {
                 Err("the turn is complete; send the message as a prompt".into())
             }
-            Phase::Stopped(stop) => Err(format!(
-                "the last turn stopped ({}); rewind to a target first (`spindle targets`)",
-                stop_text(stop)
-            )),
+            Phase::Stopped(stop) => Err(stopped_first(stop, "spindle")),
             Phase::Preparing => Err("unexpected turn phase".into()),
         }
     }
@@ -2623,6 +2872,39 @@ impl Step<'_> {
             // Its step came from the session's first request: nothing is before it, and
             // the session has done work since, so no fresh store stands in for it.
             None => Err(FIRST_STEP_RETRY.into()),
+        }
+    }
+
+    /// `retry` at a turn its replies halted: cut off unfinished again and again (each
+    /// asked again in vain), or filtered. Continuing cannot go on from there: back to the
+    /// newest point before the first of those requests, where the turn was not yet
+    /// recovering, and asked again with its attempts fresh (requests that may be billed
+    /// again); a settled point starts the turn again with its prompt. The newer points
+    /// would only ask what was already asked, with no attempt left. When the first of
+    /// them was the session's first request (no point comes before it), back to the
+    /// oldest point there is, after its first reply, with the attempts left there.
+    pub(crate) fn retry_halted(&mut self) -> Result<Retry> {
+        let mut oldest = None;
+        for target in self.store.rewind_targets(SCOPE).map_err(store_error)? {
+            let fresh = target.kind == RewindTargetKind::Settled || {
+                let snapshot = self
+                    .store
+                    .snapshot_at(SCOPE, target.revision)
+                    .map_err(store_error)?;
+                crate::turn::restored(&snapshot.continuation)
+                    .map_err(turn_error)?
+                    .control()
+                    .recovery()
+                    == Default::default()
+            };
+            if fresh {
+                return self.retry_to(target, false).map(Retry::InPlace);
+            }
+            oldest = Some(target);
+        }
+        match oldest {
+            Some(target) => self.retry_to(target, false).map(Retry::InPlace),
+            None => Err(FIRST_REPLIES_RETRY.into()),
         }
     }
 }
@@ -3147,16 +3429,55 @@ pub const STOPPED_BEFORE: &str = "Not run: the user stopped the turn before this
 /// Why `retry` cannot redo a stopped step that the session's first request made.
 pub const FIRST_STEP_RETRY: &str = "this step came from the session's first request, which \
 has no point before it to go back to: take that message back to start again, or continue";
+/// Why a turn that stopped part way takes no new prompt or message, and the way on: a
+/// rewind, for a turn its replies halted a retry from before them
+/// (`Step::retry_halted`), or for one paused at its step limit a continue. `cli`: the program the commands are typed to (`spindle`), or
+/// empty for an embedded host's calls.
+pub(crate) fn stopped_first(stop: Stop, cli: &str) -> String {
+    let command = |name: &str| match cli {
+        "" => name.to_string(),
+        cli => format!("{cli} {name}"),
+    };
+    // A pause at the step limit is no failure to take back: Continue goes on with it.
+    if stop == Stop::Iterations {
+        return format!(
+            "the last turn is paused at its step limit; run `{}` to go on with it, or rewind \
+             to a target first (`{}`)",
+            command("continue"),
+            command("targets")
+        );
+    }
+    let retry = match stop {
+        Stop::RecoveryBudget | Stop::ContentFilter => format!(
+            "run `{}` to ask again from before those replies, or ",
+            command("retry")
+        ),
+        _ => String::new(),
+    };
+    format!(
+        "the last turn stopped ({}); {retry}rewind to a target first (`{}`)",
+        stop_text(stop),
+        command("targets")
+    )
+}
+/// Why `retry` cannot ask again from before the replies that halted a turn.
+pub const FIRST_REPLIES_RETRY: &str = "the replies that stopped this turn began with the \
+session's first request, which has no point before it to go back to: take that message back \
+to start again";
 /// Why files cannot go with a message for a turn stopped part way.
 pub const STOPPED_TEXT_ONLY: &str = "this turn was stopped part way and takes a message \
 without files: send the text alone (or continue it), then the files with the next message";
 /// Why a turn the user stopped ends where it is: it rests between its steps.
 pub const STOPPED_HERE: &str = "stopped by the user; the turn rests here: send a message to go \
 on with it, or continue, retry or rewind it";
+/// What a compaction asked for between turns says when it can fold nothing: every
+/// compaction must make the history a quarter smaller, and the newest of it stays.
+pub const NOTHING_TO_COMPACT: &str = "there is too little history to compact: what a      compaction keeps as it is (the newest messages) is most of it";
 /// Why a turn stops when the provider keeps saying the request is too long.
-const OVERFLOW_STUCK: &str = "the provider says the request does not fit the model's context \
-     window, and the history cannot be compacted further; rewind to an earlier point \
-     (`spindle targets`) or start a new thread";
+const OVERFLOW_STUCK: &str = "the request does not fit the model's context window (the \
+     provider refused it, or the model's reply was cut off with the window full), and the \
+     history cannot be compacted further; rewind to an earlier point (`spindle targets`) or \
+     start a new thread";
 
 /// Longest message the turn state accepts as steering.
 pub const MAX_STEER: usize = 64 * 1024;
@@ -3687,10 +4008,7 @@ impl Step<'_> {
         let (_, prior) = self.head()?;
         match prior.control().phase() {
             Phase::Stopped(Stop::Complete) => Ok(()),
-            Phase::Stopped(stop) => Err(format!(
-                "the last turn stopped ({}); rewind to a target first (`spindle targets`)",
-                stop_text(stop)
-            )),
+            Phase::Stopped(stop) => Err(stopped_first(stop, "spindle")),
             _ => Err("a turn is still in progress; run `spindle continue`".into()),
         }
     }
@@ -3725,6 +4043,9 @@ impl Step<'_> {
     }
     fn rewind_to(&mut self, target: u64, _same_work: bool) -> Result<()> {
         self.drop_queued()?;
+        // The count was of a history the rewind leaves.
+        self.driver.filled = None;
+        self.driver.filled_known = true;
         let targets = self.store.rewind_targets(SCOPE).map_err(|error| {
             format!(
                 "cannot rewind now: {}",
@@ -3798,6 +4119,16 @@ impl Step<'_> {
             .unwrap_or_default();
         let key = self.env.limit_key(provider, model)?;
         Ok(value[key].as_u64().and_then(|v| u32::try_from(v).ok()))
+    }
+    /// The history a request under `config` on `route` keeps before older turns are
+    /// compacted (`types::history_room`), with what this host's request carries beside it.
+    pub(crate) fn history_room(&self, config: &Settings, route: &Route) -> usize {
+        history_room(
+            config.history_budget(route.history_budget),
+            route.window,
+            route.sent_tokens,
+            self.env.offered_bytes(config),
+        )
     }
     fn session_route(&self, provider: &str, model: Option<&str>) -> Result<Route> {
         let settings = self.settings()?;
@@ -3955,6 +4286,25 @@ pub(crate) fn zai_refusal(body: &str) -> Option<String> {
 /// Where a ChatGPT user reviews and limits what apps use of their plan.
 pub(crate) const CHATGPT_USAGE: &str = "https://chatgpt.com/settings/usage";
 
+/// What an address no model request may go to is told (`Env::endpoint_allowed`): the
+/// rule. Whoever is told adds what follows from it there.
+pub(crate) fn address_rule(provider: &str) -> String {
+    format!(
+        "the `{provider}` provider's address is not one a model request is sent to: it must \
+         be https, or http on this computer (localhost, 127.0.0.1 or [::1]), with no user \
+         name, password or fragment"
+    )
+}
+
+/// `address_rule` for a turn's own request. It is refused before it is reserved, so
+/// nothing is recorded as sent; `retry` prepares it again once the address is right.
+pub(crate) fn address_refused(provider: &str) -> String {
+    format!(
+        "{}. Nothing was sent. Correct the address, then run `spindle retry`",
+        address_rule(provider)
+    )
+}
+
 fn http_error(status: u16) -> String {
     match status {
         UNREACHED => "could not connect to the provider".into(),
@@ -3975,24 +4325,55 @@ fn text_of(blocks: &[Block]) -> String {
         .join("\n")
 }
 
-/// The model requests (steps; each may call several tools) a turn makes before it stops,
-/// to be continued (`continue` gives it as many again): a turn looping on the same few
-/// steps, or running on far past what was asked, stops there rather than spending
-/// without end. Turns that began without one (before this limit) keep none. `stop_text`
-/// names the number.
-pub const TURN_STEPS: u32 = 500;
+/// The model requests (steps; each may call several tools) a turn makes before it
+/// pauses, to be continued, in a session that does not say (`Settings::max_steps`: its
+/// own number, or none): a turn looping on the same few steps, or running on far past
+/// what was asked, pauses there rather than spending without end. Nothing failed, and
+/// `continue` gives it as many again, or what the session says by then. A turn keeps
+/// the limit it began with until it is continued; `stop_words` names the number.
+pub const TURN_STEPS: u32 = 1000;
 
+/// What a turn that stopped says. For a pause at the step limit these are its first
+/// words, which hosts and clients know it by (`stop_words` adds the number).
 pub fn stop_text(stop: Stop) -> &'static str {
     match stop {
         Stop::Complete => "done",
-        Stop::Iterations => {
-            "stopped: step limit reached (500 model requests in this turn; continuing it gives 500 more)"
-        }
+        Stop::Iterations => "stopped: step limit reached",
         Stop::Budget => "stopped: budget reached",
         Stop::ToolPolicy => "stopped by tool policy",
         Stop::ContentFilter => "stopped by the provider's content filter",
         Stop::RecoveryBudget => "stopped: too many incomplete responses",
         Stop::Cancelled => "cancelled",
+    }
+}
+
+/// `stop_text`, a pause at the step limit saying the turn's `limit` too (its own, as it
+/// began or was last continued with: `TurnContinuation::step_limit`). How many more
+/// continuing gives is the session's to say by then (`Settings::max_steps`), so the
+/// words do not: a host that shows them adds it from the session's settings.
+pub fn stop_words(stop: Stop, limit: Option<u32>) -> std::borrow::Cow<'static, str> {
+    match (stop, limit) {
+        // (True of a first pause and of a later one: the count begins again each time
+        // the turn is continued.)
+        (Stop::Iterations, Some(steps)) => format!(
+            "{} (the turn pauses every {steps} model {}; nothing failed, and continuing it goes on)",
+            stop_text(stop),
+            match steps {
+                1 => "request",
+                _ => "requests",
+            }
+        )
+        .into(),
+        _ => stop_text(stop).into(),
+    }
+}
+
+/// What a turn continued past its step limit says: with how many steps, or that it
+/// pauses there no more.
+pub fn extended_words(steps: Option<u32>) -> String {
+    match steps {
+        Some(steps) => format!("Continuing past the step limit with {steps} more steps"),
+        None => "Continuing past the step limit: this session's turns pause there no more".into(),
     }
 }
 
@@ -4228,14 +4609,117 @@ mod limit_tests {
 
     #[test]
     fn the_step_limit_says_how_many_model_requests() {
-        let said = stop_text(Stop::Iterations);
+        // Its first words are the ones hosts and clients know the pause by.
+        assert_eq!(stop_text(Stop::Iterations), "stopped: step limit reached");
+        let said = stop_words(Stop::Iterations, Some(TURN_STEPS));
         assert!(
-            said.contains(&format!("{TURN_STEPS} model requests"))
-                && said.contains(&format!("{TURN_STEPS} more")),
+            said.starts_with(stop_text(Stop::Iterations))
+                && said.contains(&format!("{TURN_STEPS} model requests"))
+                && said.contains("nothing failed"),
             "{said}"
+        );
+        // A turn's own number, when its session set one; without one, the words alone.
+        assert_eq!(
+            stop_words(Stop::Iterations, Some(40)),
+            "stopped: step limit reached (the turn pauses every 40 model requests; nothing failed, and continuing it goes on)"
+        );
+        assert!(stop_words(Stop::Iterations, Some(1)).contains("every 1 model request;"));
+        assert_eq!(
+            stop_words(Stop::Iterations, None),
+            stop_text(Stop::Iterations)
         );
         // Read on every host (a browser has no command line to name).
         assert!(!said.contains("spindle "), "{said}");
+        // Other stops say what they always did.
+        assert_eq!(stop_words(Stop::Budget, Some(40)), stop_text(Stop::Budget));
+    }
+
+    #[test]
+    fn a_session_pauses_its_turns_at_a_thousand_requests_unless_it_says_otherwise() {
+        use serde_json::json;
+        let base = json!({"provider": "fake", "model": "model"});
+        let with = |steps: serde_json::Value| {
+            let mut value = base.clone();
+            value["max_steps"] = steps;
+            Settings::from_json(&value)
+        };
+        // One that does not say: the default, and its file holds no word of it (the file
+        // an older build reads and writes).
+        let unsaid = Settings::from_json(&base).unwrap();
+        assert_eq!(unsaid.max_steps, Some(TURN_STEPS));
+        assert_eq!(TURN_STEPS, 1000);
+        assert!(unsaid.to_json().unwrap().get("max_steps").is_none());
+        // Its own number, or none (0 or null), kept through its file.
+        for (given, kept, written) in [
+            (json!(2500), Some(2500), json!(2500)),
+            (json!(1), Some(1), json!(1)),
+            (json!(0), None, json!(0)),
+            (json!(null), None, json!(0)),
+        ] {
+            let settings = with(given.clone()).unwrap();
+            assert_eq!(settings.max_steps, kept, "{given}");
+            let file = settings.to_json().unwrap();
+            assert_eq!(file["max_steps"], written, "{given}");
+            assert_eq!(Settings::from_json(&file).unwrap().max_steps, kept);
+        }
+        // The default said outright is the default.
+        assert!(
+            with(json!(1000))
+                .unwrap()
+                .to_json()
+                .unwrap()
+                .get("max_steps")
+                .is_none()
+        );
+        for bad in [
+            json!(-1),
+            json!(1.5),
+            json!("many"),
+            json!(u64::from(u32::MAX) + 1),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+        // An app's change: absent stays, a number or none replaces.
+        let mut settings = unsaid.clone();
+        app_tools::apply_json(&mut settings, &json!({"tasks": false})).unwrap();
+        assert_eq!(settings.max_steps, Some(TURN_STEPS));
+        app_tools::apply_json(&mut settings, &json!({"max_steps": null})).unwrap();
+        assert_eq!(settings.max_steps, None);
+        app_tools::apply_json(&mut settings, &json!({"max_steps": 4000})).unwrap();
+        assert_eq!(settings.max_steps, Some(4000));
+        assert!(app_tools::apply_json(&mut settings, &json!({"max_steps": "no"})).is_err());
+    }
+
+    /// Showing the model's thinking is off unless a session says so, and a session that
+    /// does not say keeps the settings file an older build reads and writes.
+    #[test]
+    fn show_thinking_is_off_unless_said_and_written_only_when_on() {
+        let unsaid = Settings::from_json(&json!({"provider": "p", "model": "m"})).unwrap();
+        assert!(!unsaid.show_thinking);
+        assert!(unsaid.to_json().unwrap().get("show_thinking").is_none());
+        assert_eq!(
+            crate::protocol::settings_json(&unsaid)["show_thinking"],
+            false
+        );
+        let mut settings = unsaid.clone();
+        app_tools::apply_json(&mut settings, &json!({"tasks": false})).unwrap();
+        assert!(!settings.show_thinking);
+        app_tools::apply_json(&mut settings, &json!({"show_thinking": true})).unwrap();
+        assert!(settings.show_thinking);
+        let file = settings.to_json().unwrap();
+        assert_eq!(file["show_thinking"], true);
+        assert!(Settings::from_json(&file).unwrap().show_thinking);
+        assert_eq!(
+            crate::protocol::settings_json(&settings)["show_thinking"],
+            true
+        );
+        for off in [json!(false), json!(null)] {
+            let mut settings = settings.clone();
+            app_tools::apply_json(&mut settings, &json!({"show_thinking": off})).unwrap();
+            assert!(!settings.show_thinking);
+            assert!(settings.to_json().unwrap().get("show_thinking").is_none());
+        }
+        assert!(app_tools::apply_json(&mut settings, &json!({"show_thinking": "yes"})).is_err());
     }
 
     fn result(id: &str, content: &str) -> Message {

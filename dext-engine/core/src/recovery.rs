@@ -40,6 +40,9 @@ pub fn incomplete_reason(contract: Contract, stop_reason: Option<&str>) -> Optio
 }
 
 /// The host only continues automatically when no executable tool call remains.
+/// Anthropic's `model_context_window_exceeded` (Claude 4.5 on: the reply stopped because
+/// the model's context window filled, not at its `max_tokens`) is incomplete too: the host
+/// compacts the history before it asks again (asked the same, the request no longer fits).
 pub fn stream_recovery_reason(
     contract: Contract,
     stop_reason: Option<&str>,
@@ -60,6 +63,13 @@ pub fn stream_recovery_reason(
                     | (Contract::OpenAiChatCompletions, Some("length"))
             ) {
                 Some("output_token_limit".to_string())
+            } else if (contract, stop_reason)
+                == (
+                    Contract::AnthropicMessages,
+                    Some("model_context_window_exceeded"),
+                )
+            {
+                Some("context_window".to_string())
             } else {
                 None
             }
@@ -398,6 +408,7 @@ mod tests {
             Some("end_turn"),
             Some("completed"),
             Some("max_tokens"),
+            Some("model_context_window_exceeded"),
             Some("length"),
             Some("incomplete"),
             Some("incomplete:content_filter"),
@@ -420,6 +431,11 @@ mod tests {
                         }
                         Contract::AnthropicMessages if stop == Some("max_tokens") => {
                             Some("output_token_limit")
+                        }
+                        Contract::AnthropicMessages
+                            if stop == Some("model_context_window_exceeded") =>
+                        {
+                            Some("context_window")
                         }
                         Contract::OpenAiChatCompletions if stop == Some("length") => {
                             Some("output_token_limit")

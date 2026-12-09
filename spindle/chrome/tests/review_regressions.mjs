@@ -4,15 +4,15 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { local, resolvesLocal, storeRefusal, wireNetwork } from '../linux-net.mjs';
-import { ACTING_NAMES, ASKING_NAMES, PAGE_TOOLS, UPLOAD, actionText, confirmMode, pagesRecord, sends, typedInput, uncertain } from '../page-tools.mjs';
+import { ACTING_NAMES, ASKING_NAMES, PAGE_TOOLS, UPLOAD, actionText, confirmMode, pageSwitches as realSwitches, pagesRecord, policed, policyOf, sends, typedInput, uncertain } from '../page-tools.mjs';
 import { kindOf, typeOf } from '../page.mjs';
 import { titleFrom } from '../../store/ui/text.js';
 import { refusedAnswer } from '../../clients/js/common.mjs';
 import { EventParser, RemoteClient, requestId, worthRepeating } from '../../clients/js/remote.mjs';
 import { BUNDLE_MOST, MOVE, STEP_TEXT, Waiting, hostMoves, moveKey, said as sentence } from '../host-moves.mjs';
 import { connectAnswer, pkce } from '../signin.mjs';
-import { keepsSecrets } from '../shared.mjs';
-import { SERVERS, lookAt, notRunning as serverNotRunning, onThisComputer, readListing } from '../models.mjs';
+import { keepsSecrets, matchingLines, patternOf } from '../shared.mjs';
+import { SERVERS, asItRan, keyAsked, lookAt, notRunning as serverNotRunning, onThisComputer, readListing, sameServer, withEfforts } from '../models.mjs';
 
 const tick = () => new Promise((done) => setImmediate(done));
 const deferred = () => {
@@ -37,9 +37,11 @@ const context = vm.createContext({
   BroadcastChannel: class { postMessage(message) { messages.push(message); } },
   CHANNEL: 'test', self: { location: { href: 'chrome-extension://id/engine-worker.mjs' } }, linuxRunner: () => ({ warm() {}, forget() {} }), PAGE_TOOLS: [], uncertain, ASKING_NAMES, UPLOAD, typeOf, kindOf,
   // (Node draws no pictures: one stands for what the browser would make of a file.)
-  shownPicture: async (bytes) => ({ picture: btoa(`shown-${bytes.length}`), width: 1 }), titleFrom, actionText, confirmMode, typedInput, sends, BROWSER: 'Chrome', storeRefusal,
+  shownPicture: async (bytes) => ({ picture: btoa(`shown-${bytes.length}`), width: 1 }), titleFrom, actionText, confirmMode, policed, typedInput, sends, BROWSER: 'Chrome', storeRefusal, local,
+  // Where a public name leads, as a lookup would say.
+  resolvesLocal: async (name) => name === 'rebound.example',
   refusedAnswer, RemoteClient, requestId, worthRepeating, MOVE, STEP_TEXT, Waiting, hostMoves, sentence, BUNDLE_MOST, keepsSecrets,
-  SERVERS, lookAt, serverNotRunning, onThisComputer, readListing,
+  SERVERS, asItRan, keyAsked, lookAt, serverNotRunning, onThisComputer, readListing, sameServer, withEfforts, Headers,
   read: async (store, key) => records.get(`${store}:${key}`),
   write: async (store, key, value) => records.set(`${store}:${key}`, value),
   writeDurably: async (store, key, value) => records.set(`${store}:${key}`, value),
@@ -69,9 +71,29 @@ const context = vm.createContext({
     return next;
   },
 });
-vm.runInContext(`${engineSource}\nglobalThis.test = { resendOn, freshen, pointBefore, turnTabsDone, tasksOpening, afterTurn, prepared, guided, setupOf, operate, ops, running, snapshot, restoreQueued, queued, renew, replaceFirst, creationSettings, pageTool, cancelPageTools, secretHeader, changeSites, grantsFor, underPrefix, withSecrets, beforeActing, actOnPage, ownedByTask, hostedFrame, answerHosted, endHosted, startHosted, admitHosted, sendHostedStop, hostedTurns, followed, pollHosted, setHost: (value) => { hostState = { connected: true, kind: 'browser', url: 'http://host' }; hostRemote = value; }, hostGeneration: () => hostGeneration, setClient: (value) => { client = value; poolOpening = Promise.resolve({ free: 100, rmSync() {} }); } };`, context);
+vm.runInContext(`${engineSource}\nglobalThis.test = { resendOn, freshen, pointBefore, turnTabsDone, tasksOpening, noteCycle, tabsDone, afterTurn, prepared, guided, setupOf, operate, ops, running, snapshot, restoreQueued, queued, renew, replaceFirst, creationSettings, pageTool, answerTool, cancelPageTools, secretHeader, openRequest, changeSites, grantsFor, underPrefix, withSecrets, beforeActing, actOnPage, ownedByTask, hostedFrame, answerHosted, endHosted, startHosted, admitHosted, sendHostedStop, hostedTurns, followed, pollHosted, setHost: (value) => { hostState = { connected: true, kind: 'browser', url: 'http://host' }; hostRemote = value; }, hostGeneration: () => hostGeneration, engaged, setRenewing: (value) => { renewing = value; }, answeringNow: () => answering, setClient: (value) => { client = value; poolOpening = Promise.resolve({ free: 100, rmSync() {} }); } };`, context);
 const engine = context.test;
 const id = '0123456789abcdef';
+// Work that uses the engine without a thread (a step of a move, a look for models) waits
+// for a renewal under way, which closes the client it began on; then it counts as a
+// request being answered, under which no renewal starts.
+{
+  let finish;
+  engine.setRenewing(new Promise((done) => { finish = done; }));
+  let began = false;
+  const work = engine.engaged(async () => {
+    began = true;
+    return engine.answeringNow();
+  });
+  await new Promise((done) => setTimeout(done, 20));
+  assert.equal(began, false, 'it waits for the renewal under way');
+  engine.setRenewing(null);
+  finish();
+  assert.equal(await work, 1, 'then it is held as a request being answered is');
+  assert.equal(engine.answeringNow(), 0, 'and let go once it has ended');
+  await assert.rejects(engine.engaged(async () => { throw new Error('failed'); }), /failed/);
+  assert.equal(engine.answeringNow(), 0, 'failed, it is let go too');
+}
 {
   const originalRead = context.read;
   const choices = [];
@@ -112,11 +134,17 @@ const id = '0123456789abcdef';
       await assert.rejects(engine.resendOn(), /preference unavailable/);
       await assert.rejects(engine.freshen(`/threads/${id}`), /preference unavailable/);
       await assert.rejects(engine.operate('create', { provider: 'p', text: 'hello', runner: 'none' }), /preference unavailable/);
+      // (A turn's start is said to the background, whose minute's look for a stopped
+      // engine follows it. The first is said into nothing here, and fails nothing.)
+      const said = [];
       for (const op of ['retry', 'resume']) {
         await engine.operate(op, { id });
         await engine.running.get(id)?.done;
         assert.equal(records.get(`threads:${id}`).note, 'preference unavailable', `${op} stops before sending`);
+        context.self.postMessage = (message) => said.push(message);
       }
+      delete context.self.postMessage;
+      assert.equal(JSON.stringify(said), JSON.stringify([{ type: 'carry_on' }]), 'a turn says it has begun');
       assert.equal(settings.resend_unknown, enabled, 'an unreadable preference leaves the session unchanged');
       assert.equal(choices.length, 0, 'no setting is written before the preference is known');
     }
@@ -424,6 +452,19 @@ try {
   line.input(Buffer.from(`SPINDLE-ORIGIN ${'x'.repeat(65536)}`));
   assert.match(line.output(), /400 Bad Request/, 'the origin preamble is bounded too');
   line.wired.end({ hard: true });
+  // A long first line that does end, and a long line where a chunk's size belongs: each
+  // more bytes than one call turns to text at once (it threw, and its connection hung).
+  const ended = connection();
+  ended.input(Buffer.from(`SPINDLE-ORIGIN https://${'x'.repeat(300_000)}\n`));
+  assert.match(ended.output(), /400 Bad Request[^]*too long/, 'a whole first line past the limit');
+  ended.wired.end({ hard: true });
+  const sized = connection();
+  sized.input(Buffer.from(`POST http://outward.example/ HTTP/1.1\r\nHost: outward.example\r\nTransfer-Encoding: chunked\r\n\r\n${'f'.repeat(300_000)}\r\n`));
+  await tick();
+  assert.doesNotMatch(sized.output(), /^HTTP\/1\.1 200 /, 'not taken for a request');
+  sized.input(Buffer.from('0\r\n\r\n'));
+  await tick();
+  sized.wired.end({ hard: true });
   const flood = connection();
   flood.input(new Uint8Array(64 * 1024 * 1024 + 65537));
   assert.match(flood.output(), /413 Content Too Large/);
@@ -524,7 +565,9 @@ class EngineChannel {
       const reply = EngineChannel.made.find((channel) => channel.name === `answers:${message.from}` && !channel.closed);
       reply?.onmessage?.({ data: missing
         ? { to: message.from, id: message.id, ok: false, error: { message: 'no such file' } }
-        : { to: message.from, id: message.id, ok: true, result: message.op === 'read' ? { bytes: new Uint8Array([37, 80, 68, 70]) } : {} } });
+        // (A pattern's lines are found by the engine, in a worker it can end: here, at once.)
+        : { to: message.from, id: message.id, ok: true, result: message.op === 'read' ? { bytes: new Uint8Array([37, 80, 68, 70]) }
+          : message.op === 'find' ? matchingLines(message.args.text, message.args.find, message.args.limit) : {} } });
     });
   }
 }
@@ -533,24 +576,27 @@ class EngineChannel {
 const workerEvents = {};
 /** The service worker's onInstalled listener. */
 let installed = null;
+// What an organisation set for Spindle (Chrome's managed storage): none unless a check says.
+let managedPolicy;
 /** The service worker's listener for messages (a panel's, the engine's). */
 let messageListener = () => false;
 const pageContext = vm.createContext({
   // The service worker's own: where it was loaded from, and its events.
   location: new URL('chrome-extension://spindle/background.js'), TextDecoder, TextEncoder,
   self: { InstallEvent: class { addRoutes() {} }, addEventListener(type, listener) { workerEvents[type] = listener; } },
-  console, setTimeout, clearTimeout, URL, crypto: globalThis.crypto, read: async () => ({ reading: true, acting: true }), PAGE_ACCESS: [], ACTING_NAMES, uncertain, pagesRecord, BROWSER: 'Chrome',
+  console, setTimeout, clearTimeout, URL, crypto: globalThis.crypto, read: async () => ({ reading: true, acting: true }), PAGE_ACCESS: [], ACTING_NAMES, ASKING_NAMES, policed, policyOf, uncertain, pagesRecord, BROWSER: 'Chrome',
   BroadcastChannel: EngineChannel, REQUESTS: 'requests', answersFor: (page) => `answers:${page}`, startEngine: async () => {}, Response, queueMicrotask,
+  matchingLines, patternOf, valuesOf: async () => [],
   write: async (store, key, value) => { bgWrites.push([store, key, value]); },
   pageSwitches: () => ({ reading: true, acting: true }),
   chrome: {
     sidePanel: { setPanelBehavior: async () => {} },
-    runtime: { onInstalled: { addListener(listener) { installed = listener; } }, onMessage: { addListener(listener) { messageListener = listener; } }, getURL: (path) => `chrome-extension://spindle/${path}` },
+    runtime: { onInstalled: { addListener(listener) { installed = listener; } }, onStartup: { addListener() {} }, onMessage: { addListener(listener) { messageListener = listener; } }, getURL: (path) => `chrome-extension://spindle/${path}` },
     permissions: { contains: async () => true, onRemoved: { addListener(listener) { accessRemoved = listener; } } },
     debugger: { onDetach: event, onEvent: { addListener(listener) { debuggerEvent = listener; } }, sendCommand: async (_, method, params) => { sent.push({ method, params }); return { body: 'pong' }; } },
     tabs: { get: async (tab) => ({ id: tab, url: 'https://public.example/' }), onRemoved: event, onCreated: { addListener(listener) { tabCreated = listener; tabsWatched = true; }, removeListener(listener) { if (tabCreated === listener) { tabCreated = () => {}; tabsWatched = false; } } }, remove: async (tab) => { closedTabs.push(tab); } },
-    // Chrome's session storage, in memory.
-    storage: { session: (() => {
+    // Chrome's session storage, in memory; and what an organisation set (`managedPolicy`).
+    storage: { managed: { get: async () => managedPolicy }, session: (() => {
       const kept = {};
       return {
         get: async (key) => (key === null ? { ...kept } : key in kept ? { [key]: kept[key] } : {}),
@@ -560,7 +606,7 @@ const pageContext = vm.createContext({
     })() },
   },
 });
-vm.runInContext(`${background}\nglobalThis.test = { watched, attached, network, recordNetwork, cdp, calls, inPage, attach, veto, unveto, vetoed, onTab, run, pdf, PART, actions, closeOpened, watchTabs, claimOpened };`, pageContext);
+vm.runInContext(`${background}\nglobalThis.test = { watched, attached, network, recordNetwork, cdp, calls, inPage, attach, veto, unveto, vetoed, onTab, run, pdf, PART, actions, closeOpened, cycleDone, watchTabs, claimOpened };`, pageContext);
 const bg = pageContext.test;
 // A thread's PDF is answered as a PDF, for Chrome's own viewer, read from the engine;
 // nothing else is answered there (no page, no SVG, no path out of the workspace).
@@ -605,6 +651,46 @@ const bg = pageContext.test;
   assert.equal(fetched('chrome-extension://spindle/preview.html'), true, 'a preview frame served');
   assert.equal(fetched('chrome-extension://spindle/preview.html', 'GET', 'cors'), false, 'a preview only as a navigation');
   assert.equal(fetched('chrome-extension://spindle/panel.html'), false, "Spindle's other pages untouched");
+}
+// An organisation's policy (Chrome's managed storage, policy.json): what it turns off is
+// off, and Before acting asks at least what it says; people may ask for more, never
+// less. Anything else in it is not read.
+assert.deepEqual(policyOf({ BeforeActing: 'ask', PageActions: false, Other: 1 }), { acting: false, confirm: 'ask' });
+assert.deepEqual(policyOf({ BeforeActing: 'full', PageReading: true, PageActions: 'no' }), {}, 'Full is no floor, and only false turns a switch off');
+assert.deepEqual(policyOf(undefined), {});
+{
+  const chosen = { reading: true, acting: true, confirm: 'full' };
+  assert.equal(policed(chosen, {}), chosen, 'no policy: the record as it is');
+  assert.equal(policed(chosen, { confirm: 'auto' }).confirm, 'auto');
+  assert.equal(policed(chosen, { confirm: 'ask' }).confirm, 'ask');
+  assert.equal(policed({ ...chosen, confirm: 'ask' }, { confirm: 'auto' }).confirm, 'ask', 'more than it asks for stays');
+  assert.equal(policed({ reading: true, acting: true }, { confirm: 'auto' }).confirm, 'auto', 'a record that names none reads as Auto');
+  assert.deepEqual(realSwitches(policed(chosen, { acting: false }), true), { reading: true, acting: false });
+  assert.deepEqual(realSwitches(policed(chosen, { reading: false }), true), { reading: false, acting: false }, 'no reading, so no acting');
+  assert.deepEqual(realSwitches(policed(undefined, { confirm: 'ask' }), true), { reading: false, acting: false }, 'nothing is turned on by one');
+  // The service worker holds to it whatever the engine read: page actions it turns off
+  // are off there, and under Ask an action that comes without the user's answer is not
+  // done (one they answered is; opening a workspace file asks nothing).
+  const stub = pageContext.pageSwitches;
+  pageContext.pageSwitches = realSwitches;
+  pageContext.PAGE_ACCESS = ['https://*/*'];
+  managedPolicy = { PageActions: false };
+  assert.match((await bg.run('click', { ref: 'qx1', tab: 21 }, 'policy-1')).error, /page actions are off/);
+  managedPolicy = { BeforeActing: 'ask' };
+  assert.match((await bg.run('click', { ref: 'qx1', tab: 21 }, 'policy-2')).error, /has every action asked about first, and this one came unasked, so it was not done/);
+  assert.match((await bg.run('close_tab', { tab: 21 }, 'policy-3')).error, /came unasked/);
+  const answered = await bg.run('click', { ref: 'qx1', tab: 21 }, 'policy-4', { asked: true }).catch((error) => ({ error: error.message }));
+  assert.doesNotMatch(String(answered.error ?? ''), /came unasked|page actions are off/, 'one the user answered goes on to the page');
+  const listed = await bg.run('list_tabs', {}, 'policy-5').catch((error) => ({ error: error.message }));
+  assert.doesNotMatch(String(listed.error ?? ''), /came unasked/, 'reading asks nothing');
+  managedPolicy = { BeforeActing: 'auto' };
+  const auto = await bg.run('click', { ref: 'qx1', tab: 21 }, 'policy-6').catch((error) => ({ error: error.message }));
+  assert.doesNotMatch(String(auto.error ?? ''), /came unasked/, 'Auto is the engine\'s to judge');
+  managedPolicy = undefined;
+  pageContext.pageSwitches = stub;
+  pageContext.PAGE_ACCESS = [];
+  // Kept for the engine as the service worker starts.
+  assert.ok(bgWrites.some(([store, key, value]) => store === 'kv' && key === 'policy' && JSON.stringify(value) === '{}'), 'the policy (none here) is kept for the engine');
 }
 // Installed or updated: a new install's switches are off with Before acting on Auto; an
 // install from when Full was the default keeps Full as it updates; one that chose keeps
@@ -710,6 +796,22 @@ pageContext.chrome.scripting.executeScript = async ({ args }) => {
 const reread = await bg.run('read_page', { tab: 17, scroll: 3 });
 assert.equal(reread.unknown, undefined, JSON.stringify(reread));
 assert.match(reread.error, /then failed \(Frame was removed\)/);
+// The engine's operations are members of two object literals (`ops`, and `onHost` for a
+// thread on the user's host). A name written twice in one is no error to JavaScript: the
+// later member silently takes the earlier one's place (a new `compact` once ran Storage's
+// instead of its own). So each name is there once.
+{
+  for (const object of ['ops', 'onHost']) {
+    const from = engineFile.indexOf(`\nconst ${object} = {\n`);
+    assert.ok(from >= 0, `the engine has ${object}`);
+    const body = engineFile.slice(from, engineFile.indexOf('\n};\n', from));
+    const names = [...body.matchAll(/^  (?:async )?([A-Za-z_$][\w$]*)\s*(?:\(|:)/gm)].map((member) => member[1]);
+    assert.ok(names.length > 20, `${object}'s members were read: ${names.length}`);
+    const twice = names.filter((name, at) => names.indexOf(name) !== at);
+    assert.deepEqual(twice, [], `${object} names an operation twice`);
+  }
+  console.log('ok each of the engine\'s operations is named once');
+}
 // A tab named by anything but its number is refused in words that say how to name one
 // (Chrome's own, "No matching signature", do not), Chrome asked nothing; a whole number in
 // quotes, as some models write it, was made the number on the engine's side (`typedInput`).
@@ -756,7 +858,16 @@ assert.match(reread.error, /then failed \(Frame was removed\)/);
   const none = await bg.run('read_page', { tab: 18, find: 'absent' });
   assert.match(none.content, /\[no line matches "absent"\]$/, none.content);
   await assert.rejects(bg.run('screenshot', { tab: 18 }), /would not let Spindle act on tab 18/);
-  assert.deepEqual(engineAsked.slice(asked).filter((message) => message.op !== 'ping').map((message) => message.op), ['read', 'read', 'read'], 'the file read once per call, nothing else asked of the engine');
+  assert.deepEqual(engineAsked.slice(asked).filter((message) => message.op !== 'ping').map((message) => message.op), ['read', 'read', 'find', 'read'], "the file read once per call; a pattern's lines found by the engine (which can end one that runs on), words here");
+  // A pattern is tested line by line: `g` and `y` (with which a test begins where the
+  // last ended, so every other matching line went unseen) are dropped; what is no
+  // pattern Chrome takes is looked for as words.
+  assert.equal(patternOf('/needle/gy').flags, 'i');
+  assert.equal(patternOf('/Needle/s').flags, 'is');
+  assert.equal(patternOf('needle'), null);
+  assert.equal(patternOf('/(/'), null);
+  assert.equal(matchingLines('needle one\nneedle two\nother', '/needle/g', 1000), '[2 matching lines, each with its neighbours]\nneedle one\nneedle two\nother');
+  assert.equal(matchingLines('a /(/ b\nc', '/(/', 1000), '[1 matching line, each with its neighbours]\na /(/ b\nc');
   pageContext.chrome.tabs.get = getTab;
   // An action let go unasked because it was on a workspace page in Spindle's tab (Before
   // acting) is done only there: on a tab showing a site now, it is refused unsent.
@@ -841,6 +952,8 @@ assert.deepEqual(moved, ['update 18 https://public.example/next', 'create https:
   for (const tab of alone) tabs.set(tab.id, tab);
   pageContext.chrome.tabs.query = async ({ windowId }) => [...tabs.values()].filter((tab) => tab.windowId === windowId);
   await pageContext.chrome.storage.session.set({ 'opened:60': { thread: 't3' }, 'opened:61': { thread: 't3' } });
+  // (Records a service worker of an earlier life wrote: this one, started again, reads them.)
+  vm.runInContext('book = null;', pageContext);
   await bg.closeOpened('t3');
   assert.deepEqual(removed, [60], 'the active one stays');
   // A popup window a page opened closes whole; a tab still loading its first page closes.
@@ -851,6 +964,8 @@ assert.deepEqual(moved, ['update 18 https://public.example/next', 'create https:
   tabs.set(72, { id: 72, url: 'https://public.example/', windowId: 4, active: true });
   pageContext.chrome.windows = { get: async (id) => ({ id, type: id === 3 ? 'popup' : 'normal' }) };
   await pageContext.chrome.storage.session.set({ 'opened:70': { thread: 't4' }, 'opened:71': { thread: 't4' } });
+  // (Records a service worker of an earlier life wrote: this one, started again, reads them.)
+  vm.runInContext('book = null;', pageContext);
   await bg.closeOpened('t4');
   assert.deepEqual(removed.sort(), [70, 71], 'the popup and the loading tab');
   // New tabs are watched only until no window an action may have opened can still come
@@ -877,6 +992,63 @@ assert.deepEqual(moved, ['update 18 https://public.example/next', 'create https:
   Object.assign(pageContext.chrome.tabs, was);
 }
 console.log('ok the tabs Spindle opened for a thread close once its turn is done, but those it should leave');
+// Open, read, close, every cycle: a tab a thread's turn opened closes once a step of it
+// works on pages without using it (the next step's start says so, `noteCycle`); one used
+// in each such step stays.
+// One kept open for the user stays; a task's tabs go by that task's steps; a call naming
+// one closed so is told why it is gone; the turn's end forgets the steps and what closed.
+{
+  const tabs = new Map();
+  let next = 140;
+  const removed = [];
+  const was = { ...pageContext.chrome.tabs };
+  Object.assign(pageContext.chrome.tabs, {
+    create: async ({ url }) => { const tab = { id: next++, url, windowId: 7, active: true, status: 'complete' }; tabs.set(tab.id, tab); return tab; },
+    get: async (id) => tabs.get(id) ?? Promise.reject(new Error('No tab')),
+    query: async ({ windowId }) => [...tabs.values(), { id: 18, windowId: 7 }].filter((tab) => tab.windowId === windowId),
+    remove: async (ids) => { for (const id of [ids].flat()) { removed.push(id); tabs.delete(id); } },
+  });
+  const turn = { thread: 'c1', task: false, path: '' };
+  const task = { thread: 'c1', task: true, path: 'k1' };
+  const open = async (owner, input = {}) => (await bg.run('navigate', { url: 'https://public.example/c', new_tab: true, ...input }, undefined, null, owner)).details.tab;
+  const use = (id, owner = turn) => bg.run('tab_of', { tab: id }, undefined, null, owner);
+  // Step 1 opens a and the kept one; step 2 uses a and opens b; step 3 uses b alone.
+  await bg.cycleDone('c1', '');
+  const a = await open(turn);
+  const kept = await open(turn, { keep_open: true });
+  const tasks = await open(task);
+  await bg.cycleDone('c1', '');
+  assert.deepEqual(removed, [], 'what step 1 opened stays for step 2');
+  await use(a);
+  const b = await open(turn);
+  await bg.cycleDone('c1', '');
+  assert.deepEqual(removed, [], 'what step 2 used or opened stays');
+  await use(b);
+  await bg.cycleDone('c1', '');
+  assert.deepEqual(removed, [a], 'a, unused in step 3, closes as step 4 begins');
+  await bg.cycleDone('c1', '');
+  assert.deepEqual(removed, [a, b], 'b too, after a step without it');
+  assert.ok(tabs.has(kept) && tabs.has(tasks), 'the kept one, and the task\'s (its own steps)');
+  // Named again: why it is gone, by a tool that answers so and by one that throws.
+  const gone = /^there is no tab \d+ \(Spindle closed it after a step that worked on other pages without it; it showed https:\/\/public\.example\/c: open it again with navigate's new_tab\)$/;
+  assert.match((await use(a)).error, gone);
+  await assert.rejects(bg.run('read_page', { tab: a }, undefined, null, turn), (error) => gone.test(error.message));
+  // The task's tab goes by the task's steps: used in its step, then not.
+  await use(tasks, task);
+  await bg.cycleDone('c1', 'k1');
+  assert.ok(tabs.has(tasks));
+  await bg.cycleDone('c1', 'k1');
+  assert.deepEqual(removed, [a, b, tasks], 'the task\'s tab after a step of its own without it');
+  // The turn's end: its steps counted afresh, what closed forgotten, the kept one stays.
+  await bg.closeOpened('c1', { tasks: true });
+  const left = await pageContext.chrome.storage.session.get(null);
+  assert.deepEqual(Object.keys(left).filter((key) => /^(cycle|swept):/.test(key) || left[key]?.thread === 'c1'), []);
+  assert.ok(tabs.has(kept));
+  assert.equal((await use(a)).error, `there is no tab ${a}`);
+  for (const key of Object.keys(pageContext.chrome.tabs)) if (!(key in was)) delete pageContext.chrome.tabs[key];
+  Object.assign(pageContext.chrome.tabs, was);
+}
+console.log('ok a tab a thread opened closes once a step of its opener works on other pages without it');
 // While the user writes in a Spindle panel's box (the panel says until when), a tab
 // Spindle opens opens behind the one showing (shown, Chrome would give it the box's
 // keys), and the thread's tools without a tab go on in it until it is shown, as they
@@ -1304,6 +1476,13 @@ await relay.onmessage({ data: { type: 'page_tool', call: 'relay-press', name: 'p
 assert.deepEqual(toBackground.at(-1).allowed, { tab: 4, document: 'doc-1' });
 await relay.onmessage({ data: { type: 'page_tool_cancel', call: 'relay-click' } });
 assert.deepEqual(toBackground.at(-1), { type: 'page_tool_cancel', call: 'relay-click' });
+// A turn's start is said on to the background, and answers nothing to the worker.
+{
+  const posted = relay.posted.length;
+  await relay.onmessage({ data: { type: 'carry_on' } });
+  assert.deepEqual(toBackground.at(-1), { type: 'carry_on' });
+  assert.equal(relay.posted.length, posted);
+}
 delete globalThis.Worker;
 delete globalThis.chrome;
 // A message with files sent while a turn runs waits for the turn to end, then goes as
@@ -1316,11 +1495,13 @@ delete globalThis.chrome;
   const turns = [deferred(), deferred(), deferred(), deferred()];
   let activity = 'idle';
   let accepts = true;
+  // (Its last turn is paused at its step limit: no failure, Continue goes on with it.)
+  let paused = false;
   let resting = false;
   engine.setClient({
     async prompt(dir, text, options) { prompts.push({ text, options }); return turns[prompts.length - 1].promise; },
     async steer() { return { queued: 1 }; },
-    async status() { return { activity, accepts_prompt: accepts, accepts_message: accepts || resting, stop_text: 'stopped', wake: { why: 'an unknown outcome' } }; },
+    async status() { return { activity, accepts_prompt: accepts, accepts_message: accepts || resting, stop_text: 'stopped', ...(paused && { stop: 'step_limit' }), wake: { why: 'an unknown outcome' } }; },
     async settings() { return {}; },
     tools: { definitions: () => [] },
     async closeSession() {},
@@ -1380,6 +1561,11 @@ delete globalThis.chrome;
   // a turn that fails with it.
   await assert.rejects(engine.operate('send', { id: thread, text: 'keep going' }), /did not finish \(stopped\)/);
   assert.equal(prompts.length, 3);
+  // One paused at its step limit did not fail: the message is told how the turn goes on.
+  paused = true;
+  await assert.rejects(engine.operate('send', { id: thread, text: 'keep going' }), /^(?:Error: )?The last turn is paused at its step limit: press Continue, then send this while it runs \(it steers the turn\)\.$/);
+  paused = false;
+  assert.equal(prompts.length, 3);
   // A turn stopped part way (the stop recorded the step it cut off) takes a reply that
   // goes on with it: text alone. Files sent then are refused at once, the draft kept; a
   // message with files that waited for such a turn is held, saying so.
@@ -1396,6 +1582,123 @@ delete globalThis.chrome;
   await settle();
   assert.equal(prompts.length, 4);
   assert.match(announced().held, /stopped part way and takes a message without files/);
+}
+
+// A message sent the moment a turn ends (the panel just told the thread is idle) goes
+// after the message that waited for that end, never before it: here it is steered into
+// that message's turn. With a disk that takes a while (IndexedDB's strict writes), the
+// waiting message's turn used to start after the new one's.
+{
+  const thread = 'acacacacacacacac';
+  records.set(`threads:${thread}`, { id: thread, runner: 'none', state: 'idle', note: null, summaries: true });
+  const prompts = [];
+  const steered = [];
+  const turns = [deferred(), deferred(), deferred()];
+  engine.setClient({
+    async prompt(dir, text) { prompts.push(text); return turns[prompts.length - 1].promise; },
+    async steer(dir, text) { steered.push(text); return { queued: 1 }; },
+    async status() { return { activity: 'idle', accepts_prompt: true, accepts_message: true }; },
+    async settings() { return {}; },
+    async history() { return { messages: [] }; },
+    tools: { definitions: () => [] },
+    async closeSession() {},
+    async restSession() {},
+  });
+  vm.runInContext('poolOpening = Promise.resolve({ free: Infinity, rmSync() {} });', context);
+  const originalRemove = context.removeDurably;
+  context.removeDurably = async (store, key) => {
+    await new Promise((done) => setTimeout(done, 15));
+    return originalRemove(store, key);
+  };
+  const settle = async () => { for (let i = 0; i < 40; i++) await tick(); };
+  const shot = { path: 'shot.png', bytes: new Uint8Array([137, 80]) };
+  await engine.operate('send', { id: thread, text: 'first' });
+  await settle();
+  assert.equal((await engine.operate('send', { id: thread, text: 'A, sent first', files: [shot] })).queued, true);
+  const before = messages.length;
+  turns[0].resolve({ stopped: { complete: true } });
+  while (!messages.slice(before).some((message) => message.type === 'thread' && message.thread?.id === thread && message.thread.state === 'idle')) await tick();
+  const sent = await engine.operate('send', { id: thread, text: 'B, sent second' });
+  await settle();
+  assert.deepEqual(prompts.map((text) => text.slice(0, 1)), ['f', 'A'], 'the waiting message went first');
+  assert.equal(sent.steered, 1, 'the one sent at the end is steered into its turn');
+  assert.deepEqual(steered, ['B, sent second']);
+  turns[1].resolve({ stopped: { complete: true } });
+  await new Promise((done) => setTimeout(done, 50));
+  await settle();
+  assert.equal(prompts.length, 2, 'no turn of its own after');
+  context.removeDurably = originalRemove;
+  records.delete(`threads:${thread}`);
+  for (const key of [...records.keys()]) if (key.startsWith(`kv:queued:${thread}:`)) records.delete(key);
+}
+
+// Chrome's side hears of a step (to close the tabs the step before did not use) only from
+// an opener that may have opened a tab and whose step before worked on pages (a call
+// answered without an error): once a step (a retry of it is none; a turn's start counts
+// afresh), the turn's and each task's apart; a turn's end forgets them.
+{
+  const posting = context.self.postMessage;
+  const told = [];
+  context.self.postMessage = (message) => { if (message.type === 'cycle' || message.type === 'page_tool') told.push(message); };
+  const id = 'adadadadadadadad';
+  const step = (n, ...tasks) => tasks.reduceRight((event, task) => ({ type: 'task', task, event }), { type: 'model_step', step: n });
+  const cycles = () => told.filter((message) => message.type === 'cycle').map((message) => [message.thread, message.path]);
+  const calls = [];
+  // A page tool called, and answered as Chrome's side does: done, unless `answer` says.
+  const page = (name, input, task, answer = { content: 'done' }) => {
+    calls.push(engine.pageTool(name, input, `/threads/${id}`, null, null, task));
+    engine.answerTool(told.filter((message) => message.type === 'page_tool').at(-1).call, answer);
+  };
+  engine.noteCycle(id, step(1));
+  assert.deepEqual(told, [], 'no tab opened yet: nothing said');
+  page('navigate', { url: 'https://example.com', new_tab: true });
+  page('click', { ref: 'x' }, 'k1/k2');
+  assert.deepEqual(told.map((message) => [message.type, message.path]), [['page_tool', ''], ['page_tool', 'k1/k2']]);
+  told.length = 0;
+  engine.noteCycle(id, step(2));
+  engine.noteCycle(id, step(2));
+  engine.noteCycle(id, step(5, 'k1'));
+  engine.noteCycle(id, step(5, 'k1', 'k2'));
+  engine.noteCycle(id, step(5, 'k1', 'k2'));
+  engine.noteCycle(id, { type: 'model_text', text: 'x' });
+  assert.deepEqual(cycles(), [[id, ''], [id, 'k1/k2']], 'once a step, for an opener that opened tabs');
+  told.length = 0;
+  // A step spent elsewhere (bash, files, thinking; listing the tabs is no page work)
+  // closes nothing: the page is still there to act on.
+  page('list_tabs', {});
+  engine.noteCycle(id, step(3));
+  assert.deepEqual(cycles(), [], 'a step without page work: nothing said');
+  // Nor one whose call failed (a tab that is gone, say): no page was worked on.
+  page('read_page', { tab: 9 }, undefined, { error: 'there is no tab 9' });
+  engine.noteCycle(id, step(4));
+  assert.deepEqual(cycles(), [], 'a step whose page call failed: nothing said');
+  page('read_page', { tab: 1 });
+  engine.noteCycle(id, step(5));
+  assert.deepEqual(cycles(), [[id, '']], 'one that read a page: said');
+  told.length = 0;
+  // The next turn counts its steps afresh: its step 5 is a step, not step 5 again.
+  engine.noteCycle(id, { type: 'prompt', text: 'next' });
+  page('read_page', { tab: 1 });
+  engine.noteCycle(id, step(5));
+  assert.deepEqual(cycles(), [[id, '']], 'a new turn\'s step of the same number');
+  told.length = 0;
+  // What a turn worked on is not the next one's.
+  page('read_page', { tab: 1 });
+  engine.noteCycle(id, { type: 'prompt', text: 'again' });
+  engine.noteCycle(id, step(1));
+  assert.deepEqual(cycles(), [], 'the turn before\'s page work is not the new turn\'s');
+  engine.tabsDone(id);
+  page('click', { ref: 'y' }, 'k1/k2');
+  page('read_page', { tab: 1 });
+  engine.noteCycle(id, step(6));
+  engine.noteCycle(id, step(6, 'k1', 'k2'));
+  assert.deepEqual(cycles(), [[id, 'k1/k2']], 'the turn\'s end forgets the turn\'s, not its tasks\'');
+  engine.tabsDone(id, { tasks: true });
+  told.length = 0;
+  engine.noteCycle(id, step(7, 'k1', 'k2'));
+  assert.deepEqual(told, []);
+  context.self.postMessage = posting;
+  await Promise.all(calls);
 }
 
 // Stopped before it began (the message not yet handed over): the thread is as it was,
@@ -1548,6 +1851,14 @@ delete globalThis.chrome;
   targets = Array.from({ length: 60 }, (_, index) => ({ revision: 300 - 3 * index, kind: 'before_model' }));
   completed = true;
   assert.equal(await first(), false, 'a completed turn however far back counts');
+  // A request the provider's filter stopped (read by its stop code, not its sentence):
+  // the turn starts over only where no point comes before it.
+  completed = null;
+  status = { stop: 'content_filter', stop_text: 'a sentence that may change', accepts_prompt: false, accepts_message: false, phase: 'stopped' };
+  targets = [];
+  assert.equal(await first(), true, 'a filtered first request starts the turn over');
+  targets = [{ revision: 2, kind: 'settled' }];
+  assert.equal(await first(), false, 'a filtered later request is asked again from before it');
 }
 
 // A stopped turn never costs the thread what it did: a change goes on from just before
@@ -1673,6 +1984,28 @@ delete globalThis.chrome;
   assert.equal((await spill('page_html', { content: long })).content.length, 50_000, 'no file tools: as it was');
 }
 
+// A script's request no site covers, with its thread's network on: the public sites its
+// curl reaches, never this computer or its local network, nor the extension store.
+{
+  for (const url of ['https://example.org/page', 'http://example.org:8080/x', 'https://[2606:4700::1]/']) {
+    assert.equal(await engine.openRequest({ url, method: 'GET' }), null, url);
+  }
+  for (const [url, why] of [
+    ['http://localhost:8080/', /this computer or its local network/],
+    ['http://127.0.0.1:11434/api/tags', /this computer or its local network/],
+    ['http://192.168.1.1/admin', /this computer or its local network/],
+    ['http://[::1]/', /this computer or its local network/],
+    ['http://router/', /this computer or its local network/],
+    ['https://printer.local/', /this computer or its local network/],
+    ['https://rebound.example/', /this computer or its local network/],
+    ['https://chromewebstore.google.com/detail/x', /extension store/],
+    ['not a url', /is not an address/],
+  ]) {
+    assert.match(String(await engine.openRequest({ url, method: 'GET' })), why, url);
+  }
+}
+console.log('ok a script reaches public sites with network on, as its curl does, and never this computer or its local network');
+
 // A site's secret header: checked before anything is kept. A name a request can carry
 // (Chrome drops some without a word), visible ASCII, a secret part long enough to find
 // in what comes back, and only over HTTPS (this computer's own addresses aside).
@@ -1792,6 +2125,26 @@ delete globalThis.chrome;
   assert.equal(sends('click', { ref: 'a1' }, { submits: false, label: 'Next page' }), false);
   assert.equal(sends('click', { ref: 'a1' }, { submits: false, label: '➤', what: 'button "Send"' }), true, 'an icon button named Send');
   assert.equal(sends('click', { ref: 'a1' }, null), true, 'what cannot be told is asked about');
+  // Words say whether a button sends only where they can be read. One of the page's own
+  // (`acts`) on a page in another language, or named in other letters, counts as sending,
+  // whatever it says; one that only opens something, or a link, does not; and the
+  // commonest words are known as a hint (a part that is no button, a page that does not
+  // say its language).
+  const part = (label, facts) => ({ submits: false, label, what: `button "${label}"`, acts: true, lang: '', ...facts });
+  assert.equal(sends('click', { ref: 'a1' }, part('Enviar', { lang: 'es' })), true);
+  assert.equal(sends('click', { ref: 'a1' }, part('Siguiente', { lang: 'es' })), true, 'nor can its words say that it does not');
+  assert.equal(sends('click', { ref: 'a1' }, part('Abrir', { lang: 'es', acts: false })), false, 'one that only opens something on the page');
+  assert.equal(sends('click', { ref: 'a1' }, part('Siguiente', { lang: 'es', acts: false, what: 'link "Siguiente"' })), false, 'a link leads somewhere');
+  assert.equal(sends('click', { ref: 'a1' }, part('Enviar', { acts: false, what: 'link "Enviar"' })), true, 'a common word, on a page that says no language');
+  assert.equal(sends('click', { ref: 'a1' }, part('ENVIAR MENSAJE')), true);
+  assert.equal(sends('click', { ref: 'a1' }, part('Enviaremos')), false, 'whole words only');
+  assert.equal(sends('click', { ref: 'a1' }, part('次へ')), true, 'its letters say what its page does not');
+  assert.equal(sends('click', { ref: 'a1' }, part('→', { what: 'button "Далее"' })), true, 'by its accessible name too');
+  assert.equal(sends('click', { ref: 'a1' }, part('送信', { acts: false, what: 'generic "送信"', lang: 'ja' })), true);
+  assert.equal(sends('click', { ref: 'a1' }, part('Next page', { lang: 'en' })), false, 'English is read as before');
+  assert.equal(sends('click', { ref: 'a1' }, part('Next page')), false);
+  assert.equal(sends('click', { ref: 'a1' }, part('➤ 3', { what: 'button' })), false, 'no letters at all: as before');
+  assert.equal(sends('press', { key: 'Space' }, focused(part('Weiter', { lang: 'de' }))), true, 'Space on one is its click');
   assert.equal(sends('navigate', { url: 'https://x.example/' }), false);
   assert.equal(actionText('click', { ref: 'b7' }, { what: 'button "Send"', host: 'mail.example' }), 'Click button "Send" on mail.example');
   assert.equal(actionText('type', { ref: 'f2', text: 'hello', submit: true }, { what: 'field "To"' }), 'Type “hello” into field "To", then press Enter');
@@ -1815,6 +2168,20 @@ delete globalThis.chrome;
   const settleAsk = async () => { for (let i = 0; i < 8; i++) await tick(); };
   records.set('kv:pages', { reading: true, acting: true });
   assert.equal(await engine.beforeActing('navigate', { url: 'https://x.example/' }, 's'), null, 'Full asks nothing');
+  // An organisation's policy asks for more than the user chose: the engine asks by it
+  // (the copy the service worker keeps), and says so of an action it could hold to
+  // nothing, for the service worker's own check.
+  records.set('kv:policy', { confirm: 'ask' });
+  const policedAsk = {};
+  const underPolicy = engine.beforeActing('navigate', { url: 'https://x.example/', new_tab: true }, 's', undefined, policedAsk);
+  await settleAsk();
+  assert.equal(waiting().length, 1, 'Full by the user, Ask by the policy: asked');
+  await engine.operate('approve', { approval: waiting()[0].id, allow: true });
+  assert.equal(await underPolicy, null);
+  assert.equal(JSON.stringify(policedAsk.allowed), JSON.stringify({ asked: true }));
+  records.set('kv:policy', { confirm: 'auto' });
+  assert.equal(await engine.beforeActing('navigate', { url: 'https://x.example/' }, 's'), null, 'a floor of Auto lets what sends nothing go');
+  records.delete('kv:policy');
   records.set('kv:pages', { reading: true, acting: true, confirm: 'auto' });
   assert.equal(await engine.beforeActing('press', { key: 'a' }, 's'), null, 'Auto lets a plain key go');
   assert.equal(await engine.beforeActing('navigate', { url: 'https://x.example/' }, 's'), null);
@@ -1845,6 +2212,34 @@ delete globalThis.chrome;
     }
     previewing(message);
   };
+  // What it would act on could not be told (the part gone from its page, the tab
+  // closed): nothing is asked, since a Yes would hold the action to nothing, and it is
+  // not done. Chrome's reason goes to the model.
+  const lost = context.self.postMessage;
+  context.self.postMessage = (message) => {
+    if (message.type === 'page_tool' && (message.name === 'target' || (message.name === 'tab_of' && message.input?.tab === 77))) {
+      const error = message.name === 'target' ? 'there is no part [qx9] on this page now' : 'there is no tab 77';
+      queueMicrotask(() => context.self.onmessage({ data: { type: 'page_tool_answer', call: message.call, answer: { error } } }));
+      return;
+    }
+    lost(message);
+  };
+  for (const [name, input, said] of [
+    ['click', { ref: 'qx9' }, /^there is no part \[qx9\] on this page now: .* could not tell what \[qx9\] is now, so it was not done; read the page again/],
+    ['type', { ref: 'qx9', text: 'hi' }, /could not tell what \[qx9\] is now, so it was not done/],
+    ['press', { key: 'Enter', tab: 77 }, /^there is no tab 77: .* did not say which tab this would act on, so it was not done; it can be asked about again$/],
+    ['close_tab', { tab: 77 }, /^there is no tab 77: .* did not say which tab this would act on, so it was not done/],
+  ]) {
+    const lostAsked = {};
+    assert.match(await engine.beforeActing(name, input, 's', undefined, lostAsked), said, name);
+    assert.equal(lostAsked.allowed, undefined, name);
+    assert.equal(waiting().length, 0, `${name}: nothing asked`);
+  }
+  records.set('kv:pages', { reading: true, acting: true, confirm: 'auto' });
+  assert.match(await engine.beforeActing('click', { ref: 'qx9' }, 's'), /could not tell what \[qx9\] is now/, 'under Auto too: a click is looked up before it is judged');
+  assert.equal(await engine.beforeActing('type', { ref: 'qx9', text: 'hi' }, 's'), null, 'typing that sends nothing is not looked up under Auto');
+  records.set('kv:pages', { reading: true, acting: true, confirm: 'ask' });
+  context.self.postMessage = lost;
   const previewAsked = {};
   assert.equal(await engine.beforeActing('press', { key: 'Enter', tab: 9 }, 's', undefined, previewAsked), null, 'Enter in a workspace page in Spindle\'s tab asks nothing');
   assert.equal(JSON.stringify(previewAsked.allowed), JSON.stringify({ tab: 9, preview: true }), 'held to that tab still showing it');
@@ -2361,6 +2756,27 @@ delete globalThis.chrome;
   engine.hostedTurns.clear();
   engine.followed.clear();
   records.delete(`threads:${id}`);
+  // A host that refuses a command too old to be told from one it already ran is told when
+  // this one was first made: by its own clock, as it gives it, never by this computer's
+  // (which may be days off: every command would be refused, or none). The saved request
+  // carries it, so sent again it says the same. A host that gives no clock, or does not
+  // take the date, is sent none.
+  for (const [told, dated] of [
+    [{ features: ['request_retirement'], now: 1_700_000_000_123 }, 1_700_000_000_123],
+    [{ features: ['request_retirement'] }, undefined],
+    [{ features: ['transcript'], now: 1_700_000_000_123 }, undefined],
+  ]) {
+    records.set(`threads:${id}`, { id, state: 'idle', home: { url: 'http://host', session: 's1' } });
+    engine.followed.set(id, { opened: Promise.resolve() });
+    engine.setHost({ async session() { return { head: 7, busy: false }; }, async info() { return told; }, async command() { throw Object.assign(new Error('answer lost'), { status: 0 }); } });
+    await engine.startHosted(id, 'say', { text: 'dated' });
+    assert.equal(records.get(key).fields.issued_at, dated, `dated by the host's clock: ${JSON.stringify(told)}`);
+    assert.equal(Object.hasOwn(records.get(key).fields, 'issued_at'), dated !== undefined);
+    records.delete(key);
+    engine.hostedTurns.clear();
+    engine.followed.clear();
+    records.delete(`threads:${id}`);
+  }
 }
 
 // Cancellation before/inside async approval and tool reservation cannot dispatch later.
@@ -3694,4 +4110,208 @@ assert.equal(sentence(Object.assign(new Error('busy: a command is running'), { k
   assert.deepEqual([...needed].filter((name) => !named.has(name)), [], 'engine-worker.mjs names every module it needs');
 }
 
-console.log('review-regressions passed: the panel\'s first script in step with what it copies, waiting messages kept on disk (until their turn has taken them; restored at start, held, unless taken), a message stopped before its turn began coming back held, a message to a thread that takes none refused at once, the tab a question is about named and pinned, an allowed action held to the page, part or dialog the question showed (refused before acting once the tab reloaded, moved on or shows another dialog; Auto looks nothing up for one that sends nothing), a message coming back (Take back, rewind, a failed send) only into its own thread\'s box, an unreadable Before acting asking, a script\'s question withdrawn when its command ends, icon buttons named Send asked about, moves rolled back after a lost first request and a refusal only a new key gets (never after a lost answer), a move back waiting on its own export, a snapshot holding threads as they are when it answers, the host /v1 client (event stream parsing and resuming, commands sent again with their request ID, bundles in and out), connect PKCE and its state, moves to the host and back cut at every step (one live copy each time), operation races, Before acting (Full, Auto, Ask; allowed, refused, ended), the Dim theme (the old Dark shows Dim), site secret headers checked (names, values, HTTPS only) and named to the package without their values, reset safety, early Stop, a message with files waiting for the turn to end, a turn stopped part way taking a reply (text alone) and Retry after a stopped step, gateway bounds/redirects (the extension store told as closed), IPv6, CDP body IDs, the debugging-bar veto kept (for tabs vetoed at once too, and for actions without the debugger), Before acting kept when site access is taken back, Return asked about as Enter, one action per tab, uncertain actions unknown (engine, its document and the background), the point before a message found by halving in a long thread (the same words sent before, a compaction after it; Rewind reading on past a rewind) with the engine answering meanwhile');
+{
+  // A key for a model server on this computer: it goes to that server at the address it was
+  // saved for and nowhere else, a look begun with the one before is done again, and one
+  // address is one server.
+  const inWorker = (code) => vm.runInContext(code, context);
+  const secrets = new Map();
+  let locked = false;
+  context.vault = {
+    async secret(provider) {
+      if (locked) throw Object.assign(new Error('locked'), { kind: 'locked' });
+      return secrets.get(provider) ?? null;
+    },
+    async keep(provider, secret) { secrets.set(provider, secret); },
+    async forget(provider) { secrets.delete(provider); },
+    state: async () => ({ mode: 'device', locked, kinds: Object.fromEntries([...secrets].map(([name, { kind }]) => [name, kind])), accounts: {}, ended: {}, sites: [] }),
+  };
+  const asked = [];
+  let holding = null;
+  let takes = 'right';
+  context.fetch = async (url, init) => {
+    const authorization = new Headers(init.headers).get('authorization');
+    asked.push({ url: String(url), authorization });
+    if (!String(url).startsWith('http://127.0.0.1:8080/')) throw new TypeError('Failed to fetch');
+    if (holding) await holding.promise;
+    if (authorization !== `Bearer ${takes}`) return new Response('{}', { status: 401 });
+    return Response.json(String(url).endsWith('/props') ? { default_generation_settings: { n_ctx: 65536 }, chat_template_caps: caps } : { data: [{ id: 'loaded', owned_by: 'llamacpp' }] });
+  };
+  let caps;
+  const listedBy = [];
+  engine.setClient({ setFound: () => context.catalogNow, async listModels(provider) { listedBy.push(provider); return { body: { data: [] }, contract: 'openai-chat-completions' }; } });
+  const builtin = { id: 'local', display_name: 'llama.cpp', base_url: 'http://127.0.0.1:8080', requires_api_key: false, models: ['a'], default_model: 'a' };
+  const listOf = (...providers) => {
+    context.catalogNow = { providers };
+    inWorker('ownCatalog = catalog = globalThis.catalogNow;');
+  };
+  const look = (what = { local: ['local'] }) => inWorker('lookForModels')(what);
+  const seen = async (what) => (await look(what)).found.local.find((server) => server.id === 'local');
+  records.delete('kv:found');
+  inWorker('found = null; foundRead = null; refusals.clear();');
+  context.AbortSignal = AbortSignal;
+  listOf(builtin);
+
+  // None saved: it asks. A key typed wrong for a header is refused before it is kept.
+  assert.deepEqual([(await seen()).asks, asked.every(({ authorization }) => authorization === null)], [true, true]);
+  const saveKey = inWorker('ops.saveKey');
+  inWorker('globalThis.snapshotWas = snapshot; snapshot = async () => ({});');
+  for (const bad of ['smart’quote', 'accentué', 'two\nlines', '   ']) await assert.rejects(saveKey({ provider: 'local', key: bad }), /a key/);
+  assert.equal(secrets.size, 0);
+  // (llama-server takes any text for its key, spaces in it too.)
+  await saveKey({ provider: 'local', key: 'two words' });
+  assert.equal(secrets.get('local').key, 'two words');
+  // Changed while a look with the old one is under way: that look ends with the new one's.
+  await saveKey({ provider: 'local', key: ' wrong ' });
+  assert.deepEqual({ ...secrets.get('local') }, { kind: 'key', key: 'wrong', origin: 'http://127.0.0.1:8080' });
+  holding = deferred();
+  asked.length = 0;
+  const slow = seen();
+  while (!asked.length) await tick();
+  await saveKey({ provider: 'local', key: 'right' });
+  holding.resolve();
+  holding = null;
+  const ended = await slow;
+  assert.deepEqual([ended.asks, ended.error, ended.models.map((m) => m.id).join()], [false, null, 'loaded']);
+  assert.deepEqual([...new Set(asked.map(({ authorization }) => authorization))], ['Bearer wrong', 'Bearer right']);
+  // It is this server's alone: the others are asked without it, and it is no provider whose
+  // list is asked for.
+  asked.length = 0;
+  await look({ local: true, providers: ['local'], force: true });
+  assert.ok(asked.some(({ url }) => url.startsWith('http://127.0.0.1:11434/')));
+  assert.ok(asked.every(({ url, authorization }) => (authorization !== null) === url.startsWith('http://127.0.0.1:8080/')), 'a key goes to its own server');
+  assert.deepEqual(listedBy, []);
+  // Locked: said so, its models staying. An address changed since: not sent there.
+  locked = true;
+  const shut = await seen();
+  assert.match(shut.error, /keys are locked/);
+  assert.equal(shut.models.length, 1, 'its models stay as they were');
+  locked = false;
+  listOf({ ...builtin, base_url: 'http://127.0.0.1:8081' });
+  asked.length = 0;
+  await look();
+  assert.ok(asked.length && asked.every(({ url, authorization }) => url.startsWith('http://127.0.0.1:8081/') && authorization === null), 'a key saved for another address is not sent');
+  listOf(builtin);
+  assert.equal((await seen()).asks, false);
+
+  // What a server answers a message: its refusal is told with what it wants, until it takes
+  // one or its key changes. Not what another address answers, or a look.
+  const heard = (url, status, { method = 'POST', headers = {} } = {}) => inWorker('heardFrom')(url, { method, headers }, { status, ok: status < 300 });
+  const wants = (name) => inWorker('foundState')().local.find((server) => server.id === name).wants;
+  heard('https://api.example.com/v1/chat/completions', 401);
+  heard('http://127.0.0.1:8080/v1/models', 401, { method: 'GET' });
+  heard('http://127.0.0.1:9999/v1/chat/completions', 401);
+  assert.equal(inWorker('refusals.size'), 0);
+  const before = performance.now();
+  heard('http://localhost:8080/v1/chat/completions', 401);
+  assert.match(wants('local'), /^llama\.cpp asks for a key/);
+  messages.length = 0;
+  heard('http://127.0.0.1:8080/v1/chat/completions', 401, { headers: { authorization: 'Bearer old' } });
+  assert.match(wants('local'), /^llama\.cpp refused the key saved for it/);
+  assert.equal(messages.filter(({ type }) => type === 'found').length, 1, 'the panels hear what it wants now');
+  const note = inWorker('refusalNote');
+  assert.match(note({ provider: 'local' }, before), /Set it in Settings, Providers, then press Retry\.$/);
+  assert.equal(note({ provider: 'local' }, performance.now() + 1), '', 'not one from before this turn');
+  assert.equal(note({ provider: 'another' }, before), '');
+  heard('http://127.0.0.1:8080/v1/chat/completions', 500);
+  assert.ok(wants('local'), 'a failure of another kind says nothing of the key');
+  await saveKey({ provider: 'local', key: 'right' });
+  assert.equal(wants('local'), null);
+  // llama.cpp asks at a look as for a message: one that no longer does (restarted with the
+  // key saved, or with none) is not said to, and every panel hears it.
+  heard('http://127.0.0.1:8080/v1/chat/completions', 401);
+  messages.length = 0;
+  assert.deepEqual([(await seen()).asks, wants('local')], [false, null]);
+  assert.equal(messages.filter(({ type }) => type === 'found').length, 1);
+  // (Not by a look begun before it refused.)
+  holding = deferred();
+  asked.length = 0;
+  const earlier = seen();
+  while (!asked.length) await tick();
+  heard('http://127.0.0.1:8080/v1/chat/completions', 401);
+  holding.resolve();
+  holding = null;
+  assert.equal((await earlier).asks, true);
+  await saveKey({ provider: 'local', key: 'right' });
+  heard('http://127.0.0.1:11434/v1/chat/completions', 401);
+  assert.match(wants('ollama'), /ollama signin/);
+  assert.equal(inWorker('foundState')().local.find((server) => server.id === 'ollama').asks, false);
+  heard('http://127.0.0.1:11434/v1/chat/completions', 200);
+  assert.equal(wants('ollama'), null);
+
+  // One address, one entry (as the list names it); its threads keep their provider.
+  const ids = (how = '') => Array.from(inWorker(`servers(${how})`), (server) => server.id);
+  const mine = { id: 'mine', display_name: 'Mine', base_url: 'http://localhost:8080/v1', models: ['a'], default_model: 'a' };
+  listOf(builtin, mine);
+  assert.deepEqual([ids(), ids('{ covered: true }')], [['ollama', 'lmstudio', 'mine'], ['ollama', 'lmstudio', 'local', 'mine']]);
+  listedBy.length = 0;
+  await look({ providers: ['local', 'mine'] });
+  assert.deepEqual(listedBy, [], 'the covered one is not asked as a provider; the other has no key');
+  // That one takes a key: a provider like any other (its own list gives its models, and it is
+  // no server found, which takes none), looked at with its key for which models it has now.
+  // Others than its list had: the list is asked for again, once.
+  let given = null;
+  let lists = ['a'];
+  engine.setClient({
+    setFound: (what) => { given = what; return context.catalogNow; },
+    async listModels(provider) { listedBy.push(provider); return { body: { data: lists.map((id) => ({ id })) }, contract: 'openai-chat-completions' }; },
+  });
+  // (Keys go by origin: this one's is localhost's.)
+  const there = context.fetch;
+  context.fetch = (url, init) => there(String(url).replace('//localhost:', '//127.0.0.1:'), init);
+  await saveKey({ provider: 'mine', key: 'right' });
+  while (!listedBy.length) await tick();
+  await inWorker('looking');
+  assert.deepEqual(listedBy, ['mine'], 'its list asked for with the key just saved');
+  const mineNow = async () => (await look({ local: ['mine'] })).found.local.find((server) => server.id === 'mine');
+  lists = ['loaded'];
+  listedBy.length = 0;
+  asked.length = 0;
+  const other = await mineNow();
+  assert.deepEqual([other.takesKey, other.running, Array.from(other.names), other.asks], [true, true, ['loaded'], false]);
+  assert.ok(asked.length && asked.every(({ authorization }) => authorization === 'Bearer right'));
+  assert.deepEqual(listedBy, ['mine']);
+  assert.deepEqual([JSON.stringify(given.models.mine), given.local.some((server) => server.id === 'mine')], ['[{"id":"loaded"}]', false]);
+  await mineNow();
+  assert.deepEqual(listedBy, ['mine'], 'the same models: its list is not asked for again');
+  // The efforts its model takes go with its list (which names none), and with its restart.
+  for (const levels of [['low', 'high', 'xhigh'], ['low', 'high']]) {
+    caps = { reasoning_effort_levels: levels, reasoning_effort_rejected: ['minimal', 'medium', 'max'] };
+    await mineNow();
+    assert.equal(JSON.stringify(given.models.mine), JSON.stringify([{ id: 'loaded', effort_levels: levels }]));
+  }
+  assert.deepEqual(listedBy, ['mine']);
+  // Not running, it is said to be that, by its name (not that Chrome may keep Spindle from it).
+  context.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  for (const host of ['localhost', '127.0.0.1']) {
+    await assert.rejects(inWorker('reach')(`http://${host}:8080/v1/chat/completions`, { method: 'POST' }), /^Error: Mine is not running on this computer \(nothing answers at .*:8080\)\. Start Mine's server, then send again\.$/);
+  }
+  // A turn's failure says only that the connection failed: its note says this, until that
+  // server answers a message (a later failure is for something else).
+  const silentFrom = performance.now();
+  await assert.rejects(inWorker('reach')('http://localhost:8080/v1/chat/completions', { method: 'POST' }));
+  for (const provider of ['mine', 'local']) assert.match(note({ provider }, silentFrom), /^\n\nMine is not running on this computer .*, then press Retry\.$/);
+  assert.deepEqual([note({ provider: 'mine' }, performance.now() + 1), note({ provider: 'another' }, silentFrom)], ['', '']);
+  heard('http://localhost:8080/v1/chat/completions', 500);
+  assert.equal(note({ provider: 'mine' }, silentFrom), '');
+  context.fetch = there;
+  listOf(builtin, { ...mine, requires_api_key: false });
+  assert.deepEqual(ids(), ['ollama', 'lmstudio', 'mine']);
+  // Ollama's own look tells more than a keyless provider's there: it stays.
+  listOf(builtin, { ...mine, base_url: 'http://127.0.0.1:11434/v1', requires_api_key: false });
+  assert.deepEqual(ids(), ['ollama', 'lmstudio', 'local', 'mine']);
+  listOf(builtin, { ...mine, base_url: 'http://127.0.0.1:8081' });
+  assert.deepEqual(ids(), ['ollama', 'lmstudio', 'local', 'mine']);
+  listOf(builtin, { ...mine, base_url: 'http://192.168.1.5:8080' });
+  assert.deepEqual(ids(), ['ollama', 'lmstudio', 'local'], 'one on another computer is none of these');
+  // A known one's own id, with a key: that provider, once.
+  listOf({ ...builtin, requires_api_key: true });
+  assert.deepEqual(Array.from(inWorker('servers()'), ({ id, takesKey }) => [id, takesKey ?? false]), [['ollama', false], ['lmstudio', false], ['local', true]]);
+  inWorker('snapshot = snapshotWas; ownCatalog = null; found = null; foundRead = null; refusals.clear();');
+  records.delete('kv:found');
+  delete context.vault;
+  delete context.fetch;
+  console.log("ok a local server's key goes to it alone, at the address it was saved for; a look begun with the key before is done again; what it refuses a message for is told; one address is one entry; a provider there that takes a key is looked at too, its list asked for again when its models change");
+}
+
+console.log('review-regressions passed: the panel\'s first script in step with what it copies, waiting messages kept on disk (until their turn has taken them; restored at start, held, unless taken), a message stopped before its turn began coming back held, a message to a thread that takes none refused at once, the tab a question is about named and pinned, an allowed action held to the page, part or dialog the question showed (refused before acting once the tab reloaded, moved on or shows another dialog; Auto looks nothing up for one that sends nothing), a message coming back (Take back, rewind, a failed send) only into its own thread\'s box, an unreadable Before acting asking, a script\'s question withdrawn when its command ends, icon buttons named Send asked about, moves rolled back after a lost first request and a refusal only a new key gets (never after a lost answer), a move back waiting on its own export, a snapshot holding threads as they are when it answers, the host /v1 client (event stream parsing and resuming, commands sent again with their request ID, bundles in and out), connect PKCE and its state, moves to the host and back cut at every step (one live copy each time), operation races, Before acting (Full, Auto, Ask; allowed, refused, ended), the Dim theme (the old Dark shows Dim), site secret headers checked (names, values, HTTPS only) and named to the package without their values, a script\'s plain request (network on) refused for this computer and its local network, reset safety, early Stop, a message with files waiting for the turn to end, a turn stopped part way taking a reply (text alone) and Retry after a stopped step, gateway bounds/redirects (the extension store told as closed), IPv6, CDP body IDs, the debugging-bar veto kept (for tabs vetoed at once too, and for actions without the debugger), Before acting kept when site access is taken back, Return asked about as Enter, one action per tab, uncertain actions unknown (engine, its document and the background), the point before a message found by halving in a long thread (the same words sent before, a compaction after it; Rewind reading on past a rewind) with the engine answering meanwhile');

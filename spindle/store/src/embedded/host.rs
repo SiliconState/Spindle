@@ -794,12 +794,15 @@ impl Host {
         if self.running.is_some() {
             return Err("a turn is running; settings change between turns".into());
         }
-        // Budget and resend consent do not shape a frozen request, so either may change
-        // while a stopped turn waits for a model reply.
+        // Budget, resend consent and the step limit do not shape a frozen request, so any
+        // may change while a stopped turn waits for a model reply, or is paused at its
+        // step limit (Continue then goes by the limit as it is now).
         let control_only = {
             let mut now = self.settings()?;
             now.max_usd = settings.max_usd;
             now.resend_unknown = settings.resend_unknown;
+            now.max_steps = settings.max_steps;
+            now.show_thinking = settings.show_thinking;
             now.to_json()? == settings.to_json()?
         };
         if !control_only {
@@ -898,6 +901,7 @@ impl Host {
             model: &settings.model,
             session: &execution,
             http,
+            network: settings.network,
             budget,
         };
         let plan = match self.store.code_plan(
@@ -932,7 +936,8 @@ impl Host {
                     "body": prepared["body"], "headers": headers, "auth": auth, "key_slot": KEY_SLOT,
                     "claims": claims_json(&facts.claims)})
             } else if prepared["kind"] == "http" {
-                // `app_headers`: the grant's headers the app adds, by name.
+                // `app_headers`: the grant's headers the app adds, by name; `open`: no grant
+                // covers it (the session's commands have network), for the app's own rules.
                 let mut child = json!({"index": index, "kind": "http", "grant": prepared["grant"],
                     "method": prepared["method"],
                     "url": prepared["url"], "headers": prepared["headers"], "body": prepared["body"],
@@ -940,6 +945,9 @@ impl Host {
                     "max_response_bytes": prepared["max_response_bytes"]});
                 if let Some(added) = prepared.get("app_headers") {
                     child["app_headers"] = added.clone();
+                }
+                if prepared["open"] == true {
+                    child["open"] = json!(true);
                 }
                 child
             } else {
@@ -1139,10 +1147,7 @@ impl Host {
         let prior = crate::turn::restored(&snapshot.continuation).map_err(turn_error)?;
         match prior.control().phase() {
             Phase::Stopped(Stop::Complete) => Ok(()),
-            Phase::Stopped(stop) => Err(format!(
-                "the last turn stopped ({}); rewind to a target first (`targets`)",
-                driver::stop_text(stop)
-            )),
+            Phase::Stopped(stop) => Err(driver::stopped_first(stop, "")),
             _ => Err("a turn is still in progress; continue it first".into()),
         }
     }
@@ -1316,6 +1321,15 @@ impl Host {
             }
             need => self.advance(Some(need)),
         }
+    }
+
+    /// Compacts the history now, between turns, because the user asked
+    /// (`Driver::compact`): its summary is asked of the model as a turn's own is, and
+    /// the session rests again once it is committed (its stop reported as after a turn).
+    pub fn compact_history(&mut self) -> Result<Progress> {
+        self.begin("compact_history")?;
+        let need = self.driver.compact(&mut self.store)?;
+        self.advance(Some(need))
     }
 
     /// Sends an unresolved model request again, from the point before it.
@@ -1951,7 +1965,7 @@ impl Host {
                 }
                 let request = waiting.request();
                 let endpoint = request.identity().endpoint.clone();
-                if !attempt::endpoint_allowed(&endpoint) {
+                if !endpoint_allowed(&endpoint) {
                     return self.model_sent(
                         need,
                         Err(Error::Model(ModelError::Invalid)),
@@ -1960,11 +1974,17 @@ impl Host {
                         None,
                     );
                 }
+                // A chat server's reasoning is kept to be sent back where the request
+                // asked for thinking; anywhere else only where the thread's reader
+                // asked to see it (`Settings::show_thinking`).
+                let shown = self.settings().is_ok_and(|settings| settings.show_thinking);
                 let wire = match WireAttempt::new(
                     waiting,
                     crate::shape::captures_reasoning(request.body()),
                     false,
-                ) {
+                )
+                .map(|wire| wire.show_reasoning(shown))
+                {
                     Ok(wire) => wire,
                     Err(error) => {
                         return self.model_sent(need, Err(attempt_error(error)), false, None, None);
@@ -2246,13 +2266,14 @@ impl Host {
             Journaled::Fresh(journal) => journal,
             // Its compaction did not commit: the reply, counted when it came, serves.
             Journaled::Reused(reply) => {
-                return Some(SummaryPlan::Ready(driver::summary_text(&reply)));
+                return Some(SummaryPlan::Ready(driver::summary_text(
+                    &reply,
+                    dropped.room(),
+                )));
             }
             Journaled::Asked => return None,
         };
-        if self.queue.interrupt.load(Ordering::SeqCst)
-            || !attempt::endpoint_allowed(&route.endpoint)
-        {
+        if self.queue.interrupt.load(Ordering::SeqCst) || !endpoint_allowed(&route.endpoint) {
             return None;
         }
         let facts = self
@@ -2348,6 +2369,11 @@ impl Host {
             journal,
             ..
         } = wait;
+        // A summary is waited on only for a compaction that takes one (`summary_plan`).
+        let room = match &need.compact.replacement {
+            CompactReplacement::Summary { dropped, .. } => Some(dropped.room()),
+            CompactReplacement::Ready(_) => None,
+        };
         let summary = reply.and_then(|reply| {
             self.store.summary_record(&journal, &reply);
             if let Some((input, output)) = driver::summary_usage(&reply) {
@@ -2362,7 +2388,7 @@ impl Host {
                     });
                 }
             }
-            driver::summary_text(&reply)
+            room.and_then(|room| driver::summary_text(&reply, room))
         });
         let next = self.summarized(need, joined, summary);
         self.resume_loop(next)
@@ -4440,13 +4466,51 @@ impl Host {
 
     /// The session's spend (`usage`): the totals, by turn and by model, from the same
     /// ledger a native host keeps (calls counted here are undated).
-    pub fn usage(&self) -> Result<Value> {
+    pub fn usage(&mut self) -> Result<Value> {
         let report = self.facts.spent(&self.store, true)?;
         let mut value = report.totals_json();
         let full = report.to_json();
         value["turns"] = full["turns"].clone();
         value["models"] = full["models"].clone();
+        value["context"] = self.context(&report);
         Ok(value)
+    }
+
+    /// How full the session's context is (`usage`'s `context`). `tokens`: its last reply
+    /// with its request, as the provider counted them (null before one, where the
+    /// provider counts none, and once the history was compacted after that reply: the
+    /// count is then of what is no longer sent, until the next reply; a reply a rewind
+    /// left behind is not counted either, `spend::counted_reply`); `window`: the model's
+    /// own (null where the catalog does not say). `history` and `room`: the history's
+    /// bytes as its next request would carry them and the bytes it may reach before its
+    /// older turns are compacted (`Driver::history_fill`: the measure a compaction goes
+    /// by; null before the first turn). Nothing is estimated here.
+    fn context(&mut self, report: &crate::spend::UsageReport) -> Value {
+        let fill = self.driver.history_fill(&mut self.store).ok().flatten();
+        let counted = crate::spend::counted_reply(&mut self.view()).ok().flatten();
+        let tokens = counted
+            .and_then(|effect| {
+                report
+                    .calls
+                    .iter()
+                    .rev()
+                    .find(|call| call.kind == CallKind::Parent && call.key == effect)
+            })
+            .map(|call| {
+                let usage = call.usage;
+                usage.input + usage.cache_read + usage.cache_create + usage.output
+            })
+            .filter(|tokens| *tokens > 0);
+        let window = self.settings().ok().and_then(|settings| {
+            let route = self
+                .facts
+                .catalog
+                .route(&settings.provider, Some(&settings.model))
+                .ok()?;
+            crate::shape::window(&route)
+        });
+        json!({"tokens": tokens, "window": window,
+            "history": fill.map(|(history, _)| history), "room": fill.map(|(_, room)| room)})
     }
 
     /// What the session needs between turns (`wake` of its status and recovery): nothing
@@ -4779,6 +4843,15 @@ fn runner_of(label: &str) -> Option<[u8; 32]> {
         *byte = u8::from_str_radix(&hex[2 * index..2 * index + 2], 16).ok()?;
     }
     (crate::turn::runner_label(&helper) == label).then_some(helper)
+}
+
+/// Whether a model request may go to `endpoint`: the engine's rule (HTTPS, or HTTP to
+/// this computer: a literal loopback address, or `localhost`, the name provider lists
+/// give a server here, which a browser keeps there whatever a resolver says; `found`
+/// counts it as this computer too). The driver asks it before a request is reserved
+/// (`Env::endpoint_allowed`); the checks here are the last before a request leaves.
+fn endpoint_allowed(endpoint: &str) -> bool {
+    attempt::endpoint_allowed(endpoint)
 }
 
 fn attempt_error(error: AttemptError) -> Error {

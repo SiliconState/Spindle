@@ -5,9 +5,11 @@
 //! login store for each fresh send and never saved or printed.
 mod cli_control;
 mod cli_diff;
+mod cli_init;
 mod cli_ui;
 mod serve;
 
+use dext_core::turn::Stop;
 use dext_transcript::{Block, Message};
 use serde_json::{Value, json};
 use spindle_store::agent::{
@@ -31,17 +33,23 @@ Work in a session
   new --provider ID [--model M] [--import DIR] [--network] [--toolchain]
       [--source DIR]... [--isolation auto|required|off]
       [--effort default|off|low|medium|high|xhigh|max]
-      [--compaction model|digest] [--max-usd USD|none]
-      [--attach FILE[=PATH]]... PROMPT                  start a session and run it
+      [--compaction model|digest] [--max-usd USD|none] [--max-steps N|none]
+      [--show-thinking] [--attach FILE[=PATH]]... PROMPT
+                                                        start a session and run it
   say [--provider ID] [--model M] [--network|--no-network]
       [--toolchain|--no-toolchain] [--source DIR]...
       [--isolation auto|required|off] [--effort LEVEL]
-      [--compaction model|digest] [--max-usd USD|none]
+      [--compaction model|digest] [--max-usd USD|none] [--max-steps N|none]
+      [--show-thinking|--no-show-thinking]
       [--attach FILE[=PATH]]... PROMPT                  send the next prompt
-  continue [--max-usd USD|none] [--until unknown]       resume an interrupted run
+  continue [--max-usd USD|none] [--max-steps N|none] [--until unknown]
+                                                        resume an interrupted run
                                                         (--until unknown: stop at the first
                                                         unknown outcome, resending nothing)
   retry [--max-usd USD|none]                            re-run an interrupted model call
+  compact                                               compact the history now, between turns
+                                                        (a turn does it by itself when the
+                                                        history outgrows its room)
   rewind REVISION                                       go back to a target
   steer [--now] TEXT                                    give the turn another spindle process
                                                         runs a message, read at its next step
@@ -51,9 +59,11 @@ Work in a session
 
 Look (these also work while another process runs a turn)
   status                                                where the session stands
-  log [--last] [--revision N]                           the conversation (--last: only what
+  log [--last] [--revision N] [--full] [--check FILE]   the conversation (--last: only what
                                                         the model said last: a finished turn's
-                                                        answer)
+                                                        answer; --full: the thread whole, as
+                                                        Markdown that ends with its record;
+                                                        --check: whether FILE is that, unaltered)
   files [--revision N]                                  the workspace's files
   cat [--revision N] PATH                               one file
   diff [FROM [TO]] [--stat]                             what changed, as a patch for `git
@@ -69,6 +79,10 @@ Look (these also work while another process runs a turn)
   import-session FILE                                   continue a bundled session in DIR
 
 Hosts and tools
+  init [--service [SERVE OPTIONS]] [--force]            what a new install has and needs:
+                                                        the sandbox, providers, what to run
+                                                        next (--service: also writes a systemd
+                                                        user unit that runs `serve` for DIR)
   serve [--port 8790] [--origin https://HOST] [--dev-source DIR]
       [--access-team TEAM.cloudflareaccess.com --access-aud AUD]
       [--resume known|none]                             mobile web UI on loopback
@@ -106,7 +120,13 @@ Commands run in a bubblewrap sandbox where the host allows it. --isolation auto
 (default) runs them directly on the host, and says so, where it does not; required
 refuses instead; off never sandboxes (for hosts that isolate spindle themselves).
 --max-usd sets the thread's dollar budget (none: unlimited, the default): a model
-request whose worst case would pass it is not sent, and Continue sends it once raised."
+request whose worst case would pass it is not sent, and Continue sends it once raised.
+--max-steps sets the model requests one turn makes before it pauses (1000 unless set;
+none: it never pauses). Nothing fails at a pause: `continue` gives the turn as many
+again, or what --max-steps says then.
+--show-thinking keeps the reasoning a chat server streams with the thread, for
+`log --full` and clients to show, until --no-show-thinking (the default: none is kept
+beyond what a provider must be sent back, so the thread is no larger for it)."
 }
 
 /// One command's lines of `usage()` (its synopsis and description), or None.
@@ -262,11 +282,12 @@ fn global(args: Vec<String>) -> std::result::Result<Global, Exit> {
 }
 
 /// The commands `--json` applies to.
-const JSON_COMMANDS: [&str; 15] = [
+const JSON_COMMANDS: [&str; 16] = [
     "new",
     "say",
     "continue",
     "retry",
+    "compact",
     "rewind",
     "steer",
     "stop",
@@ -331,6 +352,10 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
     if command == "serve" {
         return serve::run(dir, args).map_err(Exit::from);
     }
+    if command == "init" {
+        let asked = cli_init::asked(args).map_err(bad)?;
+        return cli_init::run(dir, asked, &version(), serve::check_options).map_err(Exit::from);
+    }
     if (command == "api" || command == "code-receipts") && !args.is_empty() {
         return Err(bad(format!("`{command}` takes no arguments")));
     }
@@ -388,6 +413,10 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
             settings.effort = flags.effort.unwrap_or_default();
             settings.compaction = flags.compaction.unwrap_or_default();
             settings.max_usd = flags.max_usd.take().flatten();
+            if let Some(steps) = flags.max_steps.take() {
+                settings.max_steps = steps;
+            }
+            settings.show_thinking = flags.show_thinking.take().unwrap_or(false);
             agent::describe_effort(&settings.provider, &settings.model, settings.effort)?;
             let prompt = flags.prompt()?;
             if dir.join("store").exists() {
@@ -450,6 +479,8 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
             let toolchain = flags.toolchain.unwrap_or(settings.toolchain);
             let compaction = flags.compaction.unwrap_or(settings.compaction);
             let max_usd = flags.max_usd.take().unwrap_or(settings.max_usd);
+            let max_steps = flags.max_steps.take().unwrap_or(settings.max_steps);
+            let show_thinking = flags.show_thinking.take().unwrap_or(settings.show_thinking);
             // Another provider or model changes only that: the thread keeps its other
             // settings (an effort the new model does not take goes back to its default).
             let switched = flags.provider.is_some() || flags.model.is_some();
@@ -485,6 +516,8 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
             settings.toolchain = toolchain;
             settings.compaction = compaction;
             settings.max_usd = max_usd;
+            settings.max_steps = max_steps;
+            settings.show_thinking = show_thinking;
             if !flags.sources.is_empty() {
                 settings.sources = agent::sources(&flags.sources)?;
             }
@@ -515,6 +548,7 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
         }
         "continue" => {
             let budget = flags.max_usd.take();
+            let steps = flags.max_steps.take();
             let until = flags.until.take();
             if until.as_deref().is_some_and(|value| value != "unknown") {
                 return Err(bad("--until must be unknown"));
@@ -525,12 +559,27 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
             if let Some(max_usd) = budget {
                 session.set_budget(max_usd)?;
             }
+            // (Before it goes on: a turn paused at its limit continues under this one.)
+            if let Some(max_steps) = steps {
+                session.set_max_steps(max_steps)?;
+            }
             let listener = listen(&dir, &session);
             let outcome = if until.is_some() {
                 session.resume_until_unknown()
             } else {
                 session.resume()
             };
+            drop(listener);
+            let unsent = session.take_steering();
+            drop(session);
+            turn(outcome, &terminal, unsent)
+        }
+        "compact" => {
+            flags.none()?;
+            let terminal = Arc::new(Terminal::new(json));
+            let mut session = open(&dir, terminal.clone())?;
+            let listener = listen(&dir, &session);
+            let outcome = session.compact_history();
             drop(listener);
             let unsent = session.take_steering();
             drop(session);
@@ -662,6 +711,42 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
         }
         "log" => {
             flags.none()?;
+            // A transcript saved earlier, checked against the thread it says it is of.
+            if let Some(file) = &flags.check {
+                if flags.full || flags.last || flags.revision.is_some() {
+                    return Err(bad(
+                        "log --check FILE checks a saved transcript; it takes no other option",
+                    ));
+                }
+                let saved = std::fs::read_to_string(file)
+                    .map_err(|error| format!("cannot read {}: {error}", file.display()))?;
+                let checked = api::check_record_of(&dir, &saved)?;
+                if json {
+                    println!(
+                        "{}",
+                        pretty(&json!({"matches": checked.differs.is_none(),
+                            "revision": checked.revision, "line": checked.differs}))?
+                    );
+                }
+                return match checked.differs {
+                    None => {
+                        if !json {
+                            println!(
+                                "{} is this thread's whole transcript at revision {}.",
+                                file.display(),
+                                checked.revision
+                            );
+                        }
+                        Ok(())
+                    }
+                    Some(line) => Err(format!(
+                        "{} is not this thread's transcript at revision {}: it differs from line {line} on",
+                        file.display(),
+                        checked.revision
+                    )
+                    .into()),
+                };
+            }
             let (head, revision, history) = api::history_at(&dir, flags.revision)?;
             if flags.last {
                 let answer = last_answer(&history);
@@ -671,6 +756,20 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
                         pretty(&json!({"head": head, "revision": revision, "text": answer}))?
                     ),
                     false => println!("{}", shown(answer.as_deref().unwrap_or_default())),
+                }
+                return Ok(());
+            }
+            if flags.full {
+                // Everything, as a file to read and keep: thinking, each step's whole input
+                // and result, and what compactions folded away. Model-written, so to a
+                // terminal it goes as every other command shows such text; piped it is exact.
+                let text = api::transcript_of(&dir, None, flags.revision)?;
+                match json {
+                    true => println!("{}", pretty(&json!({"head": head, "text": text}))?),
+                    false => {
+                        use std::io::IsTerminal;
+                        print!("{}", patch_shown(&text, std::io::stdout().is_terminal()))
+                    }
                 }
                 return Ok(());
             }
@@ -746,9 +845,15 @@ fn run(args: Vec<String>) -> std::result::Result<(), Exit> {
             if flags.stat {
                 print!("{}", cli_diff::stat_lines(&patch.stats));
             } else {
-                print!("{}", patch.text);
+                use std::io::IsTerminal;
+                print!(
+                    "{}",
+                    patch_shown(&patch.text, std::io::stdout().is_terminal())
+                );
             }
             for (path, why) in &patch.skipped {
+                // (A name with control characters is one a patch cannot hold: `shown`.)
+                let path = shown(path);
                 match *why {
                     "binary" => eprintln!(
                         "spindle: {path} is binary, so not in the patch; `spindle cat {path} > FILE` copies it"
@@ -1023,6 +1128,9 @@ struct Flags {
     compaction: Option<agent::Compaction>,
     /// `--max-usd`: Some(None) clears the budget.
     max_usd: Option<Option<f64>>,
+    /// `--max-steps`: Some(None) is no pause.
+    max_steps: Option<Option<u32>>,
+    show_thinking: Option<bool>,
     attach: Vec<String>,
     prompt_file: Option<PathBuf>,
     from: Option<PathBuf>,
@@ -1036,6 +1144,8 @@ struct Flags {
     now: bool,
     stat: bool,
     last: bool,
+    full: bool,
+    check: Option<PathBuf>,
     words: Vec<String>,
 }
 
@@ -1053,6 +1163,8 @@ fn options_of(command: &str) -> &'static [&'static str] {
             "--effort",
             "--compaction",
             "--max-usd",
+            "--max-steps",
+            "--show-thinking",
             "--attach",
             "--prompt-file",
         ],
@@ -1068,13 +1180,16 @@ fn options_of(command: &str) -> &'static [&'static str] {
             "--effort",
             "--compaction",
             "--max-usd",
+            "--max-steps",
+            "--show-thinking",
+            "--no-show-thinking",
             "--attach",
             "--prompt-file",
         ],
-        "continue" => &["--max-usd", "--until"],
+        "continue" => &["--max-usd", "--max-steps", "--until"],
         "retry" => &["--max-usd"],
         "steer" => &["--now", "--prompt-file"],
-        "log" => &["--revision", "--last"],
+        "log" => &["--revision", "--last", "--full", "--check"],
         "files" | "cat" => &["--revision"],
         "diff" => &["--stat"],
         "export-session" => &["--keep"],
@@ -1124,6 +1239,8 @@ impl Flags {
                 "--no-network" => flags.network = Some(false),
                 "--toolchain" => flags.toolchain = Some(true),
                 "--no-toolchain" => flags.toolchain = Some(false),
+                "--show-thinking" => flags.show_thinking = Some(true),
+                "--no-show-thinking" => flags.show_thinking = Some(false),
                 "--source" => flags.sources.push(PathBuf::from(value("--source")?)),
                 "--isolation" => {
                     let mode = value("--isolation")?;
@@ -1164,6 +1281,19 @@ impl Flags {
                         ),
                     });
                 }
+                "--max-steps" => {
+                    let raw = value("--max-steps")?;
+                    flags.max_steps = Some(match raw.as_str() {
+                        "none" | "off" | "unlimited" | "0" => None,
+                        _ => Some(raw.parse::<u32>().ok().filter(|steps| *steps > 0).ok_or_else(
+                            || {
+                                bad(format!(
+                                    "--max-steps must be a whole number of model requests such as 1000, or none, not `{raw}`"
+                                ))
+                            },
+                        )?),
+                    });
+                }
                 "--attach" => flags.attach.push(value("--attach")?),
                 "--prompt-file" => flags.prompt_file = Some(PathBuf::from(value("--prompt-file")?)),
                 "--from" => flags.from = Some(PathBuf::from(value("--from")?)),
@@ -1182,6 +1312,8 @@ impl Flags {
                 "--now" => flags.now = true,
                 "--stat" => flags.stat = true,
                 "--last" => flags.last = true,
+                "--full" => flags.full = true,
+                "--check" => flags.check = Some(PathBuf::from(value("--check")?)),
                 _ => unreachable!("every allowed option is handled"),
             }
         }
@@ -1259,7 +1391,7 @@ impl Flags {
 }
 
 /// Every option some command takes (`options_of`).
-const KNOWN: [&str; 28] = [
+const KNOWN: [&str; 33] = [
     "--provider",
     "--model",
     "--import",
@@ -1267,11 +1399,14 @@ const KNOWN: [&str; 28] = [
     "--no-network",
     "--toolchain",
     "--no-toolchain",
+    "--show-thinking",
+    "--no-show-thinking",
     "--source",
     "--isolation",
     "--effort",
     "--compaction",
     "--max-usd",
+    "--max-steps",
     "--attach",
     "--prompt-file",
     "--from",
@@ -1280,6 +1415,8 @@ const KNOWN: [&str; 28] = [
     "--session",
     "--until",
     "--revision",
+    "--full",
+    "--check",
     "--force",
     "--keep",
     "--now",
@@ -1416,6 +1553,10 @@ impl Observer for Terminal {
     fn event(&self, event: Event<'_>) {
         match event {
             Event::Prompt { text: prompt } => self.line(format!("> {}", shown(&prompt_shown(prompt)))),
+            Event::Compacting { before } => self.line(format!(
+                "(compacting earlier history, {} KiB: the model is writing a summary)",
+                before / 1024
+            )),
             Event::Compacted { before, after, cleared } => self.line(format!(
                 "({} earlier history: {} KiB -> {} KiB)",
                 if cleared { "cleared long tool results from" } else { "compacted" },
@@ -1429,6 +1570,8 @@ impl Observer for Terminal {
             } => self.line(format!("... {} / {} (step {})", provider, model, step)),
             Event::ModelDelta { text } => self.raw(shown(text).as_bytes()),
             Event::ModelTextWithdrawn => self.raw(b"\n(the provider withdrew the text above)"),
+            // A turn's printout is what it said and did; `log --full` has its thinking.
+            Event::ModelThought { .. } => {}
             Event::ModelText { text } => self.line(format!("{}", shown(text.trim_end()))),
             Event::Usage { input, output } => {
                 self.line(format!("    [tokens in {} out {}]", input, output))
@@ -1536,6 +1679,11 @@ impl Observer for Terminal {
                     self.line("Next: `spindle say \"...\"`, `spindle files`, or `spindle targets`.");
                 } else if reason.contains("step limit") {
                     self.line("Run `spindle continue` for another step budget, or rewind with `spindle targets`.");
+                } else if [Stop::RecoveryBudget, Stop::ContentFilter]
+                    .into_iter()
+                    .any(|stop| reason == agent::stop_text(stop))
+                {
+                    self.line("Run `spindle retry` to ask again from before those replies, or rewind with `spindle targets`.");
                 } else {
                     self.line("Rewind to an earlier point with `spindle targets` and `spindle rewind`.");
                 }
@@ -1595,9 +1743,7 @@ impl Observer for Terminal {
             Event::NothingToContinue => {
                 self.line("Nothing to continue: the last turn has finished.")
             }
-            Event::Extended { steps } => {
-                self.line(format!("Continuing past the step limit with {steps} more steps."))
-            }
+            Event::Extended { steps } => self.line(format!("{}.", spindle_store::driver::extended_words(steps))),
             Event::SettingsApplied { text } => self.line(format!("{}", shown(text))),
             _ => {}
         }
@@ -1798,6 +1944,18 @@ fn shown(text: &str) -> std::borrow::Cow<'_, str> {
         }
     }
     out.into()
+}
+
+/// A patch as `spindle diff` writes it. To a terminal, as every other command shows
+/// model-written text (`shown`): the files' own bytes are in a patch, and an escape
+/// sequence among them could take lines off the screen that `git apply` would then
+/// apply unread, or set the clipboard. Piped or redirected it is exact: a patch is made
+/// to be applied, and what the terminal showed written out is what a file there holds.
+fn patch_shown(patch: &str, terminal: bool) -> std::borrow::Cow<'_, str> {
+    match terminal {
+        true => shown(patch),
+        false => patch.into(),
+    }
 }
 
 fn shorten(text: &str, lines: usize) -> String {
@@ -2254,6 +2412,29 @@ fn prompt_shown(text: &str) -> std::borrow::Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
+    /// A file's bytes are in its patch. Shown on a terminal, an escape sequence among
+    /// them (cursor up and erase the line, which would hide the line above from the
+    /// reader; OSC 52, which sets the clipboard) is written out; piped, the patch is
+    /// exact, so it applies.
+    #[test]
+    fn a_patch_shown_on_a_terminal_writes_out_escape_sequences_and_a_piped_one_is_exact() {
+        let patch = "--- a/run.sh\n+++ b/run.sh\n@@ -1 +1,2 @@\n ls\n+rm -rf ~\u{1b}[1A\u{1b}[2K\u{1b}]52;c;eA==\u{7}\r\n\ttabbed\n";
+        let shown = super::patch_shown(patch, true);
+        assert!(
+            !shown
+                .chars()
+                .any(|c| c.is_control() && c != '\n' && c != '\t')
+        );
+        assert!(
+            shown.contains("+rm -rf ~\\u{1b}[1A\\u{1b}[2K\\u{1b}]52;c;eA==\\u{7}\\r\n\ttabbed\n")
+        );
+        assert_eq!(shown.lines().count(), patch.lines().count());
+        assert_eq!(super::patch_shown(patch, false), patch);
+        // One with nothing to write out is the same either way.
+        let plain = "--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n";
+        assert_eq!(super::patch_shown(plain, true), plain);
+    }
+
     #[test]
     fn global_options_are_taken_wherever_they_stand_before_a_double_dash() {
         let args = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();

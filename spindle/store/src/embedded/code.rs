@@ -35,6 +35,9 @@ pub(crate) struct Bridge<'a> {
     pub session: &'a str,
     /// The app's HTTP grants (a code policy's `http` list).
     pub http: &'a Value,
+    /// The session's commands have network: a request no grant covers goes as a plain
+    /// one (`code_http::prepare_with`), for the app to send by its own rules.
+    pub network: bool,
     /// The session's budget and what it (and its task tree) spent, when it has one.
     pub budget: Option<(f64, f64)>,
 }
@@ -107,10 +110,22 @@ impl CodeHost for Bridge<'_> {
                 // Checked and frozen as native code mode does; the app sends it, with
                 // the most of its body the grant brings back and the headers it adds
                 // (named here; their values never reach the package).
-                let mut prepared = crate::code_http::prepare(self.http, input)?;
+                let mut prepared = crate::code_http::prepare_with(self.http, input, self.network)
+                    .map_err(|refused| {
+                        // No grant covers it, and the session has no network: say what would.
+                        if crate::code_http::ungranted(&refused) {
+                            format!("{refused}; with the session's network on, it may go as a plain request (as the app allows)")
+                        } else {
+                            refused
+                        }
+                    })?;
                 let grant = prepared["grant"].as_str().unwrap_or_default().to_string();
-                prepared["max_response_bytes"] =
-                    json!(crate::code_http::response_limit(self.http, &grant));
+                // A plain request has no grant to set its size: the most one may bring.
+                prepared["max_response_bytes"] = json!(if prepared["open"] == true {
+                    crate::code_http::MAX_RESPONSE
+                } else {
+                    crate::code_http::response_limit(self.http, &grant)
+                });
                 let added = crate::code_http::app_headers(self.http, &grant);
                 if !added.is_empty() {
                     prepared["app_headers"] = json!(added);

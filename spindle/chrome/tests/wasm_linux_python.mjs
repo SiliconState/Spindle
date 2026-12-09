@@ -96,6 +96,11 @@ assert.equal(pcre.code, 2, show(pcre));
 assert.match(pcre.output, /PCRE2 is not available in this build of ripgrep/, show(pcre));
 const start = await run('python3 -c pass');
 assert.ok(start.success, show(start));
+// The image's top directory is root's alone to change, whatever its own init does (the
+// runner sets it before a machine boots, ninep.mjs closeTop): a command saves nothing
+// beside the image's directories, where every thread's later commands would find it.
+const top = await run('stat -c "%a %U" /; touch /x 2>&1 | head -1; cp /bin/busybox /x 2>&1 | head -1; ls /x 2>/dev/null | wc -l');
+assert.match(top.output, /^755 root\n[^\n]*(denied|Read-only)[^\n]*\n[^\n]*(denied|Read-only)[^\n]*\n0\n$/, show(top));
 
 const script = `
 import asyncio, bz2, decimal, hashlib, json, os, socket, sqlite3, subprocess, sys, threading, zlib

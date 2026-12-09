@@ -57,6 +57,17 @@ export function ninepDevice(fs, tag) {
 const S_IFDIR = 0o040000;
 const S_IFREG = 0o100000;
 
+/** A root share's top directory as root's alone to change. v86 makes a filesystem's top
+ * open to all (and its uid 0), and an image's index (fs.json) says nothing of it: left so,
+ * a command could put files beside the image's own directories, outside the mounts that
+ * hold what a command writes to data (guest/src/agent.rs SCRATCH), where every thread's
+ * later commands would find them. The guest's init sets the same (guest/init); this is
+ * here so an image whose init does not is held to it too. */
+export function closeTop(fs) {
+  Object.assign(fs.inodes[0], { uid: 0, gid: 0, mode: S_IFDIR | 0o755 });
+  return fs;
+}
+
 /** A new filesystem (v86's) holding `entries`, as cpio.mjs takes them: {path, dir} |
  * {path, bytes, mode} | {path, link}, parents before what is in them; each root's, or
  * `uid`/`gid`'s. */

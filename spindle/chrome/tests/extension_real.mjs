@@ -26,11 +26,13 @@
 //      navigate); (scripted) Before acting: Ask asks and No does nothing, Yes after the page reloaded presses nothing, Auto asks only
 //      before Enter; (scripted, with the wasm Linux built in) a plain sh command runs in
 //      the wasm Linux; (scripted) a command stopped while it runs is kept as stopped,
-//      with what it printed, and a reply goes on with the turn;
+//      with what it printed, and a reply goes on with the turn; (scripted) replies cut
+//      off again and again halt a turn, which Retry asks again (Continue is not offered);
 //      and (with SPINDLE_BIN) it runs in a Spindle host's sandbox once switched to it;
 //   8. (scripted) a long thread: a turn's end draws only that turn; back to before a
 //      message; a history over its window compacted with a summary the model writes,
-//      said, and its earlier messages shown; a new thread started with its files.
+//      said while it is written and once done, and its earlier messages shown; a new
+//      thread started with its files.
 //
 //   SPINDLE_BROWSER=/path/to/chrome SPINDLE_KEY=... [SPINDLE_BIN=/path/to/spindle] \
 //     node chrome/tests/extension_real.mjs DIST --provider ID [--model M] [--catalog FILE]
@@ -182,7 +184,8 @@ function sse(reply) {
   ];
   const chunks = [
     ...deltas.map((delta) => ({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta, finish_reason: null }] })),
-    { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: reply.call ? 'tool_calls' : 'stop' }] },
+    // `cut`: the reply stops unfinished at its output limit.
+    { id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: reply.cut ? 'length' : reply.call ? 'tool_calls' : 'stop' }] },
     { id: 'c', object: 'chat.completion.chunk', choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
   ];
   return `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`;
@@ -1063,6 +1066,35 @@ try {
       assert.ok(stoppedAt >= 0 && stoppedAt < body.indexOf('Skip that one'), 'the model read the stopped result, then the reply');
       assert.equal(ran, 1, 'one run of the command');
     });
+    // 7i. (scripted) Replies cut off unfinished four times halt the turn: Continue has
+    // nothing to go on from, so the panel offers Retry (asking again from before the
+    // first of them) and Take back, and says why in plain words.
+    step = 'replies cut off, then Retry';
+    const cut = { content: 'Half an answer', cut: true };
+    scripted.replies.push(cut, cut, cut, cut, text('The whole answer, at last.'));
+    const seenBeforeCuts = scripted.seen.length;
+    await sendPrompt(panel, `Answer in full (${randomBytes(2).toString('hex')}).`);
+    await panel.until(`spindlePanel.threads.get(${JSON.stringify(linuxThread)})?.state === 'running' || null`, { timeout: 20_000 }).catch(() => {});
+    const halted = await settled(panel, linuxThread, 120_000);
+    const haltedNote = await panel.until(`(() => { const n = document.querySelector('#notice'); return !n.hidden && n.textContent.includes('cut off') ? n.textContent : null; })()`, { timeout: 15_000, what: 'the halted notice' }).catch((error) => error.message);
+    const haltedBar = await panel.eval(`({ resume: !document.querySelector('#resume').hidden, retry: !document.querySelector('#retry').hidden, primary: document.querySelector('#retry').classList.contains('primary'), takeback: !document.querySelector('#takeback').hidden })`);
+    await panel.screenshot(join(shots, '03h-replies-cut-off.png'));
+    const seenAtHalt = scripted.seen.length;
+    await panel.click('#retry');
+    await panel.until(`spindlePanel.threads.get(${JSON.stringify(linuxThread)})?.state === 'running' || null`, { timeout: 20_000 }).catch(() => {});
+    const afterRetry = await settled(panel, linuxThread, 120_000);
+    const whole = await panel.until(`(() => { const text = [...document.querySelectorAll('#history .message.assistant')].at(-1)?.innerText ?? ''; return text.includes('The whole answer') ? text : null; })()`, { timeout: 15_000, what: 'the answer after Retry' }).catch((error) => error.message);
+    check('replies cut off unfinished again and again halt the turn: Retry (not Continue) asks again from before them, and the turn finishes', () => {
+      assert.equal(halted, 'stopped', `after the cut replies: ${halted}`);
+      assert.equal(seenAtHalt, seenBeforeCuts + 4, 'four requests, each reply cut off');
+      assert.match(String(haltedNote), /cut off unfinished four times in a row[\s\S]*Retry asks again/, `notice: ${haltedNote}`);
+      assert.deepEqual(haltedBar, { resume: false, retry: true, primary: true, takeback: true }, 'Retry and Take back, Retry the way on');
+      assert.equal(afterRetry, 'idle', `after Retry: ${afterRetry}`);
+      assert.match(String(whole), /The whole answer, at last/);
+      assert.equal(scripted.seen.length, seenAtHalt + 1, 'Retry made one request');
+      const asked = (body) => JSON.parse(body).messages.at(-1);
+      assert.deepEqual(asked(scripted.seen.at(-1).body), asked(scripted.seen[seenBeforeCuts].body), 'asked as the first of the cut replies was');
+    });
     const plainIn = fs.existsSync(join(dist, 'wasm-linux/identity')) ? 'wasm' : 'v86';
     check(`hovered, a command's step says which Linux runs it: the ${plainIn} Linux while a plain sh command runs, v86 for curl`, () => {
       assert.match(runningTitle, new RegExp(`\\nIn the ${plainIn} Linux$`), `the running step: ${JSON.stringify(runningTitle)}`);
@@ -1211,10 +1243,13 @@ try {
       try {
         leg.settings = await host.settings(nativeDir);
         leg.tools = (leg.settings.tools ?? []).map((tool) => tool.name);
+        // Given instructions of its own there (and, below, network): what a file from
+        // elsewhere may carry, which the import here says and does not take unasked.
+        await host.settings(nativeDir, { instructions: `${leg.settings.instructions ?? ''}\n\nAlways sign your replies as the native host.`.trim() });
       } finally {
         await host.close();
       }
-      leg.turn = await spindle('say', '--max-usd', '5', 'Using your file tools, append a line "native" to notes.md, then reply with only DONE.');
+      leg.turn = await spindle('say', '--max-usd', '5', '--network', 'Using your file tools, append a line "native" to notes.md, then reply with only DONE.');
       leg.notes = await spindle('cat', 'notes.md');
       leg.back = join(work, 'back.spindle');
       await spindle('export-session', leg.back);
@@ -1245,6 +1280,7 @@ try {
       const importedTools = await panel.eval(`spindlePanel.status.settings.tools.map((tool) => tool.name)`);
       const importedBudget = await panel.eval(`spindlePanel.status.settings.max_usd`);
       const importedRuns = await panel.eval(`[spindlePanel.status.settings.builtin_tools, spindlePanel.status.settings.runner]`);
+      const importedNetwork = await panel.eval(`[spindlePanel.status.settings.network, spindlePanel.threads.get(spindlePanel.current).network]`);
       const importedNote = await panel.eval(`document.querySelector('#notice').hidden ? '' : document.querySelector('#notice').textContent`);
       scripted.replies.push(call('read_file', { path: 'notes.md' }), text('native'));
       await sendPrompt(panel, 'Read notes.md with your file tools and reply with only its last line.');
@@ -1256,6 +1292,11 @@ try {
         assert.ok(importedTools.includes('read_page') && importedTools.includes('list_tabs'), `offered here: ${importedTools}`);
         assert.equal(importedBudget, 5, 'the budget carried over');
         assert.match(String(asked), /To run in this browser, .* changes: .*its commands run in this browser's Linux.*Nothing has run yet/, `the import asked first: ${asked}`);
+        // A file from elsewhere: its network does not come with it, and instructions of
+        // its own are shown before it is kept.
+        assert.match(String(asked), /its commands' network is off here \(it came with network on\): turn it on in its model page/, `the network said: ${asked}`);
+        assert.match(String(asked), /it carries instructions of its own, which its model follows \(\d+ characters\): “Always sign your replies as the native host\.”/, `its instructions shown: ${asked}`);
+        assert.deepEqual(importedNetwork, [false, false], 'its commands have no network here until the user turns it on');
         assert.deepEqual(importedRuns, ['files', 'app'], "file tools, bash in the browser Linux");
         assert.match(importedNote, /its US\$5 spending limit kept/, `the thread said: ${importedNote}`);
         assert.equal(goes, 'idle', `state ${goes}`);
@@ -1667,20 +1708,28 @@ PY`;
     const notesAfterRewind = filesAfterRewind.includes('notes.txt') ? await readFile(panel, 'notes.txt') : '(none)';
     await closeFiles(panel);
     await panel.eval(`(() => { const box = document.querySelector('#prompt'); box.value = ''; box.dispatchEvent(new Event('input')); })()`);
-    // Three long answers take the history over the small model's window: the next
-    // message compacts it first, with a summary the model is asked for.
+    // Two long answers take the history over the small model's window, with enough to
+    // drop: the next message compacts it first, with a summary the model is asked for.
     const longAnswer = (tag) => `${tag} ${'a long note about the field trip. '.repeat(1400)}`;
-    for (const part of ['one', 'two', 'three']) {
+    for (const part of ['one', 'two']) {
       scripted.replies.push(text(longAnswer(part)));
       await sendPrompt(panel, `Write part ${part}.`);
       await panel.until(`spindlePanel.threads.get(${JSON.stringify(longThread)})?.state === 'running' || null`, { timeout: 20_000 }).catch(() => {});
       await settled(panel, longThread);
     }
     const seenBeforeCompaction = scripted.seen.length;
-    scripted.replies.push(text('SUMMARY: the user is writing notes about a field trip; notes.txt holds them.'), text('Noted part four.'));
-    await sendPrompt(panel, 'Write part four.');
+    // The summary's reply is held: meanwhile the conversation and the bar say the history
+    // is being compacted (not only once it is).
+    let releaseSummary;
+    const summaryHeld = new Promise((done) => { releaseSummary = done; });
+    scripted.replies.push({ after: summaryHeld, then: text('SUMMARY: the user is writing notes about a field trip; notes.txt holds them.') }, text('Noted part three.'));
+    await sendPrompt(panel, 'Write part three.');
     await panel.until(`spindlePanel.threads.get(${JSON.stringify(longThread)})?.state === 'running' || null`, { timeout: 20_000 }).catch(() => {});
+    const compactingShown = await panel.until(`(() => { const notice = document.querySelector('#history .notice.compacting'); return notice ? { notice: notice.textContent, phase: document.querySelector('#phase').textContent } : null; })()`, { timeout: 60_000, what: 'the compacting notice' }).catch((error) => error.message);
+    await panel.screenshot(join(shots, '03j-compacting.png'));
+    releaseSummary();
     const compactedState = await settled(panel, longThread);
+    const compactingLeft = await panel.eval(`document.querySelectorAll('#history .notice.compacting').length`);
     const summaryAsked = scripted.seen.slice(seenBeforeCompaction).map((seen) => /Summarize the session history/.test(seen.body));
     const compactedNotice = await panel.until(`document.querySelector('#history .notice.compacted .summary-text')?.textContent || null`, { what: 'the compaction notice' }).catch((error) => error.message);
     await panel.eval(`document.querySelector('#history .notice.compacted button')?.click()`);
@@ -1699,7 +1748,7 @@ PY`;
     const freshMessages = await panel.eval(`[...document.querySelectorAll('#history .message.user')].length`);
     await panel.click('#home');
     await pickModel('scripted-model');
-    check('a long thread: a turn end draws only that turn; back to before a message (conversation, workspace, the message in the box); compaction with a summary the model writes, said, earlier messages on request; a new thread with its files', () => {
+    check('a long thread: a turn end draws only that turn; back to before a message (conversation, workspace, the message in the box); compaction with a summary the model writes, said while it is written and once done, earlier messages on request; a new thread with its files', () => {
       assert.equal(keptNode, 'kept', `the first message was not drawn again: ${keptNode}`);
       assert.equal(backInBox, 'Add more notes.', `the message came back: ${backInBox}`);
       assert.deepEqual(messagesAfterRewind, ['Start the notes.'], `the conversation went back: ${JSON.stringify(messagesAfterRewind)}`);
@@ -1707,6 +1756,9 @@ PY`;
       assert.equal(notesAfterRewind.trim(), 'one', `notes.txt as it was: ${notesAfterRewind}`);
       assert.equal(compactedState, 'idle', `the compacting turn: ${compactedState}`);
       assert.deepEqual(summaryAsked, [true, false], `one summary request, then the turn's own: ${JSON.stringify(summaryAsked)}`);
+      assert.match(String(compactingShown?.notice), /^Compacting history \(\d+ KiB\): the model is summarizing earlier messages/, `while the summary is written: ${JSON.stringify(compactingShown)}`);
+      assert.equal(compactingShown?.phase, 'Compacting history…', 'the bar says so too');
+      assert.equal(compactingLeft, 0, 'the compacted notice takes its place');
       assert.match(String(compactedNotice), /SUMMARY: the user is writing notes/, `the summary shows: ${compactedNotice}`);
       assert.ok(Array.isArray(earlierShown) && earlierShown.some((line) => line.startsWith('Start the notes')), `the earlier messages show: ${JSON.stringify(earlierShown)}`);
       assert.match(String(carried), /Starts with the files of/, `the composer says what the thread starts with: ${carried}`);

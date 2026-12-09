@@ -307,3 +307,115 @@ export function onThisComputer(url) {
   } catch {}
   return hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d+){3}$/.test(hostname ?? '');
 }
+
+/** Whether `hostname` (as URL gives it) names this computer or a local network: by
+ * address, or by a name only a local network gives (no dot, or a local suffix). */
+export function localName(hostname) {
+  let name = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
+  if (!name.includes('.') && !name.includes(':')) return true;
+  if (/(^|\.)(localhost|local|internal|lan|localdomain|home\.arpa)$/.test(name)) return true;
+  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
+  if (v4) return localV4(Number(v4[1]), Number(v4[2]));
+  if (name.includes(':')) {
+    // As URL writes it (a lookup's answer may spell `::1` as `0:0:0:0:0:0:0:1`); what is
+    // no address at all counts as local.
+    try {
+      name = new URL(`http://[${name}]/`).hostname.slice(1, -1);
+    } catch {
+      return true;
+    }
+    // NAT64 (64:ff9b::/96) reaches the IPv4 address in its last 32 bits, as URL writes
+    // it (`64:ff9b::a00:1`); 64:ff9b:1::/48 is only ever a local network's.
+    const nat64 = /^64:ff9b::(?:([0-9a-f]{1,4}):)?[0-9a-f]{0,4}$/.exec(name);
+    if (nat64) {
+      const high = parseInt(nat64[1] ?? '0', 16);
+      return localV4(high >> 8, high & 0xff);
+    }
+    // Unique local (fc00::/7), link and the old site-local (fe80::/10, fec0::/10), multicast.
+    return name.startsWith('::') || /^f[cd]/.test(name) || /^fe[89a-f]/.test(name) || name.startsWith('ff') || /^64:ff9b:1:/.test(name);
+  }
+  return false;
+}
+
+/** Whether an IPv4 address starting `a.b` is this computer's or a local network's (or
+ * none to reach: unspecified, multicast, reserved, benchmarking). */
+function localV4(a, b) {
+  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+    || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19));
+}
+
+/** Whether two addresses on this computer are one server's: the same port, by whichever
+ * name (localhost, a loopback address). */
+export function sameServer(a, b) {
+  if (!onThisComputer(a) || !onThisComputer(b)) return false;
+  const [one, other] = [new URL(a), new URL(b)];
+  return one.protocol === other.protocol && one.port === other.port;
+}
+
+/** Whether `server` (as the engine last looked at it) has model `name`: false only where
+ * it just listed every model it has (`names`), and this is none of them: llama.cpp would
+ * answer as whatever model it runs now; Ollama lists all it has but those of its cloud,
+ * which it takes by name (and `NAME` is its `NAME:latest`). Another server may take a name
+ * it does not list. */
+export function hasModel(server, name) {
+  const names = server?.names;
+  if (!name || !server?.running || server.error || !names?.length) return true;
+  const wanted = name.toLowerCase();
+  const listed = new Set(names.map((one) => one.toLowerCase()));
+  if (listed.has(wanted)) return true;
+  return server.id === 'ollama' && (/[:-]cloud$/.test(wanted) || listed.has(`${wanted}:latest`));
+}
+
+// ---- Lines of a page's text that a tool's `find` matches --------------------------------
+
+/** `find` as a regular expression, when it is written as one (`/pattern/flags`, case
+ * insensitive unless its flags say) and Chrome takes it; else null (it is looked for as
+ * words). Without `g` and `y`: with them a test would begin where the last one ended. */
+export function patternOf(find) {
+  const pattern = /^\/(.+)\/([a-z]*)$/s.exec(String(find ?? ''));
+  if (!pattern) return null;
+  try {
+    const flags = pattern[2].replace(/[gy]/g, '');
+    return new RegExp(pattern[1], flags.includes('i') ? flags : `${flags}i`);
+  } catch {
+    return null;
+  }
+}
+
+/** The lines of `text` that `find` matches (a regular expression, else its words, case
+ * insensitive), each with the line before and after it (runs apart marked by a lone
+ * ellipsis), within `limit` characters. */
+export function matchingLines(text, find, limit) {
+  const regexp = patternOf(find);
+  const needle = String(find ?? '').toLowerCase();
+  const matches = regexp ? (line) => regexp.test(line) : (line) => line.toLowerCase().includes(needle);
+  const lines = text.split('\n');
+  const hits = [];
+  lines.forEach((line, at) => { if (line.trim() && matches(line)) hits.push(at); });
+  if (!hits.length) return `[no line matches ${JSON.stringify(String(find))}]`;
+  const keep = new Set();
+  for (const at of hits) for (const near of [at - 1, at, at + 1]) if (near >= 0 && near < lines.length && lines[near].trim()) keep.add(near);
+  const out = [];
+  let last = -2;
+  let size = 0;
+  for (const at of [...keep].sort((a, b) => a - b)) {
+    if (at !== last + 1 && out.length) out.push('…');
+    size += lines[at].length + 1;
+    if (size > limit) {
+      out.push(`[more matches past ${limit} characters: ask with a larger max_chars, or a narrower find]`);
+      break;
+    }
+    out.push(lines[at]);
+    last = at;
+  }
+  return `[${hits.length} matching line${hits.length === 1 ? '' : 's'}, each with its neighbours]\n${out.join('\n')}`;
+}
+
+/** How long a pattern may take over one text before its worker is ended. */
+export const FIND_MS = 2000;
+/** The name of the worker that runs a pattern (this module, started by the engine's
+ * `find`): it answers one search and is ended. */
+export const FIND_WORKER = 'spindle-find';
+if (typeof DedicatedWorkerGlobalScope !== 'undefined' && self instanceof DedicatedWorkerGlobalScope && self.name === FIND_WORKER) {
+  self.onmessage = ({ data }) => self.postMessage(matchingLines(data.text, data.find, data.limit));
+}

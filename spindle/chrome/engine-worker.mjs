@@ -14,14 +14,14 @@ import { linuxRunner } from './linux-runner.mjs';
 import './linux-route.mjs';
 import './linux-workspace.mjs';
 import './linux-frames.mjs';
-import { storeRefusal } from './linux-net.mjs';
+import { local, resolvesLocal, storeRefusal } from './linux-net.mjs';
 import { openOpfsPool } from './clients/opfs.mjs';
 import { titleFrom } from './text.js';
-import { ASKING_NAMES, BROWSER, PAGE_TOOLS, UPLOAD, actionText, confirmMode, sends, typedInput, uncertain } from './page-tools.mjs';
+import { ASKING_NAMES, BROWSER, PAGE_TOOLS, UPLOAD, actionText, confirmMode, policed, sends, typedInput, uncertain } from './page-tools.mjs';
 import { kindOf, typeOf } from './page.mjs';
-import { CHANNEL, keepsSecrets, keysOf, read, remove, removeDurably, merge, shownPicture, update, valuesOf, write, writeDurably, writeTogether, REQUESTS, answersFor, has, keysWith } from './shared.mjs';
+import { CHANNEL, FIND_MS, FIND_WORKER, keepsSecrets, keysOf, read, remove, removeDurably, merge, shownPicture, update, valuesOf, write, writeDurably, writeTogether, REQUESTS, answersFor, has, keysWith } from './shared.mjs';
 import { endedText, exchange, flowOf, planSignIn, refreshed, revoke } from './signin.mjs';
-import { SERVERS, lookAt, notRunning as serverNotRunning, onThisComputer, readListing } from './models.mjs';
+import { SERVERS, asItRan, keyAsked, lookAt, notRunning as serverNotRunning, onThisComputer, readListing, sameServer, withEfforts } from './models.mjs';
 import * as vault from './vault.mjs';
 
 /** Free pool slots kept before work that may add files (a thread holds a few, and each
@@ -71,6 +71,20 @@ let renewal = null;
 let renewing = null;
 /** Requests being answered now (none may be when an instance is renewed). */
 let answering = 0;
+/** Runs `work` on the engine as a request being answered is: no instance is renewed
+ * under it. For what calls the engine with no thread's session open and no panel's
+ * request behind it (a step of a thread's move, a look for models): an idle renewal
+ * between two of their calls closed the client they held. */
+async function engaged(work) {
+  // (One under way is waited for, as a request waits: it closes the client it began on.)
+  while (renewing) await renewing.catch(() => {});
+  answering += 1;
+  try {
+    return await work();
+  } finally {
+    answering -= 1;
+  }
+}
 /** The remote runner connected (kept over a renewal: its token stays in memory, so a
  * locked vault need not be opened again). */
 let remote = null;
@@ -129,6 +143,9 @@ let hostChanges = Promise.resolve();
 const moving = new Set();
 /** Thread id -> its running turn. */
 const running = new Map();
+/** Thread id -> the bytes of history its running turn is compacting now (its model
+ * writing the summary): a panel opened meanwhile says so (`open`). */
+const compactingNow = new Map();
 /** Thread id -> how many operations are using its session now. */
 const using = new Map();
 /** Thread id -> the message (with files) sent while its turn ran: a running turn takes
@@ -279,7 +296,8 @@ const GUIDE_START = [
   'need over many separate tool calls.',
   'What you make for the user (pages, apps, reports, pictures) goes in the workspace as files: each shows in the',
 ];
-const LINUX_GUIDE = [
+/** The guide as it read before `spindle http` reached any public site with network on. */
+const GUIDE_BEFORE_OPEN = [
   ...GUIDE_START,
   'conversation, where the user reads, opens and downloads it; with page tools on, navigate to /workspace/NAME opens',
   'one in a tab for them.',
@@ -347,21 +365,29 @@ const EARLIER_GUIDES = [[
   'Prefer one script that loops, filters and aggregates (asking models or tools as it goes) and prints only what you',
   'need over many separate tool calls.',
 ].join(' ')];
-// The current guide as it read before it told the two Linuxes apart.
-EARLIER_GUIDES.push(LINUX_GUIDE.replace(SPEED_NOW, SPEED_BEFORE).replace(PACKAGES_NOW, PACKAGES_BEFORE));
+// The guide as it read before it told the two Linuxes apart.
+EARLIER_GUIDES.push(GUIDE_BEFORE_OPEN.replace(SPEED_NOW, SPEED_BEFORE).replace(PACKAGES_NOW, PACKAGES_BEFORE));
 // Every guide as it read before it said Spindle adds a site's secret header.
 const SITES_NOW = 'allowed (any other is refused, naming those allowed; a site the user saved with a secret header, such as a token, ' +
   'gets it from Spindle: never set that header or ask for its value); in Python';
 const SITES_BEFORE = 'allowed (any other is refused, naming those allowed); in Python';
-EARLIER_GUIDES.push(...[LINUX_GUIDE, ...EARLIER_GUIDES]
+EARLIER_GUIDES.push(...[GUIDE_BEFORE_OPEN, ...EARLIER_GUIDES]
   .filter((guide) => guide.includes(SITES_NOW))
   .map((guide) => guide.replace(SITES_NOW, SITES_BEFORE)));
 // Every guide as it read before its network sentence named precisely what is refused.
 const NETWORK_NOW = "cookies; the user's computer and local network addresses and names are refused);";
 const NETWORK_BEFORE = "cookies; nothing on the user's computer or local network);";
-EARLIER_GUIDES.push(...[LINUX_GUIDE, ...EARLIER_GUIDES]
+EARLIER_GUIDES.push(...[GUIDE_BEFORE_OPEN, ...EARLIER_GUIDES]
   .filter((guide) => guide.includes(NETWORK_NOW))
   .map((guide) => guide.replace(NETWORK_NOW, NETWORK_BEFORE)));
+// The guide now: with network on, `spindle http` reaches any public site, faster than
+// curl, and Python using it stays in the fast Linux.
+const OPEN_NOW = 'allowed and, with network on, any other public site (Chrome fetches it directly, faster than curl, and ' +
+  'Python that fetches with it rather than requests or urllib runs in the fast Linux; redirects are not followed; anything ' +
+  'else is refused, naming the sites allowed and what each allows; a site the user saved with a secret header, such as a ' +
+  'token, gets it from Spindle: never set that header or ask for its value); in Python';
+const LINUX_GUIDE = GUIDE_BEFORE_OPEN.replace(SITES_NOW, OPEN_NOW);
+EARLIER_GUIDES.push(GUIDE_BEFORE_OPEN);
 
 /** The user's standing instructions in a thread's, between these lines. */
 const STANDING_START = "[The user's standing instructions]";
@@ -403,7 +429,9 @@ function guided(instructions, on, standing, setup) {
  * call. Kept in its instructions, so they (and a provider's prompt cache) change only
  * when the user changes one of these. */
 async function setupOf(id, settings) {
-  const [thread, pages, sites] = await Promise.all([read('threads', id), read('kv', 'pages'), read('kv', 'sites')]);
+  const [thread, kept, sites, policy] = await Promise.all([read('threads', id), read('kv', 'pages'), read('kv', 'sites'), read('kv', 'policy').catch(() => null)]);
+  // (As an organisation's policy leaves them: `policed`.)
+  const pages = policed(kept, policy);
   const runner = thread?.runner ?? 'app';
   const reading = pages?.reading === true;
   const acting = reading && pages?.acting === true;
@@ -541,6 +569,13 @@ function unattached(text) {
   return { text: text.slice(0, found.index), paths: [...found[1].matchAll(/(.+?) \(\d+ bytes\)(?:, |$)/g)].map((match) => match[1]) };
 }
 
+/** Why a turn that did not finish takes no new message now, and the way on. One paused
+ * at its step limit did not fail: Continue goes on with it, and a message sent while it
+ * runs steers it. */
+const unfinished = (status) => (status?.stop === 'step_limit'
+  ? 'the last turn is paused at its step limit: press Continue, then send this while it runs (it steers the turn)'
+  : `the last turn did not finish${status?.stop_text ? ` (${status.stop_text})` : ''}: retry, continue or take it back first`);
+
 /** A thread's effort as its status says (older builds' threads: the default). */
 const effortOf = (status) => status.effort ?? status.settings?.effort ?? 'default';
 
@@ -600,7 +635,7 @@ function newId() {
 
 function makeClient(saved) {
   const made = new EmbeddedClient({
-    wasm: runtime.wasm, storage: 'opfs', pool: openPool, catalog: saved, credentials, grantHeaders, fetch: reach, runner: { app: linux },
+    wasm: runtime.wasm, storage: 'opfs', pool: openPool, catalog: saved, credentials, grantHeaders, openRequest, fetch: reach, runner: { app: linux },
   });
   for (const tool of PAGE_TOOLS) {
     // An action the user is asked about first may wait for them (APPROVAL_WAIT), after
@@ -616,7 +651,7 @@ function makeClient(saved) {
         const epoch = pageEpoch(call?.session, ownedByTask(call));
         const given = await prepared(tool.name, typedInput(tool, input), call);
         if (given.error != null) return { error: given.error };
-        return spilled(tool.name, await actOnPage(tool.name, given.input, call?.session, call?.signal, ownedByTask(call), epoch), call);
+        return spilled(tool.name, await actOnPage(tool.name, given.input, call?.session, call?.signal, taskOf(call), epoch), call);
       },
     });
   }
@@ -624,6 +659,9 @@ function makeClient(saved) {
     const id = idOf(dir);
     if (!id) return;
     if (event?.type === 'task') noteTask(id, event);
+    if (event?.type === 'compacting') compactingNow.set(id, event.before ?? 0);
+    else if (['compacted', 'model_step', 'stopped'].includes(event?.type)) compactingNow.delete(id);
+    noteCycle(id, event);
     send({ type: 'event', thread: id, event });
     // A background task that ended by itself, its thread otherwise idle: the thread's
     // store rests, and its session closes, as after any use.
@@ -741,21 +779,92 @@ function foundKept() {
   return foundRead;
 }
 
+/** When each server's key last changed here (a count, by server id): a look begun with
+ * the key before is done again. */
+const serverKeys = new Map();
+
+/** The key saved for `server`, for a look at it: `{key}`, `{locked: true}` while it cannot
+ * be read, or `{}` (none, or one saved for another address). */
+async function serverKey(server) {
+  try {
+    const held = await vault.secret(server.id);
+    return held?.kind === 'key' && (!held.origin || held.origin === originOf(server.base)) ? { key: held.key } : {};
+  } catch (error) {
+    return error?.kind === 'locked' ? { locked: true } : {};
+  }
+}
+
+/** Messages a server on this computer refused with 401, by server id: `{at, text, then}`,
+ * when, what it wants and what to do then, until it takes one or its key changes. */
+const refusals = new Map();
+
+/** The last message nothing on this computer answered, until something there answers one:
+ * `{url, at, text}`. */
+let unanswered = null;
+
+/** Notes what a server on this computer answered a message (`init`) sent to `url`. One
+ * that lists its models but refuses a message for want of a key is said to ask for one
+ * (its look cannot tell). Ollama takes no key itself: past its list, it refuses so only
+ * for a model of its cloud, while it is not signed in there. */
+function heardFrom(url, init, response) {
+  if (init?.method !== 'POST' || !onThisComputer(url)) return;
+  if (sameServer(unanswered?.url, url)) unanswered = null;
+  const server = servers().find((one) => sameServer(one.base, url));
+  if (!server) return;
+  const had = refusals.get(server.id)?.text;
+  if (response.status === 401) {
+    const sent = new Headers(init.headers).has('authorization');
+    const cloud = server.kind === 'ollama' && !found?.local?.[server.id]?.asks;
+    refusals.set(server.id, {
+      at: performance.now(),
+      text: cloud ? 'Ollama runs that model in its cloud, where it is not signed in: run `ollama signin` in a terminal.' : keyAsked(server, { sent }),
+      then: cloud ? 'Then press Retry.' : 'Set it in Settings, Providers, then press Retry.',
+    });
+  } else if (response.ok) refusals.delete(server.id);
+  if (had !== refusals.get(server.id)?.text) send({ type: 'found', found: foundState(), catalog });
+}
+
+/** Server `id`'s key changed (or went): a refusal before that says nothing of it now. */
+function serverKeyNow(id) {
+  serverKeys.set(id, (serverKeys.get(id) ?? 0) + 1);
+  if (refusals.delete(id)) send({ type: 'found', found: foundState(), catalog });
+}
+
+/** What to add to why a turn of thread `thread` begun at `began` failed: what a server on
+ * this computer that refused its message wants, or that none answered there. */
+function refusalNote(thread, began) {
+  const refused = refusals.get(thread?.provider);
+  if (refused?.at >= began) return `\n\n${refused.text} ${refused.then}`;
+  const base = catalog?.providers.find((p) => p.id === thread?.provider)?.base_url;
+  return unanswered?.at >= began && sameServer(unanswered.url, base) ? `\n\n${unanswered.text}` : '';
+}
+
 /** The servers looked for: Spindle's known ones (the catalog's llama.cpp at its own
- * address) and every other provider of the catalog on this computer that takes no key
- * (one that takes a key is a provider like any other: its list is asked with the key). */
-function servers() {
+ * address) and every other provider of the catalog on this computer. One that takes a key
+ * (`takesKey`) is a provider like any other, its row and its model list among theirs; it is
+ * looked at for what a list asked for once a day cannot tell: which models it has now.
+ * One address is one entry: where an imported providers.json names a provider of its own
+ * at a known one's, the known one is not looked for beside it (`covered` has it too: the
+ * threads on it keep their provider). Not where that one is asked as any server is and
+ * the known one as what it is (Ollama, LM Studio), which tells more of its models. */
+function servers({ covered = false } = {}) {
   const own = ownCatalog?.providers ?? [];
   const here = (profile) => profile.requires_api_key === false && onThisComputer(profile.base_url);
+  const known = new Set(SERVERS.map((server) => server.id));
   // A known server's id the catalog gives a provider elsewhere is that provider's.
   const list = SERVERS.flatMap((server) => {
     const mine = own.find((p) => p.id === server.id);
-    if (!mine) return [server];
-    return here(mine) ? [{ ...server, base: mine.base_url }] : [];
+    if (mine && !here(mine)) return [];
+    const base = mine?.base_url ?? server.base;
+    const instead = own.some((p) => !known.has(p.id) && sameServer(p.base_url, base) && (p.requires_api_key !== false || server.kind === 'openai'));
+    return instead && !covered ? [] : [{ ...server, base }];
   });
   for (const profile of own) {
-    if (list.some((server) => server.id === profile.id) || !here(profile)) continue;
-    list.push({ id: profile.id, name: profile.display_name, base: profile.base_url, kind: 'openai', start: `Start ${profile.display_name}'s server` });
+    if (!onThisComputer(profile.base_url) || (known.has(profile.id) && here(profile))) continue;
+    list.push({
+      id: profile.id, name: profile.display_name, base: profile.base_url, kind: 'openai', start: `Start ${profile.display_name}'s server`,
+      ...(!here(profile) && { takesKey: true }),
+    });
   }
   return list.slice(0, MOST_SERVERS);
 }
@@ -764,16 +873,18 @@ function servers() {
 async function applyFound() {
   const kept = await foundKept();
   const own = new Set((ownCatalog?.providers ?? []).map((p) => p.id));
-  const local = servers()
-    .filter((server) => kept.local[server.id]?.models?.length)
+  const local = servers({ covered: true })
+    .filter((server) => !server.takesKey && kept.local[server.id]?.models?.length)
     .map((server) => ({
       id: server.id,
       models: kept.local[server.id].models,
       ...(!own.has(server.id) && { name: server.name, base_url: `${server.base.replace(/\/+$/, '').replace(/\/v1$/, '')}/v1` }),
     }));
+  // (One on this computer that takes a key: its own list, and the efforts it was seen to take.)
+  const keyedHere = new Set(servers().filter((server) => server.takesKey).map((server) => server.id));
   const models = Object.fromEntries(Object.entries(kept.models)
     .filter(([id, entry]) => own.has(id) && entry?.list?.length)
-    .map(([id, entry]) => [id, entry.list]));
+    .map(([id, entry]) => [id, keyedHere.has(id) ? withEfforts(entry.list, kept.local[id]?.models) : entry.list]));
   // Nothing found, and nothing given to this client before: its catalog is the app's own.
   const some = local.length > 0 || Object.keys(models).length > 0;
   if (!some && !foundGiven) return;
@@ -798,7 +909,11 @@ function foundState() {
       const seen = kept.local[server.id];
       return {
         id: server.id, name: server.name, base: server.base, start: server.start ?? null, get: server.get ?? null,
-        running: seen?.running ?? null, models: seen?.models ?? [], warnings: seen?.warnings ?? [], error: seen?.error ?? null, refused: Boolean(seen?.refused),
+        running: seen?.running ?? null, ...(seen?.slow && { slow: true }), models: seen?.models ?? [], warnings: seen?.warnings ?? [], error: seen?.error ?? null, refused: Boolean(seen?.refused),
+        // What it wanted when it last refused a message (no key of Spindle's, Ollama).
+        wants: refusals.get(server.id)?.text ?? null,
+        asks: Boolean(seen?.asks || (server.kind !== 'ollama' && refusals.has(server.id))), names: seen?.names ?? null,
+        ...(server.takesKey && { takesKey: true }),
       };
     }),
   };
@@ -829,22 +944,68 @@ async function lookForModels({ local = false, providers = [], force = false } = 
   const kept = await foundKept();
   const was = JSON.stringify(kept);
   const now = Date.now();
+  const own = ownCatalog?.providers ?? [];
+  // (What a server wanted is not wanted any more: told, though nothing kept changed.)
+  let heard = false;
+  const askList = async (profile) => {
+    const { id } = profile;
+    try {
+      const { body, contract } = await client.listModels(id);
+      kept.models[id] = { at: now, tried: now, list: readListing(body, { contract, profile }) };
+    } catch (error) {
+      // The list had last (or the built-in one) stays; asked again in an hour.
+      kept.models[id] = { ...kept.models[id], tried: now, error: String(error?.message ?? error).slice(0, 300) };
+    }
+  };
   const work = [];
   if (local && (force || Array.isArray(local) || now - lookedLocal > LOOK_EVERY)) {
     if (local === true) lookedLocal = now;
     const wanted = servers().filter((server) => local === true || local.includes(server.id));
     work.push(...wanted.map(async (server) => {
-      const seen = await lookAt(server, fetch);
+      // (Its key changed meanwhile: looked at again with the one it has now.)
+      let seen;
+      let keyWas;
+      let held;
+      let began;
+      do {
+        keyWas = serverKeys.get(server.id);
+        held = await serverKey(server);
+        began = performance.now();
+        seen = await lookAt(server, fetch, held);
+      } while (keyWas !== serverKeys.get(server.id));
+      // llama.cpp asks for its key at a look as for a message: one it no longer asks for
+      // there (restarted without it) is not wanted any more.
+      if (seen.names && server.kind === 'openai' && !seen.asks && refusals.get(server.id)?.at < began) heard = refusals.delete(server.id);
       // Not running, or giving no model list: its models stay as they were last seen
-      // (threads on them keep their provider).
-      const listing = seen.running && !seen.error;
+      // (threads on them keep their provider). One that lists them, but asks for a key for
+      // the rest, lists them.
+      const listing = seen.running && (!seen.error || seen.models.length > 0);
+      const before = kept.local[server.id];
+      // The context each model ran with when last seen loaded (Ollama's own count, kept
+      // for the models listed): one unloaded since (Ollama lets an idle model go) is
+      // taken to run with it again, not with a guess of 32K, which would compact its
+      // threads' histories for a window it does not have.
+      const ran = Object.fromEntries(Object.entries({ ...before?.ran, ...seen.ran })
+        .filter(([name, tokens]) => Number.isSafeInteger(tokens) && tokens > 0
+          && (listing ? seen.models : before?.models ?? []).some((m) => m.id === name)));
+      const { models, warnings } = listing ? asItRan(server.id, seen, ran) : { models: before?.models ?? [], warnings: [] };
       kept.local[server.id] = {
         running: seen.running,
-        models: listing ? seen.models : kept.local[server.id]?.models ?? [],
-        warnings: listing ? seen.warnings : [],
+        ...(seen.slow && { slow: true }),
+        models,
+        warnings,
         error: seen.error,
         ...(seen.refused && { refused: true }),
+        ...(seen.asks && { asks: true }),
+        ...(seen.names && { names: seen.names }),
+        ...(Object.keys(ran).length && { ran }),
       };
+      // One that takes a key has its models from its own list: asked for anew where it has
+      // others now, so that its default is one of them.
+      const ids = (list) => JSON.stringify((list ?? []).map((m) => m.id).sort());
+      if (server.takesKey && held.key && seen.names && !seen.asks && ids(seen.models) !== ids(kept.models[server.id]?.list)) {
+        await askList(own.find((p) => p.id === server.id));
+      }
     }));
   }
   if (providers === 'stale' || providers.length) {
@@ -853,27 +1014,21 @@ async function lookForModels({ local = false, providers = [], force = false } = 
     const keys = await vaultState();
     const usable = (id) => !keys.locked && Boolean(keys.kinds?.[id]) && !keys.ended?.[id];
     const stale = (entry) => (entry?.error || now - (entry?.at ?? 0) > LIST_EVERY) && now - (entry?.tried ?? 0) > RETRY_EVERY;
-    const own = ownCatalog?.providers ?? [];
-    const listed = own.filter((p) => usable(p.id) && (providers === 'stale' ? stale(kept.models[p.id]) : providers.includes(p.id)));
-    work.push(...listed.map(async (profile) => {
-      const { id } = profile;
-      try {
-        const { body, contract } = await client.listModels(id);
-        kept.models[id] = { at: now, tried: now, list: readListing(body, { contract, profile }) };
-      } catch (error) {
-        // The list had last (or the built-in one) stays; asked again in an hour.
-        kept.models[id] = { ...kept.models[id], tried: now, error: String(error?.message ?? error).slice(0, 300) };
-      }
-    }));
+    // (A local server's models are what it is seen to have, above, whether or not a key is
+    // saved for it.)
+    const here = new Set(servers({ covered: true }).filter((server) => !server.takesKey).map((server) => server.id));
+    const listed = own.filter((p) => !here.has(p.id) && usable(p.id) && (providers === 'stale' ? stale(kept.models[p.id]) : providers.includes(p.id)));
+    work.push(...listed.map(askList));
   }
   await Promise.all(work);
   // Nothing new (the usual look): nothing written, given or told.
-  return JSON.stringify(kept) === was ? { found: foundState(), catalog } : foundChanged();
+  return JSON.stringify(kept) === was && !heard ? { found: foundState(), catalog } : foundChanged();
 }
 
-/** Looks after the look under way; panels hear of what it finds (`found`). */
+/** Looks after the look under way; panels hear of what it finds (`found`). The engine is
+ * held in use for it (`engaged`): a look asks it for each provider's list in turn. */
 function lookSoon(what) {
-  const next = looking.then(() => lookForModels(what));
+  const next = looking.then(() => engaged(() => lookForModels(what)));
   looking = next.catch((error) => console.warn('Spindle: looking for models:', error));
   return next;
 }
@@ -1122,6 +1277,28 @@ async function grantHeaders({ grant, url }) {
   return held.headers;
 }
 
+/** Whether a script's request no site covers may go (null), or why not. The package asks
+ * only in a thread whose commands have network, whose curl reaches the same public sites
+ * through the Linux's gateway: so the same ones, with no cookies and no redirect
+ * followed, and never this computer or its local network (by address, by a local name,
+ * or by where a public name leads). Chrome fetches it directly, without the emulated
+ * network's TCP between, and a script that uses it rather than a network module stays in
+ * the wasm Linux. */
+async function openRequest({ url }) {
+  let asked;
+  try {
+    asked = new URL(url);
+  } catch {
+    return `${url} is not an address`;
+  }
+  const store = storeRefusal(asked);
+  if (store) return store;
+  if (local(asked.hostname) || await resolvesLocal(asked.hostname)) {
+    return `${asked.host} is on this computer or its local network, which scripts do not reach (add it in Settings, Sites, to let them)`;
+  }
+  return null;
+}
+
 /** Header names a site's secret may not take: those Spindle sets, and those Chrome drops
  * from a script's request without a word. */
 const UNSENDABLE = new Set([
@@ -1217,14 +1394,20 @@ async function changeSites(add, name) {
 /** fetch, saying what to do when Chrome refuses a provider the extension may not reach. */
 async function reach(url, init) {
   try {
-    return await fetch(url, init);
+    const response = await fetch(url, init);
+    heardFrom(url, init, response);
+    return response;
   } catch (error) {
     if (init?.signal?.aborted) throw error;
     const store = storeRefusal(url);
     if (store) throw new Error(store);
     // A model server on this computer that is not running.
     const local = onThisComputer(url) ? serverNotRunning(url, servers()) : null;
-    if (local) throw new Error(local);
+    if (local) {
+      // (A turn's failure says only that the connection failed: `refusalNote` says this.)
+      if (init?.method === 'POST') unanswered = { url: String(url), at: performance.now(), text: serverNotRunning(url, servers(), 'press Retry') };
+      throw new Error(local);
+    }
     const { origin } = new URL(url);
     throw new Error(
       `the request to ${origin} did not go through (${error.message}); if Spindle may not reach ${origin} yet, ` +
@@ -1306,6 +1489,17 @@ async function uploadOf(paths, id, call) {
  * A thread's own turn ending or stopped leaves its background tasks' page tools be: the
  * package ends a task's call itself when it stops the task (`call.signal`). */
 const ownedByTask = (call) => String(call?.call ?? '').startsWith('tasks/') || String(call?.session ?? '').includes('#');
+/** Whose a page tool call is: false, its thread's turn's; else its task's path (`KEY`, or
+ * `KEY/KEY` for a task's task, from the call's name, `tasks/KEY/tasks/KEY/...`), or true
+ * for a task's whose name does not say which. Tabs it opens close by that one's steps
+ * (`noteCycle`). */
+function taskOf(call) {
+  if (!ownedByTask(call)) return false;
+  const parts = String(call?.call ?? '').split('/');
+  const path = [];
+  for (let at = 0; parts[at] === 'tasks' && parts[at + 1]; at += 2) path.push(parts[at + 1]);
+  return path.length ? path.join('/') : true;
+}
 
 /** Each thread's page tool generations: `all` moves on when every call of the thread
  * ends (deleted, moved, its host changed), `own` when its own turn's do (Stop, the turn's
@@ -1332,12 +1526,17 @@ function endedWhy(signal) {
 
 /** `allowed`: what the user was shown when asked before this action (null: not asked);
  * Chrome's side acts only while the tab still shows it. `signal`: ends the call (its
- * page action is cancelled, its outcome then unknown); `task`: a task's (`ownedByTask`). */
+ * page action is cancelled, its outcome then unknown); `task`: a task's (`taskOf`: its
+ * path, or true). */
 function pageTool(name, input, session, allowed = null, signal = null, task = false) {
   if (pageStopped(session, task)) return Promise.resolve({ error: 'the turn was stopped' });
   if (signal?.aborted) return Promise.resolve({ error: `${endedWhy(signal)} first, so it was not done` });
   const call = crypto.randomUUID();
-  if (task && OPENS_TABS.has(name)) tasksOpening.add(idOf(session?.split('#')[0] ?? ''));
+  const thread = idOf(session?.split('#')[0] ?? '');
+  // Whose steps its tabs close by: the thread's turn's (''), or its task's (unknown: none).
+  const path = task ? (typeof task === 'string' ? task : null) : '';
+  if (task && OPENS_TABS.has(name)) tasksOpening.add(thread);
+  if (path != null && OPENS_TABS.has(name)) tabbed.add(`${thread}:${path}`);
   return new Promise((resolve) => {
     const timer = setTimeout(() => {
       self.postMessage({ type: 'page_tool_cancel', call });
@@ -1350,11 +1549,15 @@ function pageTool(name, input, session, allowed = null, signal = null, task = fa
     toolCalls.set(call, Object.assign((answer) => {
       clearTimeout(timer);
       signal?.removeEventListener('abort', stop);
+      // Work done on a page (listing the tabs is none, and so is a call that failed, such
+      // as one naming a tab that is gone): this step of its opener moved on to it.
+      if (path != null && name !== 'list_tabs' && answer?.error == null) worked.add(`${thread}:${path}`);
       resolve(answer);
     }, { session, tool: name, task }));
     signal?.addEventListener('abort', stop, { once: true });
-    // Its thread: tabs the call opens are that thread's, closed when it is done (`tabsDone`).
-    self.postMessage({ type: 'page_tool', call, name, input, thread: idOf(session?.split('#')[0] ?? ''), task: Boolean(task), ...(allowed && { allowed }) });
+    // Its thread: tabs the call opens are that thread's, closed when it is done (`tabsDone`),
+    // or after a step of its opener (`path`) that does not use them (`noteCycle`).
+    self.postMessage({ type: 'page_tool', call, name, input, thread, task: Boolean(task), ...(path != null && { path }), ...(allowed && { allowed }) });
   });
 }
 
@@ -1366,7 +1569,51 @@ const tasksOpening = new Set();
 /** Thread `id`'s turn is done (or the thread deleted): the tabs Spindle opened for its
  * turns close (`tasks`: its background tasks' too). */
 function tabsDone(id, { tasks = false } = {}) {
+  for (const key of [...tabbed, ...steps.keys(), ...worked]) {
+    if (key === `${id}:` || (tasks && key.startsWith(`${id}:`))) {
+      tabbed.delete(key);
+      steps.delete(key);
+      worked.delete(key);
+    }
+  }
   self.postMessage({ type: 'tabs_done', thread: id, tasks });
+}
+
+/** Openers that may have opened tabs (`thread:path`, `path` '' for the thread's turn, or
+ * a task's), whose steps Chrome's side is told of (`noteCycle`); none told otherwise (a
+ * message there may wake its service worker). */
+const tabbed = new Set();
+/** The step each opener is at (`thread:path` -> its `model_step`'s count, which a turn's
+ * start and a Continue past the step limit count afresh). */
+const steps = new Map();
+/** Openers whose step under way worked on a page (a page tool's call answered without
+ * an error, list_tabs aside). */
+const worked = new Set();
+/** An event of thread `id`: a model step of its turn or of one of its tasks (a task's,
+ * and its tasks', events come wrapped, `{type: 'task', task, event}`) begins once the
+ * calls of the step before have ended. If that step worked on pages, Chrome's side closes
+ * the tabs that opener opened that it did not use (open, read, close, every cycle: moving
+ * on to other pages closes the ones left; a step spent in bash or files, or only
+ * thinking, or on calls that failed, closes none). The same step asked again (a retry)
+ * begins none; a turn's start (`prompt`) and a Continue past the step limit (`extended`)
+ * count steps afresh. */
+function noteCycle(id, event) {
+  const path = [];
+  let inner = event;
+  while (inner?.type === 'task' && typeof inner.task === 'string') {
+    path.push(inner.task);
+    inner = inner.event;
+  }
+  const key = `${id}:${path.join('/')}`;
+  if (inner?.type === 'prompt' || inner?.type === 'extended') {
+    steps.delete(key);
+    worked.delete(key);
+    return;
+  }
+  if (inner?.type !== 'model_step' || steps.get(key) === inner.step) return;
+  steps.set(key, inner.step);
+  if (!worked.delete(key)) return;
+  if (tabbed.has(key)) self.postMessage({ type: 'cycle', thread: id, path: path.join('/') });
 }
 
 /** Whether a background task is still at work, as its row says: here `pending`; a
@@ -1447,7 +1694,9 @@ async function beforeActing(name, input, session, signal, asked = {}) {
   // The user's choice, read from storage: one that cannot be read asks (never acts
   // unasked on a choice it could not see).
   const kept = await read('kv', 'pages').then((value) => ({ value }), () => null);
-  const mode = kept ? confirmMode(kept.value) : 'ask';
+  // An organisation's policy may ask for more than the user chose (`policed`; the service
+  // worker keeps it here and holds to it too).
+  const mode = kept ? confirmMode(policed(kept.value, await read('kv', 'policy').catch(() => null))) : 'ask';
   if (epoch !== pageEpoch(session, task) || pageStopped(session, task)) return 'the turn ended or was stopped, so it was not done';
   if (mode === 'full') return null;
   // Under Auto, an action that sends nothing goes ahead unasked, nothing looked up (what
@@ -1455,14 +1704,19 @@ async function beforeActing(name, input, session, signal, asked = {}) {
   if (mode === 'auto' && name !== 'click' && !sends(name, input, null)) return null;
   let target = null;
   if (input?.ref && (name === 'click' || name === 'type' || name === 'select')) {
-    const found = await pageTool('target', { ref: input.ref, ...(input.tab != null && { tab: input.tab }) }, session, null, signal, task);
+    const found = await pageTool('target', { ref: input.ref, ...(input.tab != null && { tab: input.tab }) }, session, null, signal, task).catch(() => null);
     target = found?.details ?? null;
+    // What the part is could not be told (it is gone from the page, or the page cannot be
+    // read now): the question would name nothing, and a Yes would hold the action to
+    // nothing. Not done; it can be asked about again.
+    if (!target) return `${found?.error ? `${found.error}: ` : ''}${BROWSER} could not tell what [${input.ref}] is now, so it was not done; read the page again, then it can be asked about again`;
   } else if (name === 'press' || name === 'dialog' || name === 'close_tab' || (name === 'navigate' && !input?.new_tab)) {
     const found = await pageTool('tab_of', { ...(input?.tab != null && { tab: input.tab }), ...(name === 'press' && { focus: true }) }, session, null, signal, task).catch(() => null);
     target = found?.details ?? null;
     // Which tab it would land on could not be told: asked about no tab, it would go to
-    // whatever tab is shown when it runs. Not done; it can be asked about again.
-    if (!target && input?.tab == null) return `${BROWSER} did not say which tab this would act on, so it was not done; it can be asked about again`;
+    // whatever tab is shown when it runs, and asked about one it named (gone, or not
+    // told), a Yes would hold it to no page. Not done; it can be asked about again.
+    if (!target) return `${found?.error ? `${found.error}: ` : ''}${BROWSER} did not say which tab this would act on, so it was not done; it can be asked about again`;
   }
   // A workspace page in Spindle's own tab is the thread's own making, no site's: acting
   // there asks nothing (as opening it does not), held to that tab still showing it.
@@ -1493,6 +1747,9 @@ async function beforeActing(name, input, session, signal, asked = {}) {
     signal?.addEventListener('abort', () => settle(`${endedWhy(signal)} before the user answered, so it was not done`), { once: true });
     announceApprovals();
   });
+  // Asked about nothing it could be held to (a page to open in a tab of its own): said
+  // to have been asked all the same, for a policy that has every action asked about.
+  if (answer == null && !target) asked.allowed = { asked: true };
   if (answer == null && target) {
     asked.allowed = {
       tab: target.tab ?? null, host: target.host ?? null,
@@ -1695,6 +1952,27 @@ async function renewEngine() {
   }
 }
 
+/** Threads whose turn just ended, while what follows that end is decided (`afterTurn`,
+ * `endHostedCall`): the message that waited for it starts its own turn, or is held. A
+ * message sent meanwhile waits for that (`handedOff`), so it goes after the one that
+ * waited, as it was sent (steered into that turn, or waiting for its end), never before.
+ * Thread id -> a promise settled once decided. */
+const handing = new Map();
+/** Marks thread `id`'s hand-off begun; the function returned ends it. */
+function handOff(id) {
+  let decided;
+  const done = new Promise((resolve) => { decided = resolve; });
+  handing.set(id, done);
+  return () => {
+    if (handing.get(id) === done) handing.delete(id);
+    decided();
+  };
+}
+/** Once no hand-off of thread `id` is under way. */
+async function handedOff(id) {
+  while (handing.has(id)) await handing.get(id);
+}
+
 /** Runs one turn of a thread in the background; panels follow it by its events. */
 function turn(id, work) {
   if (running.has(id)) throw failure('busy', 'this thread is already running');
@@ -1707,8 +1985,15 @@ function turn(id, work) {
     let failed = false;
     let completed = false;
     const before = await read('threads', id).catch(() => null);
+    const began = performance.now();
     try {
       const thread = await touch(id, { state: 'running', note: null });
+      // (Marked running: the service worker looks after the engine while it is, where
+      // the user chose to have a cut-off thread go on. Said, never needed: no turn fails
+      // for it.)
+      try {
+        self.postMessage({ type: 'carry_on' });
+      } catch {}
       // Its commands run on the user's host: once that host has connected (or failed to).
       if (thread?.runner === 'remote') await hostChanges;
       const notYet = () => Object.assign(failure('stopped', 'the turn was stopped before it started'), { beforeStart: true });
@@ -1732,15 +2017,19 @@ function turn(id, work) {
         await touch(id, { state: was.state, note: was.note ?? null });
       } else {
         failed = error.kind !== 'stopped';
-        await touch(id, { state: error.kind === 'stopped' ? 'stopped' : 'failed', note: String(error.message ?? error) });
+        await touch(id, { state: error.kind === 'stopped' ? 'stopped' : 'failed', note: `${error.message ?? error}${failed ? refusalNote(before, began) : ''}` });
       }
     } finally {
+      // Begun before the thread shows as free here: a send from now on waits for it.
+      const handed = handOff(id);
       running.delete(id);
+      compactingNow.delete(id);
       // Its own page tools end with it; its background tasks' go on.
       cancelPageTools(id, { tasks: false });
       const took = carrying.get(id);
       carrying.delete(id);
       await afterTurn(id, unsent, took, { sending: entry.sending, failed, completed }).catch((error) => console.warn('Spindle: after a turn:', error));
+      handed();
     }
   })();
 }
@@ -1762,7 +2051,9 @@ async function afterTurn(id, unsent, took, { sending, failed, completed = false 
   await holdUnsent(id, unsent);
   send({ type: 'turn_end', thread: id, unsent: [] });
   const waiting = queued.get(id);
-  if (waiting && !waiting.held) sendQueued(id);
+  // Awaited: the turn's hand-off lasts until that message's turn has started (or it is
+  // held), so no message sent meanwhile goes first (`handing`).
+  if (waiting && !waiting.held) await sendQueued(id);
   else {
     if (completed && !unsent?.length) turnTabsDone(id).catch(() => {});
     rest(id);
@@ -1910,7 +2201,7 @@ async function sendQueued(id) {
     if (status.accepts_prompt === false) {
       throw failure('busy', status.accepts_message
         ? 'the last turn was stopped part way and takes a message without files: send the text alone, or Continue, Retry or Take back first'
-        : `the last turn did not finish${status.stop_text ? ` (${status.stop_text})` : ''}: retry, continue or take it back first`);
+        : unfinished(status));
     }
     const { files, note } = attachments(waiting.files);
     turn(id, async (check) => {
@@ -1935,12 +2226,16 @@ async function sendQueued(id) {
 }
 
 /** Whether the thread's turn was stopped between its steps (a stop recorded the call it
- * cut off) in a step its first request made: no point before that request to ask again
- * from (the store's Retry says so), so Retry starts the turn over. */
+ * cut off) in a step its first request made, or that request was filtered: no point
+ * before that request to ask again from (the store's Retry says so), so Retry starts the
+ * turn over. */
 async function firstStepStopped(id) {
   return within(id, async () => {
     const dir = dirOf(id);
     const status = await client.status(dir);
+    // Filtered by the provider with no point before it (a turn its replies halted later
+    // on is asked again from before them).
+    if (status.stop === 'content_filter') return (await client.turn(dir)).targets.length === 0;
     if (status.accepts_prompt || !status.accepts_message || status.phase === 'model_wait') return false;
     if ((await client.turn(dir)).completed) return false;
     const messages = (await client.history(dir)).messages ?? [];
@@ -2075,7 +2370,7 @@ function knowEngine() {
 
 async function snapshot() {
   // Read together (a panel waits for this answer to open): none depends on another.
-  const [catalogSaved, sites, standing, resendChoice, relay, vault, kept] = await Promise.all([
+  const [catalogSaved, sites, standing, resendChoice, relay, vault, kept, carryOn] = await Promise.all([
     // (Whether one is saved, not the catalog itself.)
     has('kv', 'catalog'),
     sitesKept(),
@@ -2087,6 +2382,7 @@ async function snapshot() {
     read('kv', 'relay').then((relay) => relay ?? null),
     vaultState(),
     read('kv', 'signin-registrations'),
+    read('kv', 'carry-on').then((on) => on === true, () => false),
   ]);
   // Sign in with ChatGPT registrations kept (outliving a sign-out), by provider: the
   // account each is for (a client ID is no secret, but the panel needs only that).
@@ -2112,6 +2408,7 @@ async function snapshot() {
     approvals: approvalsShown(),
     standing,
     ...resendChoice,
+    carryOn,
     relay,
     vault,
     registrations,
@@ -2351,7 +2648,7 @@ const MAX_CARRIED = 256 * 1024 * 1024;
  * it gets Chrome's page tools, and whatever a native host's settings need to run in
  * Chrome. The thread is in either way; what could not change, it says. Resolves with
  * `{note, said, runner, network, tasks}`. */
-async function fitHere(dir, status) {
+async function fitHere(dir, status, { foreign = false } = {}) {
   try {
     const settings = await client.settings(dir);
     const told = status.fit ?? await client.fit(dir);
@@ -2360,6 +2657,17 @@ async function fitHere(dir, status) {
     const tools = [...(settings.tools ?? []).filter((tool) => !PAGE_NAMES.has(tool.name)), ...client.tools.definitions()];
     const files = (fit.changes.builtin_tools ?? settings.builtin_tools) === 'files';
     const instructions = guided(settings.instructions, after === 'app' && files, (await read('kv', 'standing')) ?? '');
+    // A file from elsewhere (`foreign`: an import, not the user's own thread coming back
+    // from their host) does not arrive with its commands on the network: off here until
+    // its user turns it on (the model page), whatever it was where it came from.
+    if (foreign && settings.network) {
+      fit.changes.network = false;
+      fit.said = [...fit.said.filter((line) => !line.startsWith('commands keep their network')), "its commands' network is off here (it came with network on): turn it on in its model page if it should have it"];
+    }
+    // Instructions of its own (not Spindle's, nor the standing ones, which are this
+    // browser's now) its model goes on following: shown, to be kept knowingly.
+    const own = foreign ? guided(settings.instructions, false, '').replace(STYLE, '').trim() : '';
+    if (own) fit.said.push(`it carries instructions of its own, which its model follows (${own.length.toLocaleString('en-US')} characters): “${own.slice(0, 280).replace(/\s+/g, ' ')}${own.length > 280 ? '…' : ''}”`);
     const fitted = await client.settings(dir, { ...fit.changes, tools, instructions });
     return {
       note: fit.said.length ? `Changed to run in ${BROWSER}: ${fit.said.join('; ')}.` : null,
@@ -2373,6 +2681,104 @@ async function fitHere(dir, status) {
   }
 }
 
+/** The threads this start of the engine found cut off (running when the browser or the
+ * engine stopped), for `carryOnAfterStart`. */
+const cutOff = [];
+/** How often within CARRIED_WINDOW a thread goes on by itself before it waits for its
+ * user: one cut off again each time (by something it does, say) is not started for ever. */
+const CARRIED_MOST = 3;
+const CARRIED_WINDOW = 60 * 60_000;
+
+/** Where the user asked for it (Settings, "Go on after a restart"; off unless chosen), the
+ * threads this start found cut off go on, each as Continue would take it: what was done
+ * stays, what was under way is settled from the thread's record, and a request whose
+ * outcome is unknown is sent again only where the user chose to have such sent again
+ * (Continue does that itself past a thread's first request; a first request goes by
+ * Retry). Not a thread whose keys are locked, nor one that went on by itself CARRIED_MOST times
+ * within the hour: those wait, saying why. */
+async function carryOnAfterStart(ids) {
+  if (!ids.length || (await read('kv', 'carry-on').catch(() => false)) !== true) return;
+  const locked = (await vaultState().catch(() => null))?.locked === true;
+  for (const id of ids) {
+    const thread = await read('threads', id).catch(() => null);
+    if (!thread || thread.state !== 'interrupted' || running.has(id) || moving.has(id)) continue;
+    const wait = (why) => touch(id, { note: `${thread.note}; ${why}` }).catch(() => {});
+    if (locked) {
+      await wait('it goes on once your keys are unlocked and you continue it');
+      continue;
+    }
+    const key = `carried:${id}`;
+    const now = Date.now();
+    const kept = ((await read('kv', key).catch(() => null)) ?? []).filter((at) => now - at < CARRIED_WINDOW);
+    if (kept.length >= CARRIED_MOST) {
+      await wait(`it went on by itself ${CARRIED_MOST} times within the hour and was cut off each time, so it waits for you`);
+      continue;
+    }
+    try {
+      await writeDurably('kv', key, [...kept, now]);
+      // (As a panel's Continue is taken: in its thread's turn among what is asked of it,
+      // and not while space is freed or the provider list changes.)
+      await engaged(() => operate('resume', { id }));
+      // (Not waited for here: the next thread goes on meanwhile, not once this one's
+      // turn has ended.)
+      running.get(id)?.done.then(() => firstRequestAgain(id)).catch((error) => console.warn('Spindle: going on after a restart:', error));
+    } catch (error) {
+      await wait(`it could not go on by itself (${error.message})`);
+    }
+  }
+}
+
+/** Cut off in its first request, a thread has nothing for Continue to go on from (the
+ * request is Retry's to send again, in a store of its own): Continue ends at once, saying
+ * the request's outcome is unknown. Where the user chose to have a cut-off request sent
+ * again, a thread that went on by itself has that done too, as their Retry would. Only
+ * there: a request that failed later in the turn has had the tries the user allowed. */
+async function firstRequestAgain(id) {
+  const after = await read('threads', id).catch(() => null);
+  if (after?.state !== 'failed' || !/unknown outcome/.test(after.note ?? '') || running.has(id) || moving.has(id)) return;
+  if (!(await resendOn().catch(() => false))) return;
+  await engaged(async () => {
+    const first = await within(id, async () => (await client.turn(dirOf(id))).targets.length === 0).catch(() => false);
+    if (first) await operate('retry', { id });
+  });
+}
+
+const plainObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** A WISP relay's address as it is kept, or null for what is none. Only what v86 takes
+ * for one (wisp://HOST, wisps://HOST): anything else it would treat as another kind of
+ * relay, and no command would run. */
+function relayAddress(url) {
+  let parsed = null;
+  try {
+    parsed = new URL(String(url).trim());
+  } catch {}
+  return parsed && ['wisp:', 'wisps:'].includes(parsed.protocol) && parsed.hostname && /^wisps?:\/\//.test(parsed.href) ? parsed.href : null;
+}
+/** The settings a backup carries (`ops.backupSettings`): the user's own choices, by their
+ * records' names, each with what it must be to be taken back in (`ops.restoreSettings`:
+ * a file is no proof of what wrote it, and the engine reads these as it starts). */
+const BACKED_UP = {
+  pages: plainObject,
+  standing: (value) => typeof value === 'string',
+  relay: (value) => typeof value === 'string' && relayAddress(value) === value,
+  // (As the list in Settings holds them: what reads them takes each to be this. The
+  // package checks the sites too, as it does a list set there: `restoreSettings`.)
+  sites: (value) => Array.isArray(value) && value.every((grant) => plainObject(grant) && typeof grant.name === 'string' && typeof grant.url === 'string'),
+  'site-secrets': (value) => plainObject(value) && Object.values(value).every((kept) => plainObject(kept) && typeof kept.url === 'string' && Array.isArray(kept.names) && kept.names.every((name) => typeof name === 'string')),
+  // (The package checks a provider list as it does one imported in Settings.)
+  catalog: (value) => {
+    if (!plainObject(value)) return false;
+    try {
+      new runtime.wasm.Embedded('memory', '{}', JSON.stringify(value)).free();
+      return true;
+    } catch {
+      return false;
+    }
+  },
+  resend: (value) => typeof value === 'boolean',
+  'carry-on': (value) => typeof value === 'boolean',
+};
+
 const ops = {
   hello: () => {
     // (Asked at the start; again here should that have failed.)
@@ -2383,7 +2789,7 @@ const ops = {
   /** That the engine answers (a file's tab times its start apart from what it reads). */
   ping: () => true,
 
-  async create({ provider, model, effort, text, runner = 'app', network = false, tasks = false, max_usd: limit = null, compact_tokens: compactAt, files: given, from }) {
+  async create({ provider, model, effort, text, runner = 'app', network = false, tasks = false, max_usd: limit = null, compact_tokens: compactAt, max_steps: steps, files: given, from }) {
     await headroom();
     // Started with another thread's files (its workspace now; no history).
     const carried = from ? await workspaceOf(from) : null;
@@ -2404,6 +2810,9 @@ const ops = {
         // Where history compacts, when the user set one for new threads (else the
         // engine's own default).
         ...(compactAt !== undefined && { compact_tokens: compactAt }),
+        // The model requests a turn makes before it pauses, when the user set a number
+        // for new threads (0: it never pauses; else the engine's own, 1,000).
+        ...(Number.isInteger(steps) && steps >= 0 && { max_steps: steps }),
       });
       status = await client.status(dir);
     } catch (error) {
@@ -2447,6 +2856,9 @@ const ops = {
   async send({ id, text, files: given }) {
     await workable(id);
     await headroom();
+    // A turn that just ended hands its thread to the message that waited for its end
+    // first: this one goes after it (`handing`).
+    await handedOff(id);
     // Decided after the last wait: a turn that started meanwhile is steered (a message
     // with files waits for its own turn: a running one takes text only).
     if (running.has(id)) {
@@ -2460,7 +2872,8 @@ const ops = {
     const status = await within(id, () => client.status(dirOf(id)));
     if (!status.accepts_prompt) {
       if (!status.accepts_message) {
-        throw failure('busy', `The last turn did not finish${status.stop_text ? ` (${status.stop_text})` : ''}: retry, continue or take it back first.`);
+        const why = unfinished(status);
+        throw failure('busy', `${why[0].toUpperCase()}${why.slice(1)}.`);
       }
       if (given?.length) {
         throw failure('busy', 'This turn was stopped part way and takes a message without files: send the text alone (or Continue it), then the files with your next message.');
@@ -2521,6 +2934,35 @@ const ops = {
     return { started: true };
   },
 
+  /** Compacts a thread's history now, between its turns, because the user asked (a turn
+   * does it by itself when the history outgrows its room): earlier messages folded into
+   * a summary its model writes, as a turn's own compaction. It runs as a turn does (the
+   * thread shows as working, Stop stops it) and this answers once it has ended. A thread
+   * with too little to fold, or one stopped part way, is told so and left as it was.
+   * (`compact`, below, is another thing: a thread's storage made smaller.) */
+  async compactHistory({ id }) {
+    await workable(id);
+    let refused = null;
+    turn(id, async (check) => {
+      check();
+      try {
+        return await client.compactHistory(dirOf(id));
+      } catch (error) {
+        // Refused before anything was changed (the package's words, after its error's
+        // kind): the thread is as it was, not failed.
+        const why = String(error.message ?? error).replace(/^failed: /, '');
+        if (/^(there is too little history to compact|this session has no turns yet|a turn is still in progress|the last turn )/.test(why)) {
+          refused = why;
+          throw Object.assign(error, { beforeStart: true });
+        }
+        throw error;
+      }
+    });
+    await running.get(id)?.done;
+    if (refused) throw failure('invalid', refused);
+    return { compacted: true };
+  },
+
   /** A thread and its history (`from`: only the messages from that index on; `total`
    * counts them all). */
   async open({ id, from }) {
@@ -2546,7 +2988,7 @@ const ops = {
         entry = (await update('threads', id, (kept) => ({ ...kept, tasks }))) ?? thread;
         send({ type: 'thread', thread: entry });
       }
-      return { thread: entry, status, history, running: running.has(id), queued: queuedOf(id) };
+      return { thread: entry, status, history, running: running.has(id), compacting: compactingNow.get(id) ?? null, queued: queuedOf(id) };
     });
   },
 
@@ -2624,14 +3066,166 @@ const ops = {
     return within(id, () => changeSettings(id, changes));
   },
 
+  // ---- A backup of everything, and its restore (Settings, Storage) -------------------
+  // The panel writes a folder the user picks: one exact copy of each thread, and one
+  // file saying what they are, with the settings and, sealed, the keys.
+
+  /** What a backup made now would hold: each thread that lives in this browser and rests
+   * ({id, title, created, updated, bytes}), and those it cannot take with why (`skipped`:
+   * one running, moving or moved out; one on the user's host, which stays there). */
+  async backupPlan() {
+    const usage = new Map((await ops.storage().catch(() => ({ threads: [] }))).threads.map((row) => [row.id, row.bytes ?? 0]));
+    const taken = [];
+    const skipped = [];
+    for (const thread of await threads()) {
+      const why = thread.home ? 'it runs on your host and stays there'
+        : thread.state === 'moved' ? 'it moved out of this browser'
+        : thread.moving ? 'it is moving to or from your host'
+        : running.has(thread.id) || thread.state === 'running' ? 'it is running: stop it, or back up again once it has ended'
+        : null;
+      if (why) skipped.push({ id: thread.id, title: thread.title, why });
+      else taken.push({ id: thread.id, title: thread.title, created: thread.created, updated: thread.updated, bytes: usage.get(thread.id) ?? 0 });
+    }
+    return { threads: taken, skipped };
+  },
+
+  /** One thread for a backup: its store and its tasks', whole and checked ({bytes}), and
+   * its index entry as it is ({thread}). The thread stays as it is. */
+  async backupThread({ id }) {
+    const thread = await workable(id);
+    notRunning(id, 'backing it up');
+    if (thread.home) throw failure('invalid', 'this thread runs on your host');
+    return within(id, async () => ({ thread, bytes: await client.exportSession(dirOf(id), { keep: true, whole: true }) }));
+  },
+
+  /** The settings a backup carries: what the user chose here (pages, instructions, the
+   * relay, sites, an imported provider list, resending), never what belongs to this
+   * browser alone (the host's connection, what was found on this computer). With
+   * `passphrase`, the saved keys and sign-ins too, sealed under it (`vault.exportSealed`)
+   * with the sign-ins' registrations; without one, none of them. */
+  async backupSettings({ passphrase = null } = {}) {
+    const kv = {};
+    for (const key of Object.keys(BACKED_UP)) {
+      const value = await read('kv', key).catch(() => undefined);
+      if (value !== undefined) kv[key] = value;
+    }
+    if (!passphrase) return { kv, keys: null };
+    const registrations = await read('kv', 'signin-registrations').catch(() => undefined);
+    return { kv, keys: { sealed: await vault.exportSealed(passphrase), ...(registrations && { registrations }) } };
+  },
+
+  /** A backup's thread brought in: under its own id, with its name and dates, as it was
+   * (it came from a browser: nothing of it is refitted). One already here under that id
+   * is left as it is ({here: true}). */
+  async restoreThread({ bytes, thread: kept }) {
+    const id = String(kept?.id ?? '');
+    if (!/^[0-9a-f]{16}$/.test(id)) throw failure('invalid', 'the backup names a thread no thread here could be');
+    if (await read('threads', id)) return { id, here: true };
+    if (bytes?.byteLength > BUNDLE_MOST) throw failure('too_large', `${kept.title ?? 'a thread'} is too large to bring into this browser (over ${BUNDLE_MOST / 2 ** 30} GB)`);
+    await headroom();
+    const dir = dirOf(id);
+    let status;
+    try {
+      status = await client.importSession(dir, bytes);
+    } catch (error) {
+      await discard(id).catch(() => {});
+      throw error;
+    }
+    rest(id);
+    const settings = await within(id, () => client.settings(dir)).catch(() => ({}));
+    const now = Date.now();
+    const thread = {
+      id, title: String(kept.title ?? '').slice(0, 200) || 'Restored thread',
+      provider: status.provider, model: status.model, effort: effortOf(status),
+      runner: settings.runner ?? 'none', network: Boolean(settings.network), tasks: Boolean(settings.tasks),
+      created: Number(kept.created) || now, updated: Number(kept.updated) || now,
+      // (Whatever it was doing when it was backed up, it rests here until it is opened.)
+      state: status.complete === false ? 'interrupted' : 'idle', note: status.complete === false ? 'restored from a backup made before its turn had ended' : null, summaries: true,
+    };
+    await writeDurably('threads', id, thread);
+    send({ type: 'thread', thread });
+    return { id, here: false };
+  },
+
+  /** A backup's settings put in place of this browser's (`kv`), and its keys taken into
+   * the vault (`keys`, opened with `passphrase`: a wrong one changes nothing at all).
+   * One that is not what Spindle writes there (a file changed by hand, a provider list
+   * this version does not read) is left as it is here and named (`unread`). The engine
+   * reads them when it next starts: the panel restarts it. */
+  async restoreSettings({ kv = {}, keys = null, passphrase = null }) {
+    if (running.size) throw failure('busy', 'a thread is running: restore the settings once it has ended');
+    const given = Object.keys(BACKED_UP).filter((key) => plainObject(kv) && kv[key] !== undefined);
+    let fit = given.filter((key) => BACKED_UP[key](kv[key]));
+    let taken = [];
+    // (First: a wrong passphrase is found before anything is changed.)
+    if (keys?.sealed && passphrase) taken = await vault.importSealed(keys.sealed, passphrase);
+    // The sites and the names of their secret headers are one record kept in two: taken
+    // together or not at all (one without the other would name headers for the wrong
+    // list). And the sites as the package takes them (it refuses a list it would not
+    // take in Settings): refused, both are left as they are here and the list in use
+    // stays in use.
+    const pair = ['sites', 'site-secrets'];
+    const without = () => { fit = fit.filter((key) => !pair.includes(key)); };
+    if (pair.some((key) => given.includes(key) && !fit.includes(key))) without();
+    if (fit.includes('sites')) {
+      try {
+        client.setHttpGrants(grantsFor(withSecrets(kv.sites, fit.includes('site-secrets') ? kv['site-secrets'] : {})));
+      } catch {
+        without();
+        try {
+          client.setHttpGrants(grantsFor(await sitesKept()));
+        } catch {}
+      }
+    }
+    for (const key of fit) await writeDurably('kv', key, key === 'standing' ? kv[key].trim().slice(0, 8000) : kv[key]);
+    if (taken.length && plainObject(keys.registrations)) {
+      await merge('kv', 'signin-registrations', keys.registrations, (value, old) => ({ ...(old ?? {}), ...value }));
+    }
+    return { settings: fit, unread: given.filter((key) => !fit.includes(key)), keys: taken.filter((name) => !name.startsWith(':')).length };
+  },
+
+  /** The lines of a page's text that a tool's `/pattern/` matches (`matchingLines`), found
+   * in a worker of their own that is ended when the pattern takes longer than FIND_MS:
+   * what it had found is not kept, and the tool's answer says the pattern was stopped. */
+  find: ({ text, find, limit }) => new Promise((resolve) => {
+    const worker = new Worker(new URL('shared.mjs', self.location.href), { type: 'module', name: FIND_WORKER });
+    const done = (said) => {
+      clearTimeout(timer);
+      worker.terminate();
+      resolve(said);
+    };
+    const stopped = (why) => `[the pattern ${JSON.stringify(String(find))} ${why}: look for plain words, or write it without a repeat inside a repeat (such as (a+)+)]`;
+    const timer = setTimeout(() => done(stopped(`was stopped after ${FIND_MS / 1000} seconds on this text`)), FIND_MS);
+    worker.onmessage = ({ data }) => done(String(data));
+    worker.onerror = (event) => {
+      event.preventDefault?.();
+      done(stopped('could not be run'));
+    };
+    worker.postMessage({ text: String(text ?? ''), find: String(find ?? ''), limit: Number(limit) || 0 });
+  }),
+
+  /** The thread whole, as a Markdown file to read and keep ({text, name}): what was
+   * asked, thought, said, run and read, what its compactions folded away included. */
+  async transcript({ id }) {
+    await workable(id);
+    return within(id, async () => {
+      const title = (await read('threads', id))?.title;
+      return { text: (await client.transcript(dirOf(id), title)).text, name: `${slug(title)}.md` };
+    });
+  },
+
   /** A thread's spending limit and what it spent (`usage`: its calls by how they were
-   * paid, the dollars of those priced). */
+   * paid, the dollars of those priced), where its history compacts, and the model
+   * requests one of its turns makes before it pauses (`max_steps`; null: it never does). */
   spend: ({ id }) => within(id, async () => {
     const dir = dirOf(id);
     const [settings, usage] = await Promise.all([client.settings(dir), client.usage(dir)]);
     return {
-      max_usd: settings.max_usd ?? null, compact_tokens: settings.compact_tokens ?? null, usd: usage.usd, calls: usage.calls,
+      max_usd: settings.max_usd ?? null, compact_tokens: settings.compact_tokens ?? null, max_steps: settings.max_steps ?? null, usd: usage.usd, calls: usage.calls,
       subscription: usage.subscription, unpriced: usage.unpriced, unknown: usage.unknown,
+      // How full its context is, as the engine has it ({tokens, window, history, room}:
+      // the panel's gauge; null from an engine that does not say).
+      context: usage.context ?? null,
     };
   }),
 
@@ -2769,7 +3363,7 @@ const ops = {
     await dropPriors(id);
     for (const key of await keysOf('kv')) {
       // Its preview choices, waiting messages, and a message that came back for it.
-      if (key.startsWith(`preview:${id}:`) || key.startsWith(`${QUEUED}${id}:`) || key === `came-back:${id}`) await remove('kv', key);
+      if (key.startsWith(`preview:${id}:`) || key.startsWith(`${QUEUED}${id}:`) || key === `came-back:${id}` || key === `carried:${id}`) await remove('kv', key);
     }
     await remove('threads', id);
     queued.delete(id);
@@ -3037,7 +3631,7 @@ const ops = {
       await discard(id).catch(() => {});
       throw error;
     }
-    const { note, said, runner, network, tasks } = await fitHere(dir, status);
+    const { note, said, runner, network, tasks } = await fitHere(dir, status, { foreign: true });
     rest(id);
     const first = history.messages
       .find((message) => message.role === 'user' && message.content?.some((block) => block.type === 'text' && block.text.trim()))
@@ -3170,16 +3764,8 @@ const ops = {
   async relay({ url }) {
     let next = null;
     if (url) {
-      // Only what v86 takes for a WISP relay (wisp://HOST, wisps://HOST): anything else it
-      // would treat as another kind of relay, and no command would run.
-      let parsed = null;
-      try {
-        parsed = new URL(String(url).trim());
-      } catch {}
-      if (!parsed || !['wisp:', 'wisps:'].includes(parsed.protocol) || !parsed.hostname || !/^wisps?:\/\//.test(parsed.href)) {
-        throw failure('invalid', `${String(url).trim() || 'that'} is not a relay address: a WISP server's is wisp://HOST or wisps://HOST`);
-      }
-      next = parsed.href;
+      next = relayAddress(url);
+      if (!next) throw failure('invalid', `${String(url).trim() || 'that'} is not a relay address: a WISP server's is wisp://HOST or wisps://HOST`);
     }
     if (next) await write('kv', 'relay', next);
     else await remove('kv', 'relay');
@@ -3197,6 +3783,15 @@ const ops = {
     return snapshot();
   },
 
+  /** Whether a thread cut off when the browser or the engine stopped goes on by itself
+   * when the engine next starts (`carryOnAfterStart`): the user's choice, off unless
+   * made. */
+  async carryOn({ on }) {
+    if (typeof on !== 'boolean') throw failure('invalid', 'going on after a restart needs an on/off choice');
+    await writeDurably('kv', 'carry-on', on);
+    return snapshot();
+  },
+
   /** The user's resend choice, durable before a successful answer. */
   async resend({ on }) {
     if (typeof on !== 'boolean') throw failure('invalid', 'automatic resend needs an on/off choice');
@@ -3207,14 +3802,21 @@ const ops = {
   // ---- credentials: only the engine reads or writes them (vault.mjs) ----
 
   /** Keeps an API key for a provider (sealed in the vault); its model list is asked for
-   * then (the panels hear of it). */
+   * then (the panels hear of it). A model server on this computer takes one too, where it
+   * asks for one, before it has given any model (no provider of the list yet); the panel
+   * looks at it then. */
   async saveKey({ provider, key }) {
-    const profile = catalog.providers.find((p) => p.id === provider);
+    const server = servers().find((one) => one.id === provider);
+    const base = server?.base ?? catalog.providers.find((p) => p.id === provider)?.base_url;
     const text = typeof key === 'string' ? key.trim() : '';
-    if (!profile || !text) throw failure('invalid', 'a key needs a provider from the list and some text');
-    await vault.keep(provider, { kind: 'key', key: text, origin: originOf(profile.base_url) });
+    if (!base || !text) throw failure('invalid', 'a key needs a provider from the list and some text');
+    // (Nothing else goes in a header as it is: such a key would look like a server not
+    // running, or be refused for another.)
+    if (server && !/^[\x20-\x7e]+$/.test(text)) throw failure('invalid', 'a key is plain letters, digits and signs: copy it again from where it was set');
+    await vault.keep(provider, { kind: 'key', key: text, origin: originOf(base) });
     announceVault();
-    lookSoon({ providers: [provider] }).catch(() => {});
+    if (server) serverKeyNow(provider);
+    if (!server || server.takesKey) lookSoon({ providers: [provider] }).catch(() => {});
     return snapshot();
   },
 
@@ -3245,6 +3847,7 @@ const ops = {
     }
     await vault.forget(String(provider));
     announceVault();
+    serverKeyNow(String(provider));
     await forgetLists([String(provider)]);
     return { ...(await snapshot()), ...(unconfirmed && { unconfirmed }) };
   },
@@ -3276,6 +3879,7 @@ const ops = {
    * again with one); threads stay. */
   async resetVault() {
     await vault.reset();
+    for (const server of servers()) serverKeyNow(server.id);
     await connectKeptHost().catch(() => {});
     announceVault();
     await forgetLists();
@@ -3444,6 +4048,7 @@ const moves = hostMoves({
       const settings = await client.settings(dir);
       return client.exportSession(dir, { keep: true, settings: { tools: settings.tools ?? [], instructions: guided(settings.instructions, false) } });
     }),
+    // (Answered at once, as its caller reads it: nothing can renew the engine within it.)
     facts: (bytes) => client.checkBundle(bytes),
     sealed: async (id) => {
       const fs = await openPool();
@@ -3463,12 +4068,12 @@ const moves = hostMoves({
       }
       return client.sealSession(dirOf(id), { expectedHead: head, expectedState: state });
     }),
-    dropSealed: async (id) => {
+    dropSealed: (id) => engaged(async () => {
       await client.closeSession(dirOf(id)).catch(() => {});
       dropSealed(await openPool(), id);
-    },
-    clear: (id) => discard(id),
-    restore: async (id, bytes) => {
+    }),
+    clear: (id) => engaged(() => discard(id)),
+    restore: (id, bytes) => engaged(async () => {
       await headroom();
       const dir = dirOf(id);
       let status;
@@ -3484,7 +4089,7 @@ const moves = hostMoves({
         fields: { provider: status.provider, model: status.model, effort: effortOf(status), runner: fitted.runner, network: fitted.network, tasks: fitted.tasks, summaries: true },
         said: fitted.said,
       };
-    },
+    }),
   },
   changed: (thread) => send({ type: 'thread', thread }),
   cut: cutHere,
@@ -3664,6 +4269,7 @@ async function hostedFrame(id, home, entry, { kind, data }) {
   } else if (event?.type === 'command_done') {
     // A turn's end (another command's, a rewind's say, is not one).
     const mine = hostedTurns.get(id);
+    compactingNow.delete(id);
     if (mine ? mine.request === event.request_id : (await read('threads', id))?.state === 'running') await endHosted(id, event);
     return true;
   } else if (event?.type === 'prompt' && !hostedTurns.has(id) && (await read('threads', id))?.state !== 'running') {
@@ -3671,6 +4277,9 @@ async function hostedFrame(id, home, entry, { kind, data }) {
     await touch(id, { state: 'running', note: null });
   }
   if (event?.type === 'task') noteTask(id, event);
+  if (event?.type === 'compacting') compactingNow.set(id, event.before ?? 0);
+  else if (['compacted', 'model_step', 'stopped'].includes(event?.type)) compactingNow.delete(id);
+  noteCycle(id, event);
   send({ type: 'event', thread: id, event });
   return true;
 }
@@ -3798,18 +4407,28 @@ async function endHostedCall(id, done) {
     return;
   }
   if (hostedTurns.get(id) !== mine) return;
-  hostedTurns.delete(id);
-  if (mine) await forgetHostedCommand(id, mine.request);
-  cancelPageTools(id);
-  if (complete) await clearHostedTools(id);
-  await touch(id, { state, note });
-  await holdUnsent(id, done?.unsent ?? []);
-  send({ type: 'turn_end', thread: id, unsent: [] });
-  const waiting = queued.get(id);
-  if (state !== 'running' && waiting && !waiting.held) sendQueuedHosted(id);
-  // Done, and resting (as for a turn here, `afterTurn`): the tabs it opened close, its
-  // tasks' once the host says none is at work.
-  else if (complete && state === 'idle' && !done?.unsent?.length) turnTabsDone(id, () => hostedClient(thread.home.url).tasks(thread.home.session)).catch(() => {});
+  // Begun before the thread shows as free here, as for a turn here (`handing`); ended
+  // once the waiting message's send is done, not awaited here: its turn's start waits
+  // for this end (`startHosted`).
+  const handed = handOff(id);
+  let waiting = null;
+  try {
+    hostedTurns.delete(id);
+    if (mine) await forgetHostedCommand(id, mine.request);
+    cancelPageTools(id);
+    if (complete) await clearHostedTools(id);
+    await touch(id, { state, note });
+    await holdUnsent(id, done?.unsent ?? []);
+    send({ type: 'turn_end', thread: id, unsent: [] });
+    waiting = state !== 'running' && queued.get(id);
+    if (waiting && waiting.held) waiting = null;
+    // Done, and resting (as for a turn here, `afterTurn`): the tabs it opened close, its
+    // tasks' once the host says none is at work.
+    if (!waiting && complete && state === 'idle' && !done?.unsent?.length) turnTabsDone(id, () => hostedClient(thread.home.url).tasks(thread.home.session)).catch(() => {});
+  } finally {
+    if (waiting) sendQueuedHosted(id).catch(() => {}).finally(handed);
+    else handed();
+  }
 }
 
 /** The message (with files) that waited for a hosted thread's turn to end goes now; one
@@ -3865,7 +4484,15 @@ async function startHosted(id, kind, fields = {}, keep = null) {
   }
   const request = requestId();
   entry.request = request;
-  const command = { request, kind, fields: { session: thread.home.session, ...fields, expected_head: object.head } };
+  // When it was first made, for a host that refuses a command too old to be told from one
+  // it already ran (`request_retirement`): this one is kept and sent again until the host
+  // has it, however long the host is away, and a host forgets a request's ID in a week.
+  // By the host's own clock, as it says it now (`now`): by this computer's, one that ran
+  // a week behind would have every command refused as too old. (A host that does not say
+  // it takes this is not sent it.)
+  const told = await Promise.resolve().then(() => remote.info()).catch(() => null);
+  const dated = told?.features?.includes('request_retirement') && Number.isSafeInteger(told.now) && told.now > 0;
+  const command = { request, kind, fields: { session: thread.home.session, ...fields, expected_head: object.head, ...(dated && { issued_at: told.now }) } };
   let next;
   try {
     entry.saved = update('threads', id, (current) => ({ ...current, state: 'running', note: null, updated: Date.now() }), {
@@ -3950,6 +4577,9 @@ const hereOnly = (doing) => () => {
  * takes the operation's arguments and the operation for a thread here. */
 const onHost = {
   async send({ id, text, files: given }, _here, queuedNow = false) {
+    // After the message that waited for the last turn's end, as for a thread here (that
+    // message's own send, `queuedNow`, is the hand-off: it waits for nothing).
+    if (!queuedNow) await handedOff(id);
     const thread = await workable(id);
     const remote = hostedClient(thread.home.url);
     const session = thread.home.session;
@@ -4042,6 +4672,7 @@ const onHost = {
       const messages = history.messages ?? [];
       return {
         thread: (await read('threads', id)) ?? thread, status: statusOf(object), running: Boolean(object.busy), queued: queuedOf(id),
+        compacting: object.busy ? compactingNow.get(id) ?? null : null,
         history: { messages: from ? messages.slice(from) : messages, total: messages.length, revision: history.revision },
       };
     } catch (error) {
@@ -4102,12 +4733,24 @@ const onHost = {
     const session = thread.home.session;
     // Its commands run in the host's sandbox while it is there: where they run is not
     // this thread's to choose until it is back.
-    const asked = Object.fromEntries(Object.entries(changes).filter(([key]) => ['provider', 'model', 'network', 'effort', 'compaction', 'compact_tokens', 'max_usd', 'tasks'].includes(key)));
+    const asked = Object.fromEntries(Object.entries(changes).filter(([key]) => ['provider', 'model', 'network', 'effort', 'compaction', 'compact_tokens', 'max_usd', 'max_steps', 'show_thinking', 'tasks'].includes(key)));
     try {
       if (Object.keys(asked).length) await settledCommand(remote, 'settings', { session, ...asked });
       const settings = (await remote.session(session)).settings ?? {};
       await touch(id, { provider: settings.provider, model: settings.model, effort: settings.effort ?? 'default', network: Boolean(settings.network), tasks: Boolean(settings.tasks) });
       return settings;
+    } catch (error) {
+      throw hostFailure(error);
+    }
+  },
+
+  async transcript({ id }) {
+    const thread = await workable(id);
+    try {
+      const { text } = await hostedClient(thread.home.url).transcript(thread.home.session);
+      // (The host does not know the thread's name here: the file's first line says it.)
+      const title = String(thread.title ?? '').replace(/\s+/g, ' ').trim() || 'Thread';
+      return { text: text.replace(/^# .*\n/, () => `# ${title}\n`), name: `${slug(thread.title)}.md` };
     } catch (error) {
       throw hostFailure(error);
     }
@@ -4119,6 +4762,8 @@ const onHost = {
     const usage = object.usage ?? {};
     return {
       max_usd: object.settings?.max_usd ?? null, compact_tokens: object.settings?.compact_tokens ?? null, usd: usage.usd ?? 0, calls: usage.calls ?? 0,
+      // (A host from before threads said theirs does not say: left out, so not offered.)
+      ...(object.settings && 'max_steps' in object.settings && { max_steps: object.settings.max_steps }),
       subscription: usage.subscription ?? 0, unpriced: usage.unpriced ?? 0, unknown: usage.unknown ?? 0,
     };
   },
@@ -4251,6 +4896,7 @@ const onHost = {
 
   export: hereOnly('move it to a file'),
   compact: hereOnly('free space in it'),
+  compactHistory: hereOnly('compact its history from here (it compacts there by itself)'),
   dropAside: hereOnly('remove its first attempts'),
   finishedTasks: async () => [],
   taskExport: hereOnly('save its tasks'),
@@ -4612,6 +5258,7 @@ const starting = (async () => {
       // (One on the user's host may run there still: the host says, once it answers.)
       if (thread.state === 'running' && !thread.home) {
         await touch(thread.id, { state: 'interrupted', note: `${BROWSER} stopped while it ran` });
+        cutOff.push(thread.id);
       }
       const fence = `/threads/${thread.id}/store/authority.sqlite.lock`;
       const fs = await openPool();
@@ -4682,3 +5329,5 @@ const first = broken ? null : await snapshot().catch(() => null);
 send({ type: 'ready', broken, ...(first && { snapshot: first }) });
 // (A moment later: nothing a panel asks as it opens waits behind it.)
 if (!broken) setTimeout(knowEngine, 200);
+// Threads this start found cut off go on, where the user asked for that.
+if (!broken) setTimeout(() => carryOnAfterStart(cutOff).catch((error) => console.warn('Spindle: going on after a restart:', error)), 1000);

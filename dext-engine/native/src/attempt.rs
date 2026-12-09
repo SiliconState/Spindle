@@ -184,8 +184,11 @@ pub fn rejection(status: u16, retry_after: Option<&str>, body: &[u8]) -> Rejecti
     }
 }
 
-/// A host without its own URL parser checks an endpoint here before it sends: HTTPS,
-/// or HTTP to a literal loopback address, with no user info and no fragment.
+/// Where a model request may go, the one rule every host and the transport hold to
+/// (a host checks it before it reserves a request, so a refused address is never
+/// recorded as sent): HTTPS, or HTTP to this computer (a literal loopback address, or
+/// `localhost`, which the transport and browsers keep on this computer whatever a
+/// resolver says), with no user info and no fragment.
 pub fn endpoint_allowed(endpoint: &str) -> bool {
     let lower = endpoint.to_ascii_lowercase();
     let (secure, rest) = match (
@@ -210,14 +213,26 @@ pub fn endpoint_allowed(endpoint: &str) -> bool {
         Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
         _ => authority,
     };
-    // An IPv6 address is written in brackets (`[::1]:8080`).
-    let host = host
+    // An IPv6 address is written in brackets (`[::1]:8080`); a name or an IPv4 address
+    // is not.
+    match host
         .strip_prefix('[')
         .and_then(|inner| inner.strip_suffix(']'))
-        .unwrap_or(host);
-    host.parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
+    {
+        Some(v6) => v6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => {
+            host == LOCALHOST
+                || host
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| ip.is_loopback())
+        }
+    }
 }
+
+/// The name of this computer in an address (`endpoint_allowed`).
+pub const LOCALHOST: &str = "localhost";
 
 /// One attempt's response stream, parsed as it arrives.
 pub struct WireAttempt {
@@ -251,6 +266,13 @@ impl WireAttempt {
             rejection: None,
             failure: None,
         })
+    }
+
+    /// Keeps an OpenAI Chat server's reasoning for a reader where it is not captured to
+    /// be sent back (`ProviderStreamParser::show_openai_reasoning`).
+    pub fn show_reasoning(mut self, enabled: bool) -> Self {
+        self.parser = self.parser.show_openai_reasoning(enabled);
+        self
     }
 
     /// Takes the next chunk of the body: the preview updates it completes. An error
@@ -423,7 +445,7 @@ mod tests {
     }
 
     #[test]
-    fn endpoints_need_https_or_literal_loopback_http() {
+    fn endpoints_need_https_or_http_on_this_computer() {
         for good in [
             "https://api.example.com/v1/chat",
             "HTTPS://api.example.com",
@@ -431,12 +453,26 @@ mod tests {
             "http://127.9.9.9/x?y=1",
             "http://[::1]:8080/v1",
             "http://[::1]/v1",
+            "http://localhost:8080/v1",
+            "http://LocalHost/v1/chat/completions?x=1",
         ] {
             assert!(endpoint_allowed(good), "{good}");
         }
         for bad in [
             "http://example.com/v1",
-            "http://localhost:8080/v1",
+            // Names that only look like this computer's.
+            "http://localhost.example.com/v1",
+            "http://localhost.:8080/v1",
+            "http://127.0.0.1.example.com/v1",
+            "http://[localhost]/v1",
+            "http://[127.0.0.1]/v1",
+            "http://localhost@example.com/v1",
+            "http://localhost:8080@example.com/v1",
+            "http://localhost\\example.com/v1",
+            "http://local\thost/v1",
+            "http://%6cocalhost/v1",
+            "http://0.0.0.0:8080/v1",
+            "http://192.168.1.5:8080/v1",
             "https://user:pass@example.com/",
             "https://example.com/#frag",
             "ftp://example.com",

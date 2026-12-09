@@ -17,6 +17,7 @@
 // command without network gets made-up answers that lead nowhere.
 
 import { BROWSER } from './page-tools.mjs';
+import { localName } from './shared.mjs';
 
 /** The guest's own network (v86's), and its router there. */
 const GUEST_NET = '192.168.86.';
@@ -47,7 +48,13 @@ const utf8 = new TextEncoder();
 const fromUtf8 = new TextDecoder();
 /** Text whose characters are bytes (an HTTP head) as those bytes. */
 const bytes = (text) => Uint8Array.from(text, (char) => char.charCodeAt(0) & 0xff);
-const text = (data) => String.fromCharCode(...data);
+/** Bytes as text whose characters are those bytes; in parts, since one call takes only
+ * so many arguments (some 200,000 bytes at once threw, which left its connection hung). */
+const text = (data) => {
+  let found = '';
+  for (let at = 0; at < data.length; at += 0x8000) found += String.fromCharCode(...data.subarray(at, at + 0x8000));
+  return found;
+};
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 /** How long a segment the guest has not acknowledged waits before it is sent again. */
 const RESEND_MS = 300;
@@ -129,41 +136,9 @@ export function storeRefusal(url) {
     : null;
 }
 
-/** Whether `hostname` (as URL gives it) names this computer or a local network: by
- * address, or by a name only a local network gives (no dot, or a local suffix). */
-export function local(hostname) {
-  let name = hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.$/, '');
-  if (!name.includes('.') && !name.includes(':')) return true;
-  if (/(^|\.)(localhost|local|internal|lan|localdomain|home\.arpa)$/.test(name)) return true;
-  const v4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(name);
-  if (v4) return localV4(Number(v4[1]), Number(v4[2]));
-  if (name.includes(':')) {
-    // As URL writes it (a lookup's answer may spell `::1` as `0:0:0:0:0:0:0:1`); what is
-    // no address at all counts as local.
-    try {
-      name = new URL(`http://[${name}]/`).hostname.slice(1, -1);
-    } catch {
-      return true;
-    }
-    // NAT64 (64:ff9b::/96) reaches the IPv4 address in its last 32 bits, as URL writes
-    // it (`64:ff9b::a00:1`); 64:ff9b:1::/48 is only ever a local network's.
-    const nat64 = /^64:ff9b::(?:([0-9a-f]{1,4}):)?[0-9a-f]{0,4}$/.exec(name);
-    if (nat64) {
-      const high = parseInt(nat64[1] ?? '0', 16);
-      return localV4(high >> 8, high & 0xff);
-    }
-    // Unique local (fc00::/7), link and the old site-local (fe80::/10, fec0::/10), multicast.
-    return name.startsWith('::') || /^f[cd]/.test(name) || /^fe[89a-f]/.test(name) || name.startsWith('ff') || /^64:ff9b:1:/.test(name);
-  }
-  return false;
-}
-
-/** Whether an IPv4 address starting `a.b` is this computer's or a local network's (or
- * none to reach: unspecified, multicast, reserved, benchmarking). */
-function localV4(a, b) {
-  return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-    || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19));
-}
+/** Whether `hostname` names this computer or a local network (shared.mjs, where the
+ * previews use it too). */
+export const local = localName;
 
 /** Where a name's addresses are looked up before Chrome fetches from it. */
 const DOH = 'https://cloudflare-dns.com/dns-query';
@@ -424,17 +399,27 @@ function serve(conn, scheme, gone, lookup) {
       // The guest's proxy names the site it opened before the first request.
       if (!origin && !scheme && !head && size && flat()[0] === 0x53 /* S */) {
         const end = flat().indexOf(10);
-        if (end < 0) {
-          if (size > MAX_HEAD) reply(400, 'The request head is too long.', true);
+        // (Whole or not: a first line past the head's limit is no preamble.)
+        if (end < 0 ? size > MAX_HEAD : end > MAX_HEAD) {
+          reply(400, 'The request head is too long.', true);
           return;
         }
+        if (end < 0) return;
         const named = /^SPINDLE-ORIGIN (https:\/\/\S+)\r?$/.exec(text(flat().subarray(0, end)));
         if (named) {
           origin = named[1];
           take(end + 1);
         }
       }
-      const request = next();
+      // A request that cannot be read is answered and its connection closed: an error
+      // thrown here would leave it open, answering nothing.
+      let request;
+      try {
+        request = next();
+      } catch (error) {
+        reply(400, `Spindle could not read the request: ${error.message}`, true);
+        return;
+      }
       if (!request) {
         if (ended && !closed) done();
         return;

@@ -217,6 +217,11 @@ export class StdioClient extends EventEmitter {
     this.#ran(dir);
     return this.call('retry', { dir, ...(expectedHead != null && { expected_head: expectedHead }) });
   }
+  /** Compacts the history now, between turns: it ends as a turn does. */
+  compactHistory(dir, { expectedHead } = {}) {
+    this.#ran(dir);
+    return this.call('compact_history', { dir, ...(expectedHead != null && { expected_head: expectedHead }) });
+  }
   rewind(dir, revision, { expectedHead } = {}) {
     this.#ran(dir);
     return this.call('rewind', { dir, revision, ...(expectedHead != null && { expected_head: expectedHead }) });
@@ -225,6 +230,8 @@ export class StdioClient extends EventEmitter {
   steer(dir, text) { return this.call('steer', { dir, text }); }
   status(dir) { return this.call('status', { dir }); }
   history(dir, revision) { return this.call('history', { dir, revision }); }
+  /** The whole conversation as Markdown (`{text}`); `title` heads it. */
+  transcript(dir, title, revision) { return this.call('transcript', { dir, ...(title && { title }), ...(revision != null && { revision }) }); }
   async targets(dir) { return (await this.call('targets', { dir })).targets; }
   files(dir, revision) { return this.call('files', { dir, revision }); }
   /** The file's bytes as a Buffer. */
@@ -348,6 +355,7 @@ export class HttpClient {
   }
   receipt(requestId) { return this.request('GET', `/v1/receipts/${requestId}`); }
   messages(id, revision) { return this.request('GET', `/v1/sessions/${id}/messages${query({ revision })}`); }
+  transcript(id) { return this.request('GET', `/v1/sessions/${id}/transcript`); }
   files(id, revision) { return this.request('GET', `/v1/sessions/${id}/files${query({ revision })}`); }
   read(id, path, revision) { return this.request('GET', `/v1/sessions/${id}/file${query({ path, revision })}`, undefined, { raw: true }); }
   async targets(id) { return (await this.request('GET', `/v1/sessions/${id}/targets`)).targets; }

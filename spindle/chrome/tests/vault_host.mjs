@@ -162,6 +162,62 @@ await vault.keep('chatgpt', { kind: 'signin', access: 'shared', refresh: 'shared
 }
 await vault.forget('chatgpt');
 
+// No provider is named as one of the vault's own records: a provider list from elsewhere
+// with a provider called ":host" is not given the host's token as its key (a record opens
+// under the name it was sealed for), nor may it write over or forget that record.
+{
+  await vault.keepHost(TOKEN);
+  for (const name of [':host', ':site:billing', '', null]) {
+    await assert.rejects(vault.secret(name), (error) => error.kind === 'invalid', `${name} read`);
+    await assert.rejects(vault.keep(name, { kind: 'key', key: 'sk-x' }), (error) => error.kind === 'invalid', `${name} kept`);
+    await assert.rejects(vault.forget(name), (error) => error.kind === 'invalid', `${name} forgotten`);
+    await assert.rejects(vault.rebind(name, {}, {}), (error) => error.kind === 'invalid', `${name} changed`);
+  }
+  assert.equal(await vault.hostToken(), TOKEN, 'the host\'s token is as it was');
+}
+
+// A backup's keys: every saved secret but the host's token, sealed under a passphrase of
+// the backup's own (as JSON: it goes into a file), nothing of them readable in it; taken
+// into a vault again only with that passphrase, in place of what the vault held under each
+// name; a wrong passphrase, or a file that is not one, changes nothing.
+{
+  await vault.keep('deepseek', { kind: 'key', key: 'sk-backed-up' });
+  await vault.keepSite('billing', { header: 'x-token', value: 'site-secret-1' });
+  await vault.keepHost(TOKEN);
+  await assert.rejects(vault.exportSealed('short'), (error) => error.kind === 'invalid', 'a backup passphrase is held to the vault\'s own rule');
+  const sealed = await vault.exportSealed('a backup passphrase');
+  const file = JSON.stringify(sealed);
+  assert.deepEqual(Object.keys(sealed.records).sort(), [':site:billing', 'deepseek', 'openai'].filter((name) => stores.get('keys').has(name)).sort(), 'every secret but the host\'s token');
+  assert.ok(!Object.keys(sealed.records).includes(':host'));
+  for (const plain of ['sk-backed-up', 'site-secret-1', TOKEN, 'a backup passphrase']) assert.ok(!file.includes(plain), `${plain} is not in the file`);
+  assert.equal(sealed.records.deepseek.kind, 'key');
+  // Into a vault that holds other things under those names.
+  await vault.keep('deepseek', { kind: 'key', key: 'sk-newer' });
+  await vault.forgetSite('billing');
+  const before = text([...stores.get('keys')]);
+  await assert.rejects(vault.importSealed(JSON.parse(file), 'not the passphrase'), (error) => error.kind === 'denied');
+  await assert.rejects(vault.importSealed({ ...JSON.parse(file), rounds: 1 }, 'a backup passphrase'), (error) => error.kind === 'invalid');
+  await assert.rejects(vault.importSealed({}, 'a backup passphrase'), (error) => error.kind === 'invalid');
+  // (A file changed by hand: what is no base64, or no record, is said to be unreadable
+  // in the vault's own words, before anything is opened or changed.)
+  for (const damaged of [{ salt: '***' }, { wrapped: 'not base64!' }, { records: { openai: null } }, { records: 'none' }]) {
+    await assert.rejects(vault.importSealed({ ...JSON.parse(file), ...damaged }, 'a backup passphrase'), (error) => error.kind === 'invalid' && /not in a form Spindle reads/.test(error.message), JSON.stringify(damaged));
+  }
+  assert.equal(text([...stores.get('keys')]), before, 'refused: nothing changed');
+  const taken = await vault.importSealed(JSON.parse(file), 'a backup passphrase');
+  assert.deepEqual(taken.sort(), Object.keys(sealed.records).sort());
+  assert.equal((await vault.secret('deepseek')).key, 'sk-backed-up', 'the backup\'s key in place of the one held');
+  assert.deepEqual(await vault.siteSecret('billing'), { kind: 'site', header: 'x-token', value: 'site-secret-1' });
+  assert.equal(await vault.hostToken(), TOKEN, 'the host\'s token is neither taken out nor put in');
+  assert.equal(plainAnywhere(), false);
+  // A record of the backup cannot be moved to another name in it.
+  const swapped = JSON.parse(file);
+  swapped.records.openai = swapped.records.deepseek;
+  await assert.rejects(vault.importSealed(swapped, 'a backup passphrase'), (error) => error.kind === 'damaged');
+  await vault.forget('deepseek');
+  await vault.forgetSite('billing');
+}
+
 // Forgotten and reset: gone.
 await vault.forgetHost([['kv', 'host', undefined]]);
 assert.equal(await vault.hostToken(), undefined);
@@ -171,4 +227,4 @@ await vault.reset();
 assert.equal(await vault.hostToken(), undefined, 'a reset takes the host token with the keys');
 assert.equal((await vault.state()).host, false);
 
-console.log('vault-host passed: the host token sealed (never text), listed apart, locked and unlocked with the keys, re-sealed by a new passphrase, bound to its name, gone with a reset; kept and rotated sign-ins written durably');
+console.log('vault-host passed: the host token sealed (never text), listed apart, locked and unlocked with the keys, re-sealed by a new passphrase, bound to its name, gone with a reset; a backup\'s keys sealed under its own passphrase and taken in again only with it; kept and rotated sign-ins written durably');

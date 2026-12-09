@@ -141,7 +141,7 @@ export interface Runner {
 export declare function remoteRunner(options: { url: string; token: string; fetch?: typeof fetch }): Runner;
 
 /** A model a list names (see `setFound`). */
-export interface FoundModel { id: string; context_window?: number; max_output_tokens?: number; image_input?: boolean; tools?: boolean; reasoning?: boolean }
+export interface FoundModel { id: string; context_window?: number; max_output_tokens?: number; image_input?: boolean; tools?: boolean; reasoning?: boolean; effort_levels?: string[] }
 
 export interface EmbeddedOptions {
   /** The package's wasm-bindgen module, running: a runtime's `wasm` (runtime.mjs). */
@@ -165,6 +165,10 @@ export interface EmbeddedOptions {
    * only in that request and taken out of what comes back (a secret under 4 characters
    * is refused). Throwing refuses the request (nothing is sent). */
   grantHeaders?(asked: { grant: string; url: string; method: string; names: string[] }): Promise<Record<string, string>> | Record<string, string>;
+  /** Asked before a script's request no grant covers, in a session whose commands have
+   * network: null (or nothing) to send it as a plain request, or why not. Without it,
+   * none is sent. */
+  openRequest?(asked: { url: string; method: string }): Promise<string | null | undefined> | string | null | undefined;
   fetch?: typeof fetch;
   /** Runs `bash`: the app's runner and a remote one, or one runner (a remote runner
    * serves `runner: 'remote'` sessions, any other `runner: 'app'` ones). */
@@ -205,6 +209,10 @@ export interface SessionSettings {
   isolation?: 'auto' | 'required' | 'off';
   /** A spending limit in US dollars (null: none), counted as a native host counts it. */
   max_usd?: number | null;
+  /** The model requests one turn makes before it pauses, to be continued (`continue`
+   * gives it as many again, or what this says by then): 1000 where a session never said;
+   * null or 0: a turn never pauses. May change while a turn is paused. */
+  max_steps?: number | null;
   /** What a session from a native host may hold, cleared here (no host paths, no
    * toolchain in an app). */
   sources?: [];

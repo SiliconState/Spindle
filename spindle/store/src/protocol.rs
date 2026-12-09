@@ -185,7 +185,7 @@ pub fn files_param(
     Ok(files)
 }
 
-pub const SETTINGS: [&str; 15] = [
+pub const SETTINGS: [&str; 17] = [
     "provider",
     "model",
     "network",
@@ -196,6 +196,8 @@ pub const SETTINGS: [&str; 15] = [
     "compaction",
     "compact_tokens",
     "max_usd",
+    "max_steps",
+    "show_thinking",
     "tools",
     "builtin_tools",
     "instructions",
@@ -224,6 +226,8 @@ pub enum TurnOp {
         until_unknown: bool,
     },
     Retry,
+    /// `compact_history`: the history compacted now, between turns.
+    Compact,
     Rewind {
         revision: u64,
     },
@@ -297,6 +301,10 @@ pub fn turn_op(
         "retry" => {
             params.allow(&["dir", "expected_head"])?;
             ("retry", TurnOp::Retry)
+        }
+        "compact_history" => {
+            params.allow(&["dir", "expected_head"])?;
+            ("compact_history", TurnOp::Compact)
         }
         "task_start" => {
             params.allow(&[
@@ -431,6 +439,7 @@ impl Event<'_> {
         // Exhaustive on purpose: a new variant must be given its JSON form here.
         match self {
             Event::Prompt { text } => json!({"type": "prompt", "text": text}),
+            Event::Compacting { before } => json!({"type": "compacting", "before": before}),
             Event::Compacted {
                 before,
                 after,
@@ -445,6 +454,7 @@ impl Event<'_> {
             } => json!({"type": "model_step", "provider": provider, "model": model, "step": step}),
             Event::ModelDelta { text } => json!({"type": "model_delta", "text": text}),
             Event::ModelTextWithdrawn => json!({"type": "model_text_withdrawn"}),
+            Event::ModelThought { text } => json!({"type": "model_thought", "text": text}),
             Event::ModelText { text } => json!({"type": "model_text", "text": text}),
             Event::Usage { input, output } => {
                 json!({"type": "usage", "input": input, "output": output})
@@ -584,9 +594,39 @@ pub fn stop_code(stop: Stop) -> &'static str {
     }
 }
 
+/// The summary an OpenAI Responses reasoning item carries to be read (its `summary`
+/// parts, a blank line apart), if it has one. The rest of the item is the provider's.
+pub fn reasoning_summary(item: &Value) -> Option<String> {
+    let parts: Vec<&str> = item["summary"]
+        .as_array()?
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// What `blocks` keep of the model's thinking, to read: thinking kept as text and the
+/// summaries of reasoning items (`reasoning_summary`), a blank line apart. Empty when
+/// they keep none, or only what the provider alone can read.
+pub fn thought_of(blocks: &[Block]) -> String {
+    blocks
+        .iter()
+        .filter_map(|block| match block {
+            Block::Thinking { text, .. } => Some(text.trim().to_string()),
+            Block::ResponsesReasoning { item } => reasoning_summary(item),
+            _ => None,
+        })
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
 /// A conversation message in its stable form: `role` and `content` blocks. Thinking
-/// signatures, redacted reasoning and provider-specific reasoning items are opaque to
-/// clients and left out; their blocks remain, so positions are preserved.
+/// signatures, redacted reasoning and the rest of a provider's reasoning item are opaque
+/// to clients and left out (an item's summary is text to read, and kept); their blocks
+/// remain, so positions are preserved.
 pub fn message_json(message: &Message) -> Value {
     let content: Vec<Value> = message
         .content
@@ -608,7 +648,10 @@ fn block_json(block: &Block) -> Value {
         Block::Text { text } => json!({"type": "text", "text": text}),
         Block::Thinking { text, signature: _ } => json!({"type": "thinking", "text": text}),
         Block::RedactedThinking { data: _ } => json!({"type": "redacted_thinking"}),
-        Block::ResponsesReasoning { item: _ } => json!({"type": "reasoning"}),
+        Block::ResponsesReasoning { item } => match reasoning_summary(item) {
+            Some(text) => json!({"type": "reasoning", "text": text}),
+            None => json!({"type": "reasoning"}),
+        },
         Block::ToolUse { id, name, input } => {
             json!({"type": "tool_use", "id": id, "name": name, "input": input})
         }
@@ -664,6 +707,8 @@ pub fn settings_json(settings: &Settings) -> Value {
         compaction,
         compact_tokens,
         max_usd,
+        max_steps,
+        show_thinking,
         self_edit,
         tools,
         builtin_tools,
@@ -684,6 +729,9 @@ pub fn settings_json(settings: &Settings) -> Value {
         "compaction": compaction.as_str(),
         "compact_tokens": compact_tokens,
         "max_usd": max_usd,
+        // (null: a turn never pauses.)
+        "max_steps": max_steps,
+        "show_thinking": show_thinking,
         "self_edit": self_edit,
         "tools": tools.iter().map(crate::driver::app_tools::AppTool::to_json).collect::<Vec<_>>(),
         "builtin_tools": builtin_tools.as_str(),

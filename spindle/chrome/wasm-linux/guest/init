@@ -2,6 +2,9 @@
 # The wasm Linux's first process (/sbin/init in its image): the mounts every command's
 # sandbox builds on, then the runner agent (src/agent.rs), which is init from then on.
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+# The 9p root comes up open to all: only root changes what is at the top (the host sets
+# the same before it boots this, wasm-linux/ninep.mjs closeTop).
+chmod 755 /
 mount -t proc proc /proc
 mount -t devtmpfs dev /dev
 mkdir -p /dev/pts /dev/shm

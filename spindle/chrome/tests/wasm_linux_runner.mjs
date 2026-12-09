@@ -131,7 +131,7 @@ assert.deepEqual(three.map((result) => result.output), ['x\n', 'y\n', 'z\n']);
 assert.ok(togetherMs < 2500, `three 1 s commands at once took ${togetherMs} ms`);
 
 // What a command reaches: not the other copies, its own processes, no network.
-const reach = await run('b', 'ls /runs 2>&1 | head -1; echo "pid1 $(cat /proc/1/comm)"; ps | wc -l; hostname; wget -q -T 2 -O - http://1.1.1.1 >/dev/null 2>&1 && echo net || echo no-net; echo $HOME; touch /etc/x 2>&1 | head -1');
+const reach = await run('b', 'ls /runs 2>&1 | head -1; echo "pid1 $(cat /proc/1/comm)"; ps | wc -l; hostname; wget -q -T 2 -O - http://1.1.1.1 >/dev/null 2>&1 && echo net || echo no-net; echo $HOME; touch /etc/x 2>&1 | head -1; stat -c "%a %U" /; touch /x 2>&1 | head -1; cp /bin/busybox /x 2>&1 | head -1; ls /x 2>/dev/null | wc -l');
 const said = reach.output.split('\n');
 assert.match(said[0], /Permission denied/, fail('reach', reach));
 assert.equal(said[1], 'pid1 spindle-agent', fail('reach', reach));
@@ -140,6 +140,12 @@ assert.equal(said[3], 'spindle');
 assert.equal(said[4], 'no-net', fail('network', reach));
 assert.equal(said[5], '/home/spindle');
 assert.match(said[6], /denied|Read-only/, fail('the root', reach));
+// The top directory too: it is outside the mounts that hold a command's files to data,
+// and every thread's commands share it, so a command leaves nothing there.
+assert.equal(said[7], '755 root', fail('the top directory', reach));
+assert.match(said[8], /denied|Read-only/, fail('a file at the top', reach));
+assert.match(said[9], /denied|Read-only/, fail('a program at the top', reach));
+assert.equal(said[10], '0', fail('the top directory', reach));
 
 // Its home is its user's to write (ramfs takes no uid=); a command holding NUL is refused,
 // not run as an empty one.

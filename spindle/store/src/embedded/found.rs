@@ -18,11 +18,13 @@
 //!             "models": [{"id": "qwen3:8b", "context_window": 32768, "tools": true}]}]}
 //! ```
 //!
-//! A model entry may also say `max_output_tokens`, `image_input`, `tools` and
-//! `reasoning`. A provider's list is its whole list, newest first: a default model it
-//! does not name gives way to the first it does. A local entry whose `id` the catalog
-//! has (its own `local`, or a server of an imported providers.json: a provider on this
-//! computer taking no key) gives that provider the server's models.
+//! A model entry may also say `max_output_tokens`, `image_input`, `tools`, `reasoning`
+//! and `effort_levels` (the efforts it takes by name, lowest first: also those of a model
+//! the catalog knows but says none of). A provider's list is its whole list, newest
+//! first: a default model it does not name gives way to the first it does. A local entry
+//! whose `id` the catalog has (its own `local`, or a server of an imported
+//! providers.json: a provider on this computer taking no key) gives that provider the
+//! server's models.
 use super::env::Result;
 use crate::shape::sibling;
 use dext_provider_catalog::catalog::{
@@ -33,6 +35,8 @@ use serde_json::{Map, Value};
 /// The most models one provider's list may add, and the most servers.
 const MAX_MODELS: usize = 200;
 const MAX_LOCAL: usize = 16;
+/// The most efforts a model may be said to take.
+const MAX_EFFORTS: usize = 8;
 
 /// `catalog` with what was `found` (see the module).
 pub(crate) fn with_found(catalog: &ProviderCatalog, found: &Value) -> Result<ProviderCatalog> {
@@ -106,6 +110,7 @@ struct Listed {
     image_input: Option<bool>,
     tools: Option<bool>,
     reasoning: Option<bool>,
+    effort_levels: Vec<String>,
 }
 
 /// A model id as a list may give one: visible ASCII without spaces or quotes, short.
@@ -115,6 +120,15 @@ fn valid_model(id: &str) -> bool {
         && id
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || b"._:-/+@".contains(&byte))
+}
+
+/// An effort's name as a list may give one: a short lowercase word.
+fn effort_name(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .filter(|name| (1..=16).contains(&name.len()))
+        .filter(|name| name.bytes().all(|byte| byte.is_ascii_lowercase()))
+        .map(str::to_string)
 }
 
 fn entries(value: &Value, at: &str) -> Result<Vec<Listed>> {
@@ -131,13 +145,14 @@ fn entry(item: &Value, at: &str) -> Result<Listed> {
     let object: &Map<String, Value> = item
         .as_object()
         .ok_or_else(|| format!("each model of `{at}` is an object"))?;
-    const KEYS: [&str; 6] = [
+    const KEYS: [&str; 7] = [
         "id",
         "context_window",
         "max_output_tokens",
         "image_input",
         "tools",
         "reasoning",
+        "effort_levels",
     ];
     if let Some(key) = object.keys().find(|key| !KEYS.contains(&key.as_str())) {
         return Err(format!("`{key}` is not a key of a model of `{at}`"));
@@ -164,6 +179,16 @@ fn entry(item: &Value, at: &str) -> Result<Listed> {
             Some(_) => Err(format!("`{key}` of {id} is true or false")),
         }
     };
+    let effort_levels = match object.get("effort_levels") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(levels) => levels
+            .as_array()
+            .filter(|levels| levels.len() <= MAX_EFFORTS)
+            .and_then(|levels| levels.iter().map(effort_name).collect::<Option<Vec<_>>>())
+            .ok_or_else(|| {
+                format!("`effort_levels` of {id} is a list of at most {MAX_EFFORTS} effort names")
+            })?,
+    };
     Ok(Listed {
         id: id.to_string(),
         context_window: count("context_window")?,
@@ -172,6 +197,7 @@ fn entry(item: &Value, at: &str) -> Result<Listed> {
         image_input: flag("image_input")?,
         tools: flag("tools")?,
         reasoning: flag("reasoning")?,
+        effort_levels,
     })
 }
 
@@ -187,6 +213,9 @@ fn listed_spec(mut spec: ModelSpec, listed: &Listed) -> ModelSpec {
     capabilities.image_input = listed.image_input.or(capabilities.image_input);
     capabilities.tools = listed.tools.or(capabilities.tools);
     capabilities.reasoning = listed.reasoning.or(capabilities.reasoning);
+    if !listed.effort_levels.is_empty() {
+        spec.effort_levels = listed.effort_levels.clone();
+    }
     spec
 }
 
@@ -214,14 +243,24 @@ fn add_models(profile: &mut ProviderProfile, listed: &[Listed]) {
         }
         default_listed |= name.eq_ignore_ascii_case(&profile.default_model);
         first.get_or_insert_with(|| name.clone());
+        let key = name.to_ascii_lowercase();
         if let Some(position) = known {
             at = position + 1;
+            // The efforts it takes, where the catalog says none of it.
+            if !model.effort_levels.is_empty()
+                && provider::resolve_model_spec(profile, &name)
+                    .effort_levels
+                    .is_empty()
+            {
+                let mut spec = profile.model_specs.get(&key).cloned().unwrap_or_default();
+                spec.effort_levels = model.effort_levels.clone();
+                added.push((key, spec));
+            }
             continue;
         }
         // Settings the catalog has for it stay; else it follows its nearest sibling
         // (asked for as that one is, with its settings; its price is not this model's:
         // an unknown one is unpriced), with what the list says of it.
-        let key = name.to_ascii_lowercase();
         if !profile.model_specs.contains_key(&key) {
             let spec = ModelSpec {
                 follows: sibling(profile, &name).cloned(),
@@ -714,6 +753,195 @@ mod tests {
         // Found again without it, the server's provider goes.
         catalog.set_found(&json!({"local": []})).unwrap();
         assert!(provider::find_provider_profile(&catalog.provider_catalog(), "ollama").is_none());
+    }
+
+    /// What `model` of `provider` is sent for `effort`.
+    fn effort_sent(catalog: &Catalog, provider: &str, model: &str, effort: Effort) -> Value {
+        let route = catalog.route(provider, Some(model)).unwrap();
+        crate::shape::reasoning(&route, effort)
+            .unwrap()
+            .fields
+            .into_iter()
+            .find(|(name, _)| *name == "reasoning_effort")
+            .map_or(Value::Null, |(_, sent)| sent)
+    }
+
+    #[test]
+    fn a_server_that_says_which_efforts_its_model_takes_is_asked_for_those() {
+        // llama.cpp with a model whose template takes low, high and xhigh and refuses every
+        // other (as Qwen4's does): found by itself, and as a provider of the user's own list
+        // that takes a key and says nothing of its efforts.
+        let efforts = json!(["low", "high", "xhigh"]);
+        let catalog = Catalog::from_json(&json!({"version": 4, "providers": [{
+            "id": "mine", "display_name": "Mine", "api_provider": "openai",
+            "request_contract": "openai-chat-completions", "base_url": "http://127.0.0.1:8080",
+            "default_model": "loaded", "models": ["loaded", "stated"], "requires_api_key": true,
+            "model_specs": {
+                "loaded": {"context_window": 131072, "effort_levels": []},
+                "stated": {"effort_levels": ["low", "medium"]}
+            }
+        }]}))
+        .unwrap();
+        let sent = |provider: &str, model: &str| {
+            [
+                Effort::Default,
+                Effort::Low,
+                Effort::Medium,
+                Effort::High,
+                Effort::XHigh,
+                Effort::Max,
+            ]
+            .map(|effort| effort_sent(&catalog, provider, model, effort))
+        };
+        // Nothing known of them: at most high.
+        assert_eq!(
+            json!(sent("mine", "loaded")),
+            json!([null, "low", "medium", "high", "high", "high"])
+        );
+        catalog
+            .set_found(&json!({
+                "models": {"mine": [{"id": "loaded", "effort_levels": efforts},
+                                    {"id": "stated", "effort_levels": efforts}]},
+                "local": [{"id": "local", "models": [{"id": "loaded", "effort_levels": efforts}]}]
+            }))
+            .unwrap();
+        for provider in ["mine", "local"] {
+            assert_eq!(
+                json!(sent(provider, "loaded")),
+                json!([null, "low", "low", "high", "xhigh", "xhigh"]),
+                "{provider}"
+            );
+        }
+        // The rest of its entry stays, and efforts the user's list states are the user's.
+        let mine = profile(&catalog, "mine");
+        assert_eq!(mine.model_specs["loaded"].context_window, Some(131_072));
+        assert_eq!(mine.model_specs["stated"].effort_levels, ["low", "medium"]);
+        // Gone with the server's word; anything but a few short names is refused.
+        catalog.set_found(&json!({})).unwrap();
+        assert_eq!(
+            effort_sent(&catalog, "mine", "loaded", Effort::XHigh),
+            "high"
+        );
+        for bad in [
+            json!("high"),
+            json!([1]),
+            json!([""]),
+            json!(["X high"]),
+            json!(vec!["low"; 9]),
+        ] {
+            let found = json!({"models": {"mine": [{"id": "loaded", "effort_levels": bad}]}});
+            assert!(catalog.set_found(&found).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_model_on_this_computer_asks_for_at_most_half_its_window() {
+        // Ollama ran the model with 32,768 tokens of context; max effort asks for
+        // an answer and a reasoning allowance of 98,304. Asked for in full, the history
+        // had no room and compaction never came (2026-12-02, an Ollama thread halted).
+        let catalog = Catalog::builtin();
+        catalog
+            .set_found(&json!({"local": [{
+                "id": "ollama", "name": "Ollama", "base_url": "http://127.0.0.1:11434/v1/",
+                "models": [
+                    {"id": "inkling-2-mini:latest", "context_window": 32768, "tools": true, "reasoning": true},
+                    {"id": "big:latest", "context_window": 131072, "tools": true, "reasoning": true}
+                ]
+            }]}))
+            .unwrap();
+        for (model, cap) in [("inkling-2-mini:latest", 16_384), ("big:latest", 65_536)] {
+            let route = catalog.route("ollama", Some(model)).unwrap();
+            for effort in [Effort::Default, Effort::High, Effort::Max] {
+                let reasoning = crate::shape::reasoning(&route, effort).unwrap();
+                assert!(
+                    reasoning.answer + reasoning.allowance <= cap,
+                    "{model} {effort:?}"
+                );
+                assert!(
+                    reasoning.answer >= cap.min(32_768) / 2,
+                    "{model} {effort:?}"
+                );
+                let budget = crate::shape::history_budget(&route, effort).unwrap();
+                assert!(
+                    budget >= crate::driver::token_bytes(u64::from(cap)),
+                    "{model} {effort:?}: history keeps the half the reply leaves: {budget}"
+                );
+            }
+            let max = crate::shape::reasoning(&route, Effort::Max).unwrap();
+            assert!(
+                max.fields.contains(&("max_tokens", json!(cap))),
+                "{model}: {:?}",
+                max.fields
+            );
+        }
+    }
+
+    #[test]
+    fn a_small_window_keeps_room_for_the_system_text_and_tools_beside_its_history() {
+        // The route's budget leaves a fifth of the room beside the reply for the system
+        // text and tools: a 32K model at max effort has 3,277 tokens of it, and Spindle's
+        // every tool and its prompt take more (the browser's page tools and guide, more
+        // again). Its history then keeps less, so the request fits the window; a large
+        // window keeps what it kept.
+        use crate::driver::{HISTORY_MIN, history_room};
+        use crate::shape::Offer;
+        let offered = Offer::BUILTIN.bytes(true, true, None);
+        assert!(
+            offered > 10 * 1024,
+            "every built-in tool and the prompt: {offered} bytes"
+        );
+        let catalog = Catalog::builtin();
+        catalog
+            .set_found(&json!({"local": [{
+                "id": "ollama", "name": "Ollama", "base_url": "http://127.0.0.1:11434/v1/",
+                "models": [{"id": "small:latest", "context_window": 32768, "tools": true, "reasoning": true}]
+            }]}))
+            .unwrap();
+        let route = catalog.route("ollama", Some("small:latest")).unwrap();
+        let window = crate::shape::window(&route).unwrap();
+        let reasoning = crate::shape::reasoning(&route, Effort::Max).unwrap();
+        let reply = reasoning.answer + reasoning.allowance;
+        let budget = crate::shape::history_budget(&route, Effort::Max).unwrap();
+        let room = history_room(budget, Some(window), reply, offered);
+        assert!(room < budget, "{room} of {budget}");
+        // History, prompt and tools at three bytes a token, and the reply: within it.
+        assert!(
+            (room + offered) as u64 / 3 + u64::from(reply) <= window,
+            "{room} + {offered} bytes and {reply} tokens in {window}"
+        );
+        // Nothing to spare: the floor holds.
+        assert_eq!(history_room(budget, Some(8192), 4096, offered), HISTORY_MIN);
+        // Unknown windows, and every catalog model at every effort: as before.
+        assert_eq!(history_room(budget, None, reply, offered), budget);
+        let models = provider::default_provider_catalog();
+        let mut checked = 0;
+        for profile in &models.providers {
+            for model in provider::curated_provider_models(profile) {
+                let Ok(route) = catalog.route(&profile.id, Some(&model)) else {
+                    continue;
+                };
+                let Some(window) = crate::shape::window(&route) else {
+                    continue;
+                };
+                for effort in Effort::ALL {
+                    let (Ok(budget), Ok(reasoning)) = (
+                        crate::shape::history_budget(&route, effort),
+                        crate::shape::reasoning(&route, effort),
+                    ) else {
+                        continue;
+                    };
+                    let reply = reasoning.answer + reasoning.allowance;
+                    assert_eq!(
+                        history_room(budget, Some(window), reply, offered),
+                        budget,
+                        "{}/{model} {effort:?}",
+                        profile.id
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 400, "{checked}");
     }
 
     #[test]

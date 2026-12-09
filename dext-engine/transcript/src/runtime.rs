@@ -187,7 +187,7 @@ impl TurnRuntimeState {
     }
 
     pub fn bash_similarity_guard(&mut self, similarity_key: Option<&str>) -> Option<String> {
-        let sim_key = similarity_key?;
+        let sim_key = recorded_key(similarity_key?)?;
         let is_file_tool = sim_key.contains("write_file:") || sim_key.contains("edit_file:");
         let similar_unproductive = self
             .bash_attempt_history
@@ -223,10 +223,19 @@ impl TurnRuntimeState {
 
     pub fn tool_retry_guard(&mut self, tool_name: &str, error_summary: &str) -> Option<String> {
         let key = normalize_tool_failure_key(tool_name, error_summary);
+        let key = recorded_key(&key)?;
+        // A full table counts the failures it already holds and no new kind: the
+        // guard lapses for those rather than the turn's state growing past what a
+        // checkpoint holds.
+        if !self.tool_failure_budget.contains_key(key)
+            && self.tool_failure_budget.len() >= MAX_RUNTIME_ENTRIES
+        {
+            return None;
+        }
         let entry = self
             .tool_failure_budget
-            .entry(key)
-            .or_insert_with(|| (error_summary.to_string(), 0));
+            .entry(key.to_string())
+            .or_insert_with(|| (clip(error_summary, FAILURE_TEXT_BYTES).to_string(), 0));
         entry.1 = entry.1.saturating_add(1);
         if entry.1 > Self::TOOL_RETRY_BUDGET {
             self.telemetry.circuit_breaker_trips =
@@ -308,9 +317,15 @@ impl TurnRuntimeState {
                 || host.starts_with("127.")
                 || host == "0.0.0.0"
         };
+        // With the table of probed hosts full, no further host can be recorded as
+        // probed: the gate lapses rather than block every new source for good. The
+        // same for a "host" too long to be one (it is never recorded).
+        if self.host_probe_passed.len() >= MAX_RUNTIME_ENTRIES {
+            return None;
+        }
         let unprobed: Vec<String> = hosts
             .iter()
-            .filter(|h| !self.host_probe_passed.contains(*h) && !loopback(h))
+            .filter(|h| recordable_host(h) && !self.host_probe_passed.contains(*h) && !loopback(h))
             .cloned()
             .collect();
         if unprobed.is_empty() {
@@ -340,6 +355,12 @@ impl TurnRuntimeState {
                         self.total_auth_failure_events.saturating_add(1);
                     let mut newly_blocked: Vec<String> = Vec::new();
                     for host in input.hosts {
+                        if !recordable_host(host)
+                            || (!self.host_auth_failures.contains_key(host)
+                                && self.host_auth_failures.len() >= MAX_RUNTIME_ENTRIES)
+                        {
+                            continue;
+                        }
                         let entry = self.host_auth_failures.entry(host.clone()).or_insert(0);
                         *entry = entry.saturating_add(1);
                         if *entry >= AUTH_CIRCUIT_BREAKER_THRESHOLD
@@ -361,12 +382,23 @@ impl TurnRuntimeState {
                     }
                 } else if ok {
                     for host in input.hosts {
-                        self.host_probe_passed.insert(host.clone());
+                        if recordable_host(host)
+                            && self.host_probe_passed.len() < MAX_RUNTIME_ENTRIES
+                        {
+                            self.host_probe_passed.insert(host.clone());
+                        }
                     }
                 }
             }
 
-            if let Some(cache_key) = input.cache_key {
+            // A key past what a checkpoint holds is not cached (cut short, it could
+            // answer for another request), and a full cache takes no new request.
+            if let Some(cache_key) = input.cache_key.filter(|key| {
+                !key.is_empty()
+                    && key.len() <= MAX_RUNTIME_KEY_BYTES
+                    && (self.external_result_cache.contains_key(*key)
+                        || self.external_result_cache.len() < MAX_RUNTIME_ENTRIES)
+            }) {
                 self.external_result_cache.insert(
                     cache_key.to_string(),
                     (
@@ -377,7 +409,7 @@ impl TurnRuntimeState {
             }
         }
 
-        if let Some(sim_key) = input.bash_similarity_key {
+        if let Some(sim_key) = input.bash_similarity_key.and_then(recorded_key) {
             let productive = ok
                 && !auth_failure
                 && (input.content.trim().chars().count() >= 80
@@ -418,6 +450,42 @@ pub const MAX_RUNTIME_ENTRIES: usize = 1024;
 const MAX_RUNTIME_KEY_BYTES: usize = 4096;
 const MAX_RUNTIME_TEXT_BYTES: usize = 8192;
 const MAX_BASH_ATTEMPT_HISTORY: usize = 64;
+/// The most of one word a similarity key keeps (its 24 words then fit a key).
+const SIMILARITY_WORD_BYTES: usize = 128;
+/// The most of a failure's text its budget entry keeps (it is quoted back in one line).
+const FAILURE_TEXT_BYTES: usize = 1024;
+/// A DNS name is at most 253 bytes; what is longer is no host to count.
+const MAX_HOST_BYTES: usize = 253;
+const _: () = assert!(24 * (SIMILARITY_WORD_BYTES + 1) <= MAX_RUNTIME_KEY_BYTES);
+const _: () = assert!(FAILURE_TEXT_BYTES <= MAX_RUNTIME_TEXT_BYTES);
+
+// What the state records is held to what a checkpoint accepts where it is recorded:
+// tool calls are the model's (a command of several kilobytes, an empty one, a turn of
+// thousands of steps), and state that could not be saved would stop its thread at that
+// step for good. So a long key is cut, an empty one is not recorded, and a full table
+// stops growing; each guard then lapses for what it could not record.
+
+/// `text` cut to at most `max` bytes, on a character boundary.
+fn clip(text: &str, max: usize) -> &str {
+    if text.len() <= max {
+        return text;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// A similarity or failure key as it is recorded and compared: none when empty, cut to
+/// what a checkpoint holds.
+fn recorded_key(key: &str) -> Option<&str> {
+    (!key.is_empty()).then(|| clip(key, MAX_RUNTIME_KEY_BYTES))
+}
+
+fn recordable_host(host: &str) -> bool {
+    !host.is_empty() && host.len() <= MAX_HOST_BYTES
+}
 
 /// Canonical `DRS1` body: every map/set is a strictly ascending vector so one
 /// state has exactly one encoding. Decision state only; it carries no approval,
@@ -567,7 +635,9 @@ impl TurnRuntimeState {
 }
 
 impl TurnRuntimeState {
-    /// Fails closed with `Bounds` instead of truncating decision state.
+    /// Refuses with `Bounds` what is past the format's limits. The recording methods
+    /// keep the state within them (`recorded_key`, the tables' caps), so this refuses
+    /// only state made some other way.
     pub fn checkpoint(&self) -> Result<Vec<u8>, crate::checkpoint::Error> {
         let mut external_result_cache: Vec<_> = self
             .external_result_cache
@@ -2192,7 +2262,7 @@ pub fn normalize_bash_similarity_key(command: &str) -> String {
             } else if tok.chars().all(|c| c.is_ascii_digit()) {
                 "<num>".to_string()
             } else {
-                tok.to_ascii_lowercase()
+                clip(tok, SIMILARITY_WORD_BYTES).to_ascii_lowercase()
             }
         })
         .take(24)
