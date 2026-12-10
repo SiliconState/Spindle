@@ -64,6 +64,27 @@ elif ! grep -q 'releases/latest/download/spindle-browser\.zip' site/llms.txt || 
 elif grep -qE 'releases/download/browser-v[0-9]|spindle-browser-[0-9]' site/llms.txt; then
     fail "site/llms.txt names one release where it should offer the latest"
 fi
+# The stage: every tab has its radio and its scene, in one order, and the stylesheet shows
+# each (a tab added to the page and not to the stylesheet would open nothing).
+css=site/assets/site.css
+radios=$(grep -oE '<input type="radio" name="stage" id="st-[0-9]+"' "$page" | grep -oE 'st-[0-9]+' | tr '\n' ' ' || true)
+labels=$(grep -oE '<label for="st-[0-9]+"' "$page" | grep -oE 'st-[0-9]+' | tr '\n' ' ' || true)
+scenes=$(grep -c '<figure class="scene">' "$page" || true)
+if [ -z "$radios" ] || [ "$radios" != "$labels" ] || [ "$(wc -w <<<"$radios")" -ne "$scenes" ]; then
+    fail "$page: the stage's tabs ($labels), radios ($radios) and $scenes scenes do not match"
+fi
+nth=0
+for tab in $radios; do
+    nth=$((nth + 1))
+    grep -qF "#$tab:checked ~ .stage-scenes > :nth-child($nth)" "$css" || fail "$css shows no scene for the stage's tab $tab"
+    grep -qF "#$tab:checked ~ .stage-tabs label[for=\"$tab\"]" "$css" || fail "$css does not mark the stage's tab $tab as the one chosen"
+done
+# A picture or stylesheet a page points at is in the site.
+for file in site/index.html site/browser/index.html site/privacy/index.html; do
+    for path in $(grep -oE '(src|href)="(\.\./)?assets/[^"#?]+' "$file" | sed -E 's/^(src|href)="//' | sort -u || true); do
+        [ -s "$(dirname "$file")/$path" ] || fail "$file points at $path, which is not in the site"
+    done
+done
 # The Chrome Web Store needs a privacy policy at a working address.
 [ -s site/privacy/index.html ] || fail "site/privacy/index.html (the privacy policy the store links to) is missing"
 grep -q 'Limited Use' site/privacy/index.html || fail "the privacy policy has no Limited Use statement"

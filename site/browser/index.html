@@ -53,7 +53,7 @@
         <a class="button primary big" href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip">Download for Chrome, Edge and Brave</a>
         <a class="button big" href="#install">How to install</a>
       </div>
-      <p class="note" style="margin-top:16px">Free, MIT licensed. The latest release, a zip of about 70 MB.
+      <p class="note" style="margin-top:1rem">Free, MIT licensed. The latest release, a zip of about 70 MB.
         <a href="https://github.com/SiliconState/Spindle/blob/main/CHANGELOG.md">What is new</a>.</p>
 
       </div>
@@ -136,7 +136,7 @@
               alt="An architectural sheet that Spindle drew, open in a tab: a cabin's floor plan with dimensions, its front elevation, a section through the loft, a room schedule and a title block. Spindle's reply lists the floor areas."></a>
             <figcaption>
               <h3>It draws to scale.</h3>
-              <p>From three sentences about a cabin, Spindle wrote the building down once in numbers and drew
+              <p>From two sentences about a cabin, Spindle wrote the building down once in numbers and drew
                 the sheet from them: plan, elevation and section, with dimensions and schedules that add up.</p>
               <ul class="ticks">
                 <li>Areas and schedules worked out, not typed</li>
@@ -175,7 +175,7 @@
             </figcaption>
           </figure>
         </div>
-        <p class="note" style="margin-top:14px">The real extension, on made-up sites.</p>
+        <p class="note" style="margin-top:0.875rem">The real extension, on made-up sites.</p>
       </div>
       <ul class="facts" aria-label="In short">
         <li><b>No account, no backend</b><span>Requests go from your browser straight to the model you chose.</span></li>
@@ -243,8 +243,8 @@
           with every committed step kept. Continue takes it on, or let threads go on by themselves after a
           restart.</p></li>
         <li><h3>You always know what was sent.</h3><p>A request cut off mid-reply may have reached your provider.
-          Spindle records that and says so. It is sent again as your setting says: by itself, up to three
-          times, or only on your Retry.</p></li>
+          Spindle records that and says so. It is sent again by itself, up to three times, unless you turn
+          that off; then only on your Retry.</p></li>
         <li><h3>Go back to before a message.</h3><p>The conversation and the workspace's files return together,
           so no file from the undone future is left behind.</p></li>
         <li><h3>Storage that holds through a crash.</h3><p>The browser's files carry a checksum and record
@@ -280,7 +280,7 @@
           <p>Give a thread a spending limit and nothing is sent that would pass it. A turn pauses after
             1,000 model requests, or the number you set.</p></div>
       </div>
-      <details class="more" style="margin-top:28px"><summary>What it cannot promise <small>read this before you trust it with something that matters</small></summary>
+      <details class="more" style="margin-top:1.75rem"><summary>What it cannot promise <small>read this before you trust it with something that matters</small></summary>
         <div><ul>
           <li>A page can carry text written to steer an agent. Turn on page reading for sites you trust, and
             read what the agent proposes before it acts on anything that matters.</li>
@@ -317,9 +317,9 @@
         <li>Ollama <small>free, local</small></li>
         <li>LM Studio <small>free, local</small></li>
         <li>llama.cpp <small>free, local</small></li>
-        <li>Your own <small>providers.json</small></li>
+        <li>Your own <small>json file</small></li>
       </ul>
-      <details class="more" style="margin-top:16px"><summary>How models are found <small>and what stays on your computer</small></summary>
+      <details class="more" style="margin-top:1rem"><summary>How models are found <small>and what stays on your computer</small></summary>
         <div class="wide"><p style="max-width:84ch">Spindle asks each provider you set up for its own model list, so a model released
           later is there the day your provider offers it. It finds Ollama, LM Studio and llama.cpp running on
           your computer: their models cost nothing, and what a thread sends them stays on your computer
@@ -327,7 +327,7 @@
           OpenAI sets. Anthropic models take an API key; a Claude subscription sign-in is not offered. Any
           OpenAI-compatible endpoint can be added with a <code>providers.json</code>. Each key is sealed in
           the extension's own storage and goes only to its provider.</p>
-          <div class="shot" style="max-width:820px"><img loading="lazy" src="../assets/shots/models.webp" width="1152" height="700"
+          <div class="shot" style="max-width:51.25rem"><img loading="lazy" src="../assets/shots/models.webp" width="1152" height="700"
             alt="Spindle's Settings, Providers: ChatGPT, OpenAI API, Anthropic, DeepSeek, ZAI GLM and Kimi Code, two with keys saved, and local model servers below."></div></div></details>
     </div>
   </section>
@@ -470,8 +470,8 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
       <details class="qa"><summary>What happens if the browser closes in the middle of a turn?</summary>
         <div><p>When it starts again, the thread says it was interrupted, with every committed step kept, and
           Continue goes on. Turn on <strong>Go on after a restart</strong> and it goes on by itself. A request that
-          was cut off may have been billed; whether it is sent again by itself is a setting of its own, and
-          Retry always sends it once more if you choose.</p></div></details>
+          was cut off may have been billed; whether it is sent again by itself is a setting of its own, on
+          until you turn it off, and Retry always sends it once more if you choose.</p></div></details>
       <details class="qa"><summary>Can I use a model on my own computer?</summary>
         <div><p>Yes. Start Ollama, LM Studio or llama.cpp's llama-server and choose <strong>Use a model on this
           computer</strong>. It takes no key (unless your server asks for one), costs nothing, and what a thread
