@@ -131,10 +131,15 @@ a.shot { display: block; }
 /* One stage, several scenes: a radio group shows one picture and what it shows. It
    works without scripts (the arrow keys move between scenes); printed, or without this
    stylesheet, every scene shows. */
-.stage { margin-top: clamp(1.875rem, 4.5vw, 3rem); }
+.stage { margin-top: clamp(1.875rem, 4.5vw, 3rem); container-type: inline-size; }
 .stage > input { position: absolute; opacity: 0; pointer-events: none; }
-.stage-tabs { display: flex; flex-wrap: wrap; gap: 0.375rem; margin-bottom: 0.875rem; }
-.stage-tabs label { font: 500 0.7812rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--rule); padding: 0.5625rem 0.875rem; cursor: pointer; user-select: none; }
+/* Seven tabs: one row where the stage is wide enough for it, two flush rows of four where
+   it is not (the last tab takes two places). */
+.stage-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.375rem; margin-bottom: 0.875rem; }
+.stage-tabs label { font: 500 0.7812rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; text-align: center; white-space: nowrap; color: var(--muted); border: 1px solid var(--rule); padding: 0.5625rem 0.25rem; cursor: pointer; user-select: none; }
+.stage-tabs label:last-child { grid-column: span 2; }
+@container (min-width: 43.5rem) { .stage-tabs { display: flex; flex-wrap: wrap; } .stage-tabs label { padding: 0.5625rem 0.875rem; } }
+@container (max-width: 20.5rem) { .stage-tabs label { font-size: 0.7rem; letter-spacing: .03em; } }
 .stage-tabs label:hover { color: var(--ink); border-color: var(--ink); }
 .scene { display: none; margin: 0; }
 .hero .stage .shot { margin-top: 0; }
@@ -144,13 +149,16 @@ a.shot { display: block; }
 .scene .ticks { grid-column: 2; grid-row: 1 / span 2; margin: 0.25rem 0 0; }
 #st-1:checked ~ .stage-scenes > :nth-child(1), #st-2:checked ~ .stage-scenes > :nth-child(2),
 #st-3:checked ~ .stage-scenes > :nth-child(3), #st-4:checked ~ .stage-scenes > :nth-child(4),
-#st-5:checked ~ .stage-scenes > :nth-child(5) { display: block; }
+#st-5:checked ~ .stage-scenes > :nth-child(5), #st-6:checked ~ .stage-scenes > :nth-child(6),
+#st-7:checked ~ .stage-scenes > :nth-child(7) { display: block; }
 #st-1:checked ~ .stage-tabs label[for="st-1"], #st-2:checked ~ .stage-tabs label[for="st-2"],
 #st-3:checked ~ .stage-tabs label[for="st-3"], #st-4:checked ~ .stage-tabs label[for="st-4"],
-#st-5:checked ~ .stage-tabs label[for="st-5"] { background: var(--ink); border-color: var(--ink); color: var(--page); }
+#st-5:checked ~ .stage-tabs label[for="st-5"], #st-6:checked ~ .stage-tabs label[for="st-6"],
+#st-7:checked ~ .stage-tabs label[for="st-7"] { background: var(--ink); border-color: var(--ink); color: var(--page); }
 #st-1:focus-visible ~ .stage-tabs label[for="st-1"], #st-2:focus-visible ~ .stage-tabs label[for="st-2"],
 #st-3:focus-visible ~ .stage-tabs label[for="st-3"], #st-4:focus-visible ~ .stage-tabs label[for="st-4"],
-#st-5:focus-visible ~ .stage-tabs label[for="st-5"] { outline: 2px solid var(--accent); outline-offset: 3px; }
+#st-5:focus-visible ~ .stage-tabs label[for="st-5"], #st-6:focus-visible ~ .stage-tabs label[for="st-6"],
+#st-7:focus-visible ~ .stage-tabs label[for="st-7"] { outline: 2px solid var(--accent); outline-offset: 3px; }
 @media (max-width: 760px) { .scene figcaption { grid-template-columns: minmax(0, 1fr); } .scene .ticks { grid-column: 1; grid-row: auto; margin-top: 0.5rem; } }
 @media print { .scene { display: block; margin-bottom: 1.5rem; } .stage-tabs { display: none; } }
 
@@ -398,6 +406,7 @@ footer a { color: var(--muted); }
 /* ---- Wide screens ---------------------------------------------------------------- */
 /* A section's heading stands beside what it heads, and stays in view while that is read.
    Only where a section has such a heading (a page of prose has none). */
+@media (min-width: 1180px) and (max-width: 1399px) { .hero-split { --stage-share: 1.2fr; } }
 @media (min-width: 1180px) {
   .block > .wrap:has(> .head) { display: grid; grid-template-columns: minmax(15rem, 0.36fr) minmax(0, 1fr); column-gap: clamp(2.5rem, 4.5vw, 6rem); }
   .block > .wrap:has(> .head) > .head { grid-column: 1; grid-row: 1 / span 12; align-self: start; position: sticky; top: 5.75rem; margin-bottom: 0; }
@@ -406,7 +415,7 @@ footer a { color: var(--muted); }
   .block .head p { max-width: 38ch; }
 
   /* The hero: what it is on the left, the thing itself on the right. */
-  .hero-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); grid-template-rows: auto 1fr; gap: 0 clamp(2.5rem, 4.5vw, 6rem); align-items: start; }
+  .hero-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, var(--stage-share, 1.45fr)); grid-template-rows: auto 1fr; gap: 0 clamp(2.5rem, 4.5vw, 6rem); align-items: start; }
   .hero-split > .hero-text { grid-column: 1; grid-row: 1; }
   .hero-split > .stage, .hero-split > .ways { grid-column: 2; grid-row: 1 / span 2; }
   .hero-split > .facts { grid-column: 1; grid-row: 2; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 2.25rem; }

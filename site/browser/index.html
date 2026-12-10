@@ -63,12 +63,16 @@
         <input type="radio" name="stage" id="st-3">
         <input type="radio" name="stage" id="st-4">
         <input type="radio" name="stage" id="st-5">
+        <input type="radio" name="stage" id="st-6">
+        <input type="radio" name="stage" id="st-7">
         <div class="stage-tabs">
           <label for="st-1">Research</label>
           <label for="st-2">Analyze</label>
           <label for="st-3">Act</label>
           <label for="st-4">Build</label>
-          <label for="st-5">In the background</label>
+          <label for="st-5">Draw</label>
+          <label for="st-6">Model</label>
+          <label for="st-7">In the background</label>
         </div>
         <div class="stage-scenes">
           <figure class="scene">
@@ -124,6 +128,35 @@
                 <li>Clicks through its own pages and reads their console</li>
                 <li>Pictures them at a phone's width</li>
                 <li>Download the folder when it works</li>
+              </ul>
+            </figcaption>
+          </figure>
+          <figure class="scene">
+            <a class="shot" href="../assets/shots/draw.webp" aria-label="Open this picture at full size"><img loading="lazy" src="../assets/shots/draw.webp" width="1152" height="700"
+              alt="An architectural sheet that Spindle drew, open in a tab: a cabin's floor plan with dimensions, its front elevation, a section through the loft, a room schedule and a title block. Spindle's reply lists the floor areas."></a>
+            <figcaption>
+              <h3>It draws to scale.</h3>
+              <p>From three sentences about a cabin, Spindle wrote the building down once in numbers and drew
+                the sheet from them: plan, elevation and section, with dimensions and schedules that add up.</p>
+              <ul class="ticks">
+                <li>Areas and schedules worked out, not typed</li>
+                <li>Move a wall in the script and draw it again</li>
+                <li>A vector file you can download and print</li>
+              </ul>
+            </figcaption>
+          </figure>
+          <figure class="scene">
+            <a class="shot" href="../assets/shots/model.webp" aria-label="Open this picture at full size"><img loading="lazy" src="../assets/shots/model.webp" width="1152" height="700"
+              alt="A six-axis robot arm that Spindle modelled, drawn in 3D in a tab with its reach, tool point and a field for each joint. Spindle set three joints through the page and reports where the tool point is."></a>
+            <figcaption>
+              <h3>It models in 3D.</h3>
+              <p>Asked for a six-axis robot arm, Spindle modelled it from a table of links, wrote the page that
+                draws it, posed it through that page and read the tool point back. The meshes and a URDF
+                are in the workspace.</p>
+              <ul class="ticks">
+                <li>Orbit it, turn a joint, read where the tool is</li>
+                <li>STL and URDF out, every part a closed solid</li>
+                <li>No 3D library: one page that works offline</li>
               </ul>
             </figcaption>
           </figure>
