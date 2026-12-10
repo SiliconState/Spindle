@@ -82,6 +82,11 @@ body{
 }
 ::selection{background:var(--accent);color:var(--paper)}
 .wrap{max-width:1320px;margin:0 auto;padding:26px clamp(14px,3vw,38px) 54px}
+/* On a large screen the whole plate is drawn larger, so it fills the window as the rest of
+   the site does (its sizes are fixed, in the manner of a printed sheet). */
+@media(min-width:1700px){body{zoom:1.2}}
+@media(min-width:2100px){body{zoom:1.45}}
+@media(min-width:2800px){body{zoom:1.75}}
 .hero{display:grid;grid-template-columns:minmax(0,1fr) 260px;gap:28px;border-bottom:1px solid var(--line);padding:4px 0 24px}
 .kicker{font-size:10px;letter-spacing:.17em;text-transform:uppercase;color:var(--muted)}
 h1{margin:14px 0 12px;font-size:clamp(38px,7vw,78px);line-height:.9;letter-spacing:-.075em;font-weight:800;text-transform:uppercase}
