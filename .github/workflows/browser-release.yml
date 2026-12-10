@@ -312,4 +312,4 @@ jobs:
           if [ "$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" = true ]; then
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
           fi
-          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json name,isDraft,isLatest,assets --jq '{name, isDraft, isLatest, assets: [.assets[] | "\(.name) \(.size)"]}'
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json name,isDraft,assets --jq '{name, isDraft, assets: [.assets[] | "\(.name) \(.size)"]}'
