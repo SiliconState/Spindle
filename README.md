@@ -211,11 +211,17 @@ first. How it is built: [docs/chrome.md](docs/chrome.md) and
 | [Architecture](docs/architecture.md) | [Clients](docs/clients.md) | [Tools and execution](docs/tools.md) |
 | [Security](SECURITY.md) | [Testing](docs/testing.md) | [Web UI host](docs/host.md) |
 | [Changelog](CHANGELOG.md) | [Adding a model](docs/MODELS.md) | [Embedded package](docs/embedded.md) |
+| [For agents](docs/agents.md) | | |
 | | | [Spindle for Browser](docs/chrome.md) |
 | | | [Browser Linux](docs/browser-linux.md) |
 | | | [Engine crates](docs/engine.md) |
 
 All of it is indexed in [docs/README.md](docs/README.md).
+
+**For AI agents.** If you are an agent asked to install or use Spindle, read
+[docs/agents.md](docs/agents.md) (the site serves a short form at
+[llms.txt](https://siliconstate.github.io/Spindle/llms.txt)); to change this repository,
+[AGENTS.md](AGENTS.md).
 
 ## Repository layout
 

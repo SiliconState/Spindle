@@ -23,6 +23,7 @@ implement what each page describes.
 | [Clients](clients.md) | The Node.js and Python clients, and the fetch-only `RemoteClient` |
 | [Testing](testing.md) | Test suites, how to run them, CI and dependency policy |
 | [Changelog](../CHANGELOG.md) | What each release changed, newest first; a release's notes are its section |
+| [For agents](agents.md) | For an AI agent asked to install Spindle, set it up or drive it: what to run, what the answers mean, what only the person can do |
 | [Adding a model](MODELS.md) | For a person or an agent asked to add a model, whichever the provider: what to read in its release notes, then a catalog row, a built-in row, or rules of its own |
 
 ## Components
