@@ -118,8 +118,44 @@ pre .c { color: var(--muted); }
    cards: an ink rule and a flat offset shadow. */
 .shot { margin: 0; border: 1.5px solid var(--ink); background: var(--surface); box-shadow: 12px 12px 0 var(--soft); }
 .shot img { display: block; width: 100%; height: auto; }
+a.shot { display: block; }
 .shot figcaption { font-size: 13.5px; color: var(--muted); padding: 10px 14px; border-top: 1px solid var(--line); }
 .hero .shot { margin-top: clamp(32px, 5vw, 56px); }
+
+/* One stage, several scenes: a radio group shows one picture and what it shows. It
+   works without scripts (the arrow keys move between scenes); printed, or without this
+   stylesheet, every scene shows. */
+.stage { margin-top: clamp(30px, 4.5vw, 48px); }
+.stage > input { position: absolute; opacity: 0; pointer-events: none; }
+.stage-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.stage-tabs label { font: 500 12.5px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); border: 1px solid var(--rule); padding: 9px 14px; cursor: pointer; user-select: none; }
+.stage-tabs label:hover { color: var(--ink); border-color: var(--ink); }
+.scene { display: none; margin: 0; }
+.hero .stage .shot { margin-top: 0; }
+.scene figcaption { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 6px clamp(24px, 4vw, 56px); margin-top: 34px; align-items: start; }
+.scene h3 { grid-column: 1; font-size: clamp(1.3rem, 2vw, 1.6rem); margin: 0; }
+.scene p { grid-column: 1; color: var(--muted); margin: 0; font-size: 16px; max-width: 58ch; }
+.scene .ticks { grid-column: 2; grid-row: 1 / span 2; margin: 4px 0 0; }
+#st-1:checked ~ .stage-scenes > :nth-child(1), #st-2:checked ~ .stage-scenes > :nth-child(2),
+#st-3:checked ~ .stage-scenes > :nth-child(3), #st-4:checked ~ .stage-scenes > :nth-child(4),
+#st-5:checked ~ .stage-scenes > :nth-child(5) { display: block; }
+#st-1:checked ~ .stage-tabs label[for="st-1"], #st-2:checked ~ .stage-tabs label[for="st-2"],
+#st-3:checked ~ .stage-tabs label[for="st-3"], #st-4:checked ~ .stage-tabs label[for="st-4"],
+#st-5:checked ~ .stage-tabs label[for="st-5"] { background: var(--ink); border-color: var(--ink); color: var(--page); }
+#st-1:focus-visible ~ .stage-tabs label[for="st-1"], #st-2:focus-visible ~ .stage-tabs label[for="st-2"],
+#st-3:focus-visible ~ .stage-tabs label[for="st-3"], #st-4:focus-visible ~ .stage-tabs label[for="st-4"],
+#st-5:focus-visible ~ .stage-tabs label[for="st-5"] { outline: 2px solid var(--accent); outline-offset: 3px; }
+@media (max-width: 760px) { .scene figcaption { grid-template-columns: minmax(0, 1fr); } .scene .ticks { grid-column: 1; grid-row: auto; margin-top: 8px; } }
+@media print { .scene { display: block; margin-bottom: 24px; } .stage-tabs { display: none; } }
+
+/* A short list of things, three across: a name and a line each, no boxes. */
+.mini { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px 36px; }
+.mini h3 { font-size: 1.08rem; margin-bottom: 5px; }
+.mini p { color: var(--muted); font-size: 15px; margin: 0; }
+.mini .tag { font: 500 11px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--accent); display: block; margin-bottom: 9px; }
+.mini.ruled { border-top: 1px solid var(--line); padding-top: 30px; margin-top: clamp(32px, 4.5vw, 48px); }
+@media (max-width: 900px) { .mini { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .mini { grid-template-columns: minmax(0, 1fr); } }
 
 /* A row of short facts under the hero. */
 .facts { list-style: none; margin: clamp(36px, 5vw, 56px) 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
@@ -175,6 +211,11 @@ details.more[open] summary::before { content: "\2212"; }
 details.more summary small { font-weight: 400; color: var(--muted); font-size: 14px; }
 details.more > div { padding: 0 18px 18px 42px; color: var(--muted); font-size: 15.5px; max-width: 84ch; }
 details.more > div pre { margin-top: 10px; }
+details.more > div.wide { max-width: none; padding-left: 18px; }
+details.more figure.diagram, details.more .table-scroll, details.more .shot { margin-top: 12px; }
+details.more ul { padding-left: 20px; margin: 0 0 10px; } details.more li { margin-bottom: 6px; }
+details.qa .table-scroll, details.qa figure.diagram { margin: 12px 0 6px; }
+details.qa div.wide { max-width: none; }
 
 /* Three ways to run it (the home page): each a card with its own way in. */
 .ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin-top: clamp(36px, 5vw, 56px); }
@@ -189,8 +230,8 @@ details.more > div pre { margin-top: 10px; }
 .hero .actions { margin-bottom: 4px; }
 .hero h1 { max-width: 20ch; }
 .hero h1 em, .closing h2 em { font-style: italic; color: var(--accent); }
-section.block { padding: clamp(56px, 8vw, 96px) 0; border-top: 1px solid var(--line); }
-.head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 36px; }
+section.block { padding: clamp(48px, 6.5vw, 80px) 0; border-top: 1px solid var(--line); }
+.head { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-bottom: 30px; }
 .head .num { font: 500 12px/1 var(--mono); letter-spacing: .14em; color: var(--accent); }
 .head p { color: var(--muted); max-width: 64ch; margin: 0; }
 

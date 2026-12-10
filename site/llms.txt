@@ -1,0 +1,66 @@
+# Spindle
+
+> Spindle is an open-source (MIT) durable agent engine. Every step of a session is a committed revision of the conversation, the workspace's files and the app state, so a run that is killed resumes where it stopped and a model request is never sent twice by accident. It comes as Spindle for Browser (an extension for Chrome, Edge and Brave with a Linux inside), a native `spindle` binary, and a package to embed. There is no Spindle account and no Spindle server: requests go from the user's machine to the model provider they chose.
+
+This file is for AI agents asked to install Spindle, set it up, or get work done with it. The full guide is [docs/agents.md](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/agents.md); the essentials follow.
+
+## Ground rules
+
+- Never handle the user's API keys. They type a key into `spindle login PROVIDER` at its prompt, or into Spindle for Browser's Settings. Do not ask for one in the conversation or put one on a command line.
+- Model requests cost the user money on their own provider account. Give a session a budget (`--max-usd`) and ask before `retry`, which sends a request again and may be billed twice.
+- Use `--isolation required` so a session refuses to run a command it cannot sandbox; turn `--network` on only when the task needs it.
+- Check downloads against the `.sha256` beside each release file.
+
+## Install Spindle for Browser (Chrome, Edge, Brave; desktop)
+
+```sh
+curl -fsSLO https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip
+curl -fsSLO https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip.sha256
+sha256sum -c spindle-browser.zip.sha256      # macOS: shasum -a 256 -c
+mkdir -p ~/spindle-browser && unzip -o spindle-browser.zip -d ~/spindle-browser
+```
+
+Then the user loads it (you cannot, unless they asked you to drive their browser): open `chrome://extensions`, turn on Developer mode, click Load unpacked, choose that folder. The folder must be one they keep: the browser ties the extension's threads and keys to its path. To update, unzip the new zip over the same folder and have them click Reload.
+
+## Install the native binary (Linux x86-64 or arm64, glibc 2.35 or later)
+
+```sh
+curl -fsSL https://github.com/SiliconState/Spindle/releases/latest/download/install.sh | sh
+~/.local/bin/spindle init
+```
+
+`install.sh` checks the archive against its SHA-256 and puts `spindle` in `~/.local/bin`; it changes nothing else. `spindle init` prints what the machine has (sandbox, memory bounds, providers), each line `ok`, `warn` or `FAIL`. Elsewhere, build from source: `cargo build --release --locked -p spindle-store --features cli --bin spindle` in `spindle/` (Rust 1.89 or newer and a C compiler).
+
+## Run a session
+
+```sh
+spindle providers                      # which providers can send
+spindle --dir work --json new --provider PROVIDER --isolation required --max-usd 2 "PROMPT"
+spindle --dir work --json say "NEXT PROMPT"
+spindle --dir work --json status       # where it stands; `next` names the command that goes on
+spindle --dir work --json continue     # after an interruption; resends nothing of unknown outcome
+spindle --dir work log --last          # the model's last reply
+spindle --dir work files               # the workspace; `cat PATH` prints one file
+spindle --dir work diff 1 > work.patch # everything since revision 1, for `git apply`
+```
+
+With `--json` a turn prints one JSON object on standard output when it ends: `complete`, `answer`, `stopped`, `phase`, `next` (`say`, `continue`, `retry`, `rewind` or `wait`), `why`, `cost`, and `error` when it failed. Exit status: 0 done, 1 failed, 2 bad arguments (nothing was done), 130 stopped by the user. When `next` is `retry`, a request's outcome is unknown and sending it again may be billed twice: ask the user first.
+
+## Docs
+
+- [For agents, in full](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/agents.md): everything above with the details
+- [Getting started](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/getting-started.md): a first session, start to finish
+- [Command line](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/cli.md): every command, option, JSON result and exit status
+- [API](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/API.md): JSON-RPC over stdio (`spindle api`) and the HTTP `/v1` routes of `spindle serve`
+- [Clients](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/clients.md): the Node.js and Python clients
+- [Embedded package](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/embedded.md): Spindle as WebAssembly inside a JavaScript app
+- [Spindle for Browser](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/chrome.md): how the extension works
+- [Adding a model](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/MODELS.md): a provider or model the catalog lacks
+- [Security](https://raw.githubusercontent.com/SiliconState/Spindle/main/SECURITY.md): what the code protects, and where that ends
+- [Changelog](https://raw.githubusercontent.com/SiliconState/Spindle/main/CHANGELOG.md): what each release changed
+
+## Optional
+
+- [Concepts](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/concepts.md): revisions, unknown outcomes, rewind
+- [Architecture](https://raw.githubusercontent.com/SiliconState/Spindle/main/docs/architecture.md): the store, the driver and the hosts
+- [Source](https://github.com/SiliconState/Spindle): the repository; `AGENTS.md` at its root is for agents working on Spindle itself

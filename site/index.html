@@ -18,6 +18,7 @@
 <meta name="color-scheme" content="light dark">
 <link rel="canonical" href="https://siliconstate.github.io/Spindle/">
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="alternate" type="text/markdown" href="llms.txt" title="Instructions for AI agents">
 <link rel="stylesheet" href="assets/site.css">
 <script src="assets/site.js" defer></script>
 </head>
@@ -57,12 +58,13 @@
             Linux inside the browser, on your own model. Nothing else to install.</p>
           <a class="button primary" href="browser/">See it and download</a></div>
         <div class="card"><span class="tag">In your terminal, on your server</span><h3>The <code>spindle</code> binary.</h3>
-          <p>A CLI that survives you, sandboxed commands, and <code>spindle serve</code> for a phone-friendly
-            web UI behind your own proxy. One line installs it on Linux.</p>
+          <p>A CLI that survives you (<code>new</code>, <code>say</code>, <code>continue</code>,
+            <code>rewind</code>), sandboxed commands, and <code>spindle serve</code> for a phone-friendly web
+            UI behind your own proxy. One line installs it on Linux.</p>
           <a class="button" href="#start">Install it</a></div>
         <div class="card"><span class="tag">Inside your app</span><h3>Durability as a library.</h3>
           <p>Drive sessions over JSON-RPC or HTTP from Node.js or Python, or run the engine as WebAssembly
-            inside your own JavaScript app. Each release carries the package.</p>
+            inside your own JavaScript app, with app tools whose calls keep stable ids across crashes.</p>
           <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/docs/embedded.md">Embed it</a></div>
       </div>
     </div>
@@ -134,15 +136,8 @@
         <li><h3>Sessions move.</h3><p>A session is a directory, or one file. Export it from one host and go
           on in another: from your terminal to your browser and back, history and unknowns included.</p></li>
       </ol>
-    </div>
-  </section>
-
-  <section class="block" aria-labelledby="is-h">
-    <div class="wrap">
-      <div class="head">
-        <span class="num">02 &mdash; WHAT IT IS</span>
-        <h2 id="is-h">An engine you can trust with an interruption.</h2>
-      </div>
+      <details class="more" style="margin-top:26px"><summary>What Spindle is, and what it is not <small>six plain statements</small></summary>
+        <div class="wide">
       <div class="contrast">
         <div><b class="yes">Is: durable</b><p>Kill it mid-turn. Every committed step is still there, and
           continuing resumes the turn where it stopped.</p></div>
@@ -157,13 +152,14 @@
         <div><b class="no">Is not: a sandbox beyond its word</b><p>Commands run in a bubblewrap sandbox where
           Linux allows; otherwise Spindle says so, or refuses if you required it.</p></div>
       </div>
+        </div></details>
     </div>
   </section>
 
   <section class="block" id="everywhere" aria-labelledby="everywhere-h">
     <div class="wrap">
       <div class="head">
-        <span class="num">03 &mdash; SPINDLE EVERYWHERE</span>
+        <span class="num">02 &mdash; SPINDLE EVERYWHERE</span>
         <h2 id="everywhere-h">One core. Any host.</h2>
         <p>Native or embedded, every host runs the same driver over the same store. They differ only in who
           performs the effects: the native binary does it itself; an app (or the browser extension) does it for
@@ -196,25 +192,13 @@
         <figcaption>The decision layer builds without native code: it compiles to WebAssembly, which is how the
           browser extension carries Spindle whole.</figcaption>
       </figure>
-      <div class="grid three" style="margin-top:16px">
-        <div class="card"><span class="tag">Terminal</span><h3>A CLI that survives you.</h3><p><code>spindle new</code>,
-          <code>say</code>, <code>continue</code>, <code>retry</code>, <code>rewind</code>. Steer or stop a running turn
-          from another shell, read it while it works, and take its changes as a patch with <code>spindle diff</code>.
-          Sessions are directories you can inspect, export and move.</p></div>
-        <div class="card"><span class="tag">Server</span><h3>Your agent, on your phone.</h3><p><code>spindle serve</code>
-          runs a mobile web UI and an HTTP API on loopback, paired per device, behind your own HTTPS proxy.
-          <code>spindle init --service</code> writes the unit that keeps it running.</p></div>
-        <div class="card"><span class="tag">App</span><h3>Durability as a library.</h3><p>Drive sessions over
-          JSON-RPC or HTTP, or run the WebAssembly package in Node or a browser worker (each release carries it as a
-          tarball npm installs), with app tools whose calls keep stable ids across crashes.</p></div>
-      </div>
     </div>
   </section>
 
   <section class="block" aria-labelledby="products-h">
     <div class="wrap">
       <div class="head">
-        <span class="num">04 &mdash; BUILT ON SPINDLE</span>
+        <span class="num">03 &mdash; BUILT ON SPINDLE</span>
         <h2 id="products-h">The first product: Spindle for Browser.</h2>
         <p>Spindle's durability and embeddability, carried whole into the browser. No server, no host
           required: threads, a Linux, your keys and your files, all inside the browser. Tested on Chrome,
@@ -244,7 +228,7 @@
   <section class="block" id="start" aria-labelledby="start-h">
     <div class="wrap">
       <div class="head">
-        <span class="num">05 &mdash; GET STARTED</span>
+        <span class="num">04 &mdash; GET STARTED</span>
         <h2 id="start-h">On Linux, one line.</h2>
         <p>Each release carries the <code>spindle</code> binary for x86-64 and arm64 (glibc 2.35 or later).
           The installer checks the download against its SHA-256, puts <code>spindle</code> in
@@ -265,6 +249,15 @@ spindle --dir demo continue       <span class="c"># after any interruption</span
 cd Spindle/spindle
 cargo build --release --locked -p spindle-store --features cli --bin spindle
 ./target/release/spindle init</code></pre></div></details>
+      <details class="more"><summary>Have your agent set it up <small>instructions written for AI agents</small></summary>
+        <div><p>The site carries instructions for agents at <a href="llms.txt"><code>llms.txt</code></a>, and
+          the repository a fuller guide,
+          <a href="https://github.com/SiliconState/Spindle/blob/main/docs/agents.md">docs/agents.md</a>: what to
+          run, what the answers mean, and what only you can do. Give your agent this:</p>
+          <div class="cmd" data-copy="Read https://siliconstate.github.io/Spindle/llms.txt, then install Spindle on this machine, run spindle init, and tell me what it needs from me.">
+<pre><code>Read https://siliconstate.github.io/Spindle/llms.txt, then install Spindle on this
+machine, run `spindle init`, and tell me what it needs from me.</code></pre></div>
+          <p>It will not ask for your keys: you type those into <code>spindle login</code> yourself.</p></div></details>
       <details class="more"><summary>In your browser instead <small>nothing to install but the extension</small></summary>
         <div><p><a href="browser/">Spindle for Browser</a> needs no binary: download a zip, load it in Chrome,
           Edge or Brave, and pick a model.</p></div></details>
@@ -291,6 +284,7 @@ cargo build --release --locked -p spindle-store --features cli --bin spindle
       <a href="atlas/">Atlas</a>
       <a href="https://github.com/SiliconState/Spindle/tree/main/docs">Documentation</a>
       <a href="https://github.com/SiliconState/Spindle/blob/main/CHANGELOG.md">Changelog</a>
+      <a href="llms.txt">For agents</a>
       <a href="https://github.com/SiliconState/Spindle/blob/main/SECURITY.md">Security</a>
       <a href="privacy/">Privacy</a>
       <a href="https://github.com/SiliconState/Spindle">GitHub</a>

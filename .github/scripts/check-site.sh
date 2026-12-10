@@ -55,6 +55,15 @@ if [ -s "$atlas" ] && [ -s "$manifest" ]; then
         fail "$atlas names Spindle for Browser $(tr '\n' ' ' <<<"$drawn"), the source is at $version: look the atlas over for the release and update it"
     fi
 fi
+# The instructions for agents are served with the site, and offer the latest release as
+# the pages do (no version of their own to go stale, the installer's example apart).
+if [ ! -s site/llms.txt ]; then
+    fail "site/llms.txt (the instructions for agents) is missing"
+elif ! grep -q 'releases/latest/download/spindle-browser\.zip' site/llms.txt || ! grep -q 'releases/latest/download/install\.sh' site/llms.txt; then
+    fail "site/llms.txt does not offer the latest release's files"
+elif grep -qE 'releases/download/browser-v[0-9]|spindle-browser-[0-9]' site/llms.txt; then
+    fail "site/llms.txt names one release where it should offer the latest"
+fi
 # The Chrome Web Store needs a privacy policy at a working address.
 [ -s site/privacy/index.html ] || fail "site/privacy/index.html (the privacy policy the store links to) is missing"
 grep -q 'Limited Use' site/privacy/index.html || fail "the privacy policy has no Limited Use statement"
