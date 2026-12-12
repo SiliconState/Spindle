@@ -34,7 +34,7 @@
       <a href="https://github.com/SiliconState/Spindle/tree/main/docs">Docs</a>
       <a href="https://github.com/SiliconState/Spindle">GitHub</a>
     </nav>
-    <a class="cta fill" href="browser/">Spindle for Browser</a>
+    <a class="cta fill" href="browser/">For Browser</a>
   </div>
 </header>
 
@@ -49,7 +49,7 @@
         the conversation, the files and the app state, so a run that is killed resumes where it stopped,
         a model request is never sent twice by accident, and going back restores all three at once.</p>
       <div class="actions">
-        <a class="button primary big" href="browser/">Spindle for Browser &rarr;</a>
+        <a class="button primary big" href="https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch">Add to Chrome</a>
         <a class="button big" href="#start">Install on Linux</a>
         <a class="button big" href="https://github.com/SiliconState/Spindle">View on GitHub</a>
       </div>
@@ -59,7 +59,7 @@
         <div class="card"><span class="tag">In your browser</span><h3>Spindle for Browser.</h3>
           <p>An extension for Chrome, Edge and Brave: it reads your tabs, fills in forms and runs code in a
             Linux inside the browser, on your own model. Nothing else to install.</p>
-          <a class="button primary" href="browser/">See it and download</a></div>
+          <a class="button primary" href="browser/">See it in action</a></div>
         <div class="card"><span class="tag">In your terminal, on your server</span><h3>The <code>spindle</code> binary.</h3>
           <p>A CLI that survives you (<code>new</code>, <code>say</code>, <code>continue</code>,
             <code>rewind</code>), sandboxed commands, and <code>spindle serve</code> for a phone-friendly web
@@ -222,7 +222,8 @@
             <li>Free and open source</li>
           </ul>
           <div class="actions" style="margin-top:1.375rem">
-            <a class="button primary" href="browser/">See Spindle for Browser &rarr;</a>
+            <a class="button primary" href="https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch">Add to Chrome</a>
+            <a class="button" href="browser/#install">Setup and updates</a>
           </div>
         </div>
       </div>
@@ -263,8 +264,10 @@ cargo build --release --locked -p spindle-store --features cli --bin spindle
 machine, run `spindle init`, and tell me what it needs from me.</code></pre></div>
           <p>It will not ask for your keys: you type those into <code>spindle login</code> yourself.</p></div></details>
       <details class="more"><summary>In your browser instead <small>nothing to install but the extension</small></summary>
-        <div><p><a href="browser/">Spindle for Browser</a> needs no binary: download a zip, load it in Chrome,
-          Edge or Brave, and pick a model.</p></div></details>
+        <div><p>On desktop Chrome, Edge or Brave, get Spindle from the
+          <a href="https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch">Chrome Web Store</a>.
+          It updates automatically and keeps your local threads. Already using the ZIP?
+          <a href="browser/#migrate">Bring your threads over once</a> before removing the old copy.</p></div></details>
       <div class="actions" style="margin-top:1.375rem">
         <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/docs/getting-started.md">Getting started</a>
         <a class="button" href="https://github.com/SiliconState/Spindle/blob/main/docs/architecture.md">Architecture</a>

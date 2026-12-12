@@ -8,6 +8,9 @@ A session can also move between an app and the `spindle` command, in either dire
 
 This is experimental software. Use test directories, not real work.
 
+Looking for the browser extension? [Get Spindle from the Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch).
+This package is for building your own app. It does not install or update the extension.
+
 ## 1. Build the kit
 
 You need Rust with the `wasm32-unknown-unknown` target, Node 20 or newer, and the

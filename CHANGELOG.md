@@ -8,6 +8,17 @@ files under it.
 Spindle is experimental software: its formats and APIs can still change between releases.
 Each section says what an older build can no longer read.
 
+[Get Spindle on the Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch).
+Store updates keep your threads automatically. GitHub releases and Store updates can
+arrive at different times. [Moving from a ZIP?](docs/chrome.md#switch-from-the-zip)
+
+## Unreleased
+
+- First run now offers **Restore a backup** before provider setup. Storage explains
+  when to move threads and which parts of a backup are encrypted.
+- Both browser ZIPs include `INSTALL.txt`. The embedded package guide distinguishes
+  the developer library from the browser extension.
+
 ## 0.1.15
 
 2026-12-10

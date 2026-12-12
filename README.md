@@ -10,7 +10,7 @@ core, with the same rules and session format, runs as a native binary or as
 WebAssembly inside another program: in a terminal, on a server, in your app or in
 a browser.
 
-Website: [siliconstate.github.io/Spindle](https://siliconstate.github.io/Spindle/).
+[Add to Chrome](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch) · [Moving from the ZIP?](docs/chrome.md#switch-from-the-zip) · [Website](https://siliconstate.github.io/Spindle/)
 
 > **Status:** experimental software: its formats and APIs can still change between
 > releases. Read [SECURITY.md](SECURITY.md) before giving it real work.
@@ -130,15 +130,16 @@ is in [CHANGELOG.md](CHANGELOG.md).
 **In your browser: Spindle for Browser** (Chrome, Edge or Brave on desktop; nothing else to
 install).
 
-1. Download [`spindle-browser.zip`](https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip)
-   and unzip it into a folder you will keep.
-2. Open `chrome://extensions` (`edge://extensions`, `brave://extensions`), turn on
-   **Developer mode**, click **Load unpacked** and choose that folder.
-3. Open the panel and give it a model: sign in with ChatGPT, add a provider's key, or use
-   a model on your own computer (Ollama, LM Studio, llama.cpp).
+Install from the [Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch).
+Pin Spindle, open the panel, then sign in with ChatGPT, add a provider's key, or use a
+model on your own computer (Ollama, LM Studio, llama.cpp). **Chrome updates Spindle
+automatically** and keeps your threads in this profile. No export or reinstall needed.
 
-More in [docs/chrome.md](docs/chrome.md#install-a-release) and on
-[its page](https://siliconstate.github.io/Spindle/browser/).
+**Already using the ZIP?** The Store install has separate storage. In the old copy, use
+**Settings → Storage → Back up…**. Restore in the new one and check your threads before
+removing the old copy. [Switch once](docs/chrome.md#switch-from-the-zip) or
+[keep updating manually](docs/chrome.md#manual-zip-install). Store and GitHub versions
+can differ while a release is in review.
 
 **On Linux: the `spindle` binary** (x86-64 or arm64, glibc 2.35 or later).
 
@@ -191,15 +192,15 @@ cargo build --release --locked -p spindle-store --features cli --bin spindle
   thinking shows when you ask for it, and a thread saves as one transcript file that can
   be checked against the thread.
 - **Is yours to keep and move.** Threads rewind (conversation and files together), move
-  to a `.spindle` file or to your own Spindle host and back, and everything backs up to a
-  folder and restores from it.
+  to a `.spindle` file or to your own Spindle host and back. Back up local threads and
+  settings to a folder and restore them in another install.
 - **Stays within limits you set.** A spending limit per thread, a pause after a number of
   model requests, sealed keys under an optional passphrase, network for commands off
   until you turn it on.
 
 The standard zip offers OpenAI's Sign in with ChatGPT and ChatGPT through the Codex CLI's
-sign-in; the Chrome Web Store's build (`spindle-browser-store.zip`) offers only the
-first. How it is built: [docs/chrome.md](docs/chrome.md) and
+sign-in; the Chrome Web Store offers only the first. `spindle-browser-store.zip` is
+for submission and inspection, not a way to subscribe to Store updates. How it is built: [docs/chrome.md](docs/chrome.md) and
 [docs/browser-linux.md](docs/browser-linux.md).
 
 ## Documentation

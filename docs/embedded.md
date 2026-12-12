@@ -18,6 +18,10 @@ command, either as a bundle file or, for Node directories, in place.
 - Method semantics: [API.md](API.md). Native hosts: [host.md](host.md). The store:
   [store.md](store.md). The turn loop: [driver.md](driver.md).
 
+To use the finished browser extension rather than build an app, install from the
+[Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch).
+The npm tarball does not install or update the extension.
+
 ## Overview
 
 ```mermaid

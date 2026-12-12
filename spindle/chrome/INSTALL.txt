@@ -1,0 +1,26 @@
+Spindle for Browser
+
+For automatic updates, install from the Chrome Web Store:
+https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch
+
+Already installed from the Store? You do not need this ZIP. Chrome updates
+Spindle in place and keeps your threads in this browser profile. Do not
+uninstall it to update. Removing the extension deletes its local data.
+
+Moving from a ZIP or a different profile? Keep the old copy installed.
+1. Let work finish. In the old copy, open Settings > Storage > Back up...
+   (available since 0.1.15). Check for skipped or oversized threads.
+   Keep the folder private. A passphrase protects keys and sign-ins only;
+   without one they are left out. Threads and settings are not encrypted.
+2. Disable the old copy, install from the Store, then open Settings >
+   Storage > Restore... and choose that folder. This replaces settings.
+3. Check your threads and files before removing the old copy. Reconnect
+   your host if you use one. The two installs do not sync.
+
+Prefer a manual install? Extract spindle-browser.zip to a permanent folder.
+Open chrome://extensions (edge://extensions or brave://extensions), enable
+Developer mode, choose Load unpacked and select the folder with manifest.json.
+To update, let work finish, back up, replace the files at the same path and
+click Reload. Loading either ZIP this way is not a Store installation.
+
+Setup, updates and migration: https://siliconstate.github.io/Spindle/browser/#install

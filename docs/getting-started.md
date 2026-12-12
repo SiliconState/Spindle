@@ -2,7 +2,9 @@
 
 This guide installs the `spindle` binary (or builds it), signs in to a model provider,
 runs a first session from the terminal, and starts the web UI host. For the embedded JavaScript
-package see [embedded.md](embedded.md); for the browser extension see [chrome.md](chrome.md).
+package see [embedded.md](embedded.md). For the browser extension, use the
+[Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch)
+(no binary needed). [Already using the ZIP?](chrome.md#switch-from-the-zip)
 
 ## Install
 

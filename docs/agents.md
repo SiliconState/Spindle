@@ -37,8 +37,18 @@ browser extension (Spindle for Browser), a native `spindle` binary, and a packag
 
 ## Install Spindle for Browser
 
-For Chrome, Edge or Brave on a desktop (Chromium 116 or later). You can do the first two
-steps; the third needs the person, unless they have asked you to drive their browser.
+On desktop Chrome, Edge or Brave (Chromium 116 or later), offer the
+[Chrome Web Store listing](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch).
+Let the person confirm the installation and permissions. Do not enable Developer mode
+or download a ZIP by default. If they already installed it from the Store, Chrome updates
+it in place. No manual export, reinstall or second copy is needed.
+
+If they loaded a folder, ask whether they want to switch. Installing from the Store
+will not pick up their local threads. Follow [the one-time move](chrome.md#switch-from-the-zip):
+back up in the old install, restore in the new one and verify before removing anything.
+The person chooses the private backup folder and types any passphrase themselves.
+
+**Only for an explicitly requested manual install:**
 
 1. Download and check the latest release:
 
@@ -49,10 +59,10 @@ steps; the third needs the person, unless they have asked you to drive their bro
    ```
 
 2. Unzip it into a folder the person will keep (not a temporary one: the browser ties the
-   extension's threads and keys to that folder's path):
+   extension ID to that path). For a new install use a new folder:
 
    ```sh
-   mkdir -p ~/spindle-browser && unzip -o spindle-browser.zip -d ~/spindle-browser
+   mkdir ~/spindle-browser && unzip spindle-browser.zip -d ~/spindle-browser
    ```
 
 3. Tell the person to load it: open `chrome://extensions` (`edge://extensions`,
@@ -60,10 +70,9 @@ steps; the third needs the person, unless they have asked you to drive their bro
    folder, and pin Spindle to the toolbar. Its first screen then offers three ways to give
    it a model: a sign-in, a model on this computer, or a provider's key.
 
-To update, unzip the new zip over the same folder (`unzip -o`) and have the person click
-**Reload** on Spindle's card. Reload stops the turns running in that browser; they show as
-interrupted, and **Continue** goes on. How the extension works:
-[chrome.md](chrome.md).
+For a [manual update](chrome.md#manual-zip-install), wait for work to finish, back up,
+replace the files in the same folder and have the person click **Reload**. Do not remove
+the extension or change the path.
 
 ## Install the `spindle` binary
 

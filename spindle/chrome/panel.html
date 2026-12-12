@@ -37,6 +37,7 @@
           <button id="start-local" type="button"><span data-icon="monitor"></span><span>Use a model on this computer<small>Ollama, LM Studio or llama.cpp, when one is running</small></span></button>
           <button id="start-key" type="button"><span data-icon="lock"></span><span>Add a provider's key<small>kept sealed in this browser; pick the provider in Settings</small></span></button>
         </nav>
+        <p>Used Spindle before? <button type="button" class="link-like" id="start-restore">Restore a backup</button></p>
       </div>
       <div id="starters" hidden>
         <p class="start-lead" id="starters-lead">Something to try (it goes in the box below, to change or send):</p>
@@ -343,11 +344,12 @@
         <ul id="storage" class="list-card" aria-label="Storage"></ul>
         <p id="storage-note" class="fold-note" role="status" hidden></p>
         <div class="confirm-actions storage-actions"><button id="storage-free-all" type="button" class="primary" hidden>Free all</button></div>
-        <p class="fold-note" id="backup-lead">A backup is a folder you choose: one file for each thread and one for your settings. Your keys and sign-ins go into it only with a passphrase, sealed under it.</p>
+        <p class="fold-note" id="backup-lead">Updates keep your threads. Switching from a ZIP to the Chrome Web Store or changing profiles? Back up here, restore in the new copy and check your threads before removing this one.</p>
+        <p class="fold-note" id="backup-privacy">Let work finish first. Keep the folder private: local threads and settings are readable. Only keys and sign-ins are encrypted, and without a passphrase they stay out of the backup.</p>
         <div class="fold-actions backup-row">
           <label for="backup-passphrase" class="sr-only">A passphrase for the keys in a backup</label>
-          <input id="backup-passphrase" type="password" placeholder="Passphrase for keys (optional)" autocomplete="new-password" spellcheck="false" aria-describedby="backup-lead">
-          <button id="backup-make" type="button" title="Write every thread and your settings into a folder you choose">Back up…</button>
+          <input id="backup-passphrase" type="password" placeholder="Passphrase for keys (optional)" autocomplete="new-password" spellcheck="false" aria-describedby="backup-privacy">
+          <button id="backup-make" type="button" title="Save idle local threads and settings to a private folder">Back up…</button>
           <button id="backup-restore" type="button" title="Bring back the threads and settings of a backup folder">Restore…</button>
         </div>
         <p id="backup-note" class="fold-note" role="status" hidden></p>

@@ -13,14 +13,20 @@ This file is for AI agents asked to install Spindle, set it up, or get work done
 
 ## Install Spindle for Browser (Chrome, Edge, Brave; desktop)
 
+Default: send the user to the [Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch). They confirm the install and permissions. Chrome updates an existing Store install automatically, keeping threads in this profile. Do not reinstall, export or load a ZIP to update it.
+
+If they loaded a folder, the Store install is separate. Before switching, follow [the one-time migration](https://siliconstate.github.io/Spindle/browser/#migrate): let work finish, Back up… in the old copy, Restore… in the new one and verify before removing anything. The user handles backups and passphrases.
+
+Only for a requested manual install in a new folder:
+
 ```sh
 curl -fsSLO https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip
 curl -fsSLO https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip.sha256
 sha256sum -c spindle-browser.zip.sha256      # macOS: shasum -a 256 -c
-mkdir -p ~/spindle-browser && unzip -o spindle-browser.zip -d ~/spindle-browser
+mkdir ~/spindle-browser && unzip spindle-browser.zip -d ~/spindle-browser
 ```
 
-Then the user loads it (you cannot, unless they asked you to drive their browser): open `chrome://extensions`, turn on Developer mode, click Load unpacked, choose that folder. The folder must be one they keep: the browser ties the extension's threads and keys to its path. To update, unzip the new zip over the same folder and have them click Reload.
+The user opens `chrome://extensions`, turns on Developer mode, clicks Load unpacked and chooses that folder. Manual updates only: let work finish, back up, replace the files at the same path and click Reload. Never uninstall as an update step.
 
 ## Install the native binary (Linux x86-64 or arm64, glibc 2.35 or later)
 

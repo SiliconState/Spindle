@@ -8,6 +8,7 @@ implement what each page describes.
 
 | Document | What it covers |
 | --- | --- |
+| [Add to Chrome](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch) | [Install and update](chrome.md#install-a-release) in Chrome, Edge or Brave. [Move from a ZIP without losing threads](chrome.md#switch-from-the-zip). |
 | [Getting started](getting-started.md) | Build, sign in to a provider, run and resume a session, start the web UI host |
 | [Concepts](concepts.md) | Sessions, revisions, effects, unknown outcomes, rewind, tools, tasks, bundles |
 | [Architecture](architecture.md) | System context, layers, crates, a turn end to end, hosts, deployment shapes |

@@ -2964,6 +2964,10 @@ function renderStart() {
 }
 $('start-local').onclick = () => $('local-look').click();
 $('start-key').onclick = () => openSettings("Add a provider's key, or sign in, to begin.");
+$('start-restore').onclick = async () => {
+  await openSettings(null, 'storage');
+  $('backup-passphrase').focus();
+};
 for (const starter of document.querySelectorAll('#starters .starter')) {
   starter.onclick = () => {
     $('prompt').value = starter.dataset.prompt;

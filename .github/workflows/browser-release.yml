@@ -20,6 +20,8 @@ name: release
 # - publish makes the draft public once all of it is attached, so a release is never
 #   seen with files missing.
 #
+# Store publication is separate. Submit the checked store ZIP to the existing listing
+# (magnkfhplfnlffohddokjkcmbkgacpch), not a new item. This workflow only publishes to GitHub.
 # The files carry no version in their names (the embedded package apart, as npm names
 # it), so releases/latest/download/NAME is always the newest. Running the workflow by
 # hand on an existing tag builds and replaces that release's files.
@@ -160,6 +162,9 @@ jobs:
             SPINDLE_PACKED="$RUNNER_TEMP" embed/tests/pack.sh "$RUNNER_TEMP/wasm-bindgen/bin/wasm-bindgen"
           mkdir "$RUNNER_TEMP/packed"
           tar xzf "$RUNNER_TEMP/$PACKAGE" -C "$RUNNER_TEMP/packed"
+          for file in spindle-browser/INSTALL.txt spindle-browser-store/INSTALL.txt packed/package/TRYING.md; do
+            grep -qF 'https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch' "$RUNNER_TEMP/$file"
+          done
           node chrome/tests/find_paths.mjs "$RUNNER_TEMP/packed" "$HOME" "$GITHUB_WORKSPACE"
           node -e '
             const made = require(process.argv[1]);
@@ -185,17 +190,14 @@ jobs:
 
           | To | Take |
           | --- | --- |
-          | Use Spindle in Chrome, Edge or Brave | [\`$ASSET\`]($at/$ASSET), then the three steps below |
+          | Use Spindle in Chrome, Edge or Brave | [Install from the Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch) (automatic updates) |
+          | Install this exact release manually | [\`$ASSET\`]($at/$ASSET) ([ZIP instructions](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/chrome.md#manual-zip-install)) |
           | Run Spindle on Linux (x86-64 or arm64) | \`curl -fsSL $at/install.sh \\| SPINDLE_VERSION=$VERSION sh\`, then \`spindle init\` |
           | Build Spindle into your own app | \`npm install $at/$PACKAGE\` ([guide](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/embedded.md#install-the-package)) |
 
-          **In the browser** (Chromium $MINIMUM or later, on desktop):
+          **On desktop** (Chromium $MINIMUM or later), add the extension, pin it and choose a model. Chrome updates Store installs in place. Threads and settings stay in this profile. No export or reinstall needed. The Store version can differ from this tag while updates are in review.
 
-          1. Download \`$ASSET\` and unzip it into a folder you will keep.
-          2. Open \`chrome://extensions\` (in Edge, \`edge://extensions\`; in Brave, \`brave://extensions\`), turn on **Developer mode**, click **Load unpacked** and choose that folder.
-          3. Pin Spindle, open its panel, and sign in, add a key, or use a model on your computer.
-
-          **To update,** unzip the new \`$ASSET\` over the same folder, replacing its files (on macOS or Linux, \`unzip -o $ASSET -d FOLDER\`), then click **Reload** on Spindle's card at \`chrome://extensions\`. Reload stops the turns running in that browser; they show as interrupted, and Continue goes on. Threads and keys stay with the folder: another folder is a separate install (Settings, Storage, **Back up…** and **Restore…** move everything between two).
+          **Already using a ZIP?** The Store install opens a separate copy. Let work finish and use **Settings → Storage → Back up…** in the old copy, then **Restore…** in the new one. [Check your threads before removing the old copy](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/chrome.md#switch-from-the-zip). Staying with the ZIP? Replace the files in the same folder and click **Reload**. Do not uninstall to update.
 
           **Verify** a file before you use it: \`sha256sum -c FILE.sha256\` (on macOS, \`shasum -a 256 -c FILE.sha256\`; on Windows, compare \`Get-FileHash FILE\` with the \`.sha256\` file), or \`gh attestation verify FILE -R $GITHUB_REPOSITORY\` to see that this workflow built it. install.sh checks the archive it downloads against its \`.sha256\` before unpacking it.
 
@@ -211,7 +213,7 @@ jobs:
 
           Commands run in the wasm Linux when it can run them (plain \`sh\`, Python and ripgrep, at the machine's own speed) and in the browser Linux on v86 otherwise (bash, Node, git, pip, the network). Both are built in ([how they are made](https://github.com/$GITHUB_REPOSITORY/blob/main/docs/browser-linux.md)).
 
-          \`$STORE_ASSET\` is the Chrome Web Store's build of this tag: the same extension, with ChatGPT signing in only through OpenAI's Sign in with ChatGPT (\`$ASSET\` and builds from source also offer ChatGPT through the Codex CLI's sign-in).
+          \`$STORE_ASSET\` is the submission package, not a Store install. Loading it as a folder will not enable Store updates. Its only ChatGPT sign-in is OpenAI's Sign in with ChatGPT (\`$ASSET\` and builds from source also offer ChatGPT through the Codex CLI's sign-in).
 
           Each zip's THIRD-PARTY.md lists the other software it carries, with licenses and sources (the GNU licenses it names are in its \`licenses/\` folder); the native archive has its own.
           EOF

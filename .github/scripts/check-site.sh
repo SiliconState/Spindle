@@ -22,6 +22,22 @@ if grep -qiE '(has|have) no (spending|dollar|spend) limit|Spending limit</td>[[:
     fail "$page says browser threads have no spending limit; they have an optional one per thread"
 fi
 
+# New users get automatic updates. A ZIP link is only a manual alternative.
+listing='https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch'
+for file in site/index.html "$page" site/llms.txt; do
+    grep -qF "$listing" "$file" || fail "$file does not link the Chrome Web Store listing"
+    if grep -qiE 'not (yet )?in the Chrome Web Store|not in the store yet' "$file"; then
+        fail "$file still says the extension is unavailable in the Store"
+    fi
+done
+for file in site/index.html "$page"; do
+    grep -qF "href=\"$listing\">Add to Chrome</a>" "$file" || fail "$file lacks an Add to Chrome link"
+    if grep -E 'class="(cta fill|button primary)[^"]*"' "$file" | grep -F 'spindle-browser.zip' >/dev/null; then
+        fail "$file promotes the manual ZIP instead of the Store"
+    fi
+done
+grep -qF 'id="migrate"' "$page" || fail "$page lacks the linked ZIP migration guide"
+
 # The download is always the latest release's: its files carry no version in their names,
 # so the page links releases/latest/download/spindle-browser.zip and names no version of
 # its own (it would go stale with the next release).

@@ -1,14 +1,16 @@
 # Spindle for Browser
 
-Version 0.1.8 adds OpenAI's Sign in with ChatGPT alongside the legacy Codex sign-in
-in source/GitHub builds. It also includes the reviewed credential-refresh, task-file
-delivery and restart/storage fixes. The store edition omits the Codex client.
+[Add to Chrome](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch) · [Install and update](https://siliconstate.github.io/Spindle/browser/#install) · [Moving from the ZIP?](https://siliconstate.github.io/Spindle/browser/#migrate)
 
-Spindle running inside your browser, tested on Chrome, Edge and Brave: a side-panel extension
-(Manifest V3; Chrome's names below cover the other browsers' too) whose threads are
-sessions of Spindle's embedded package (`embed/`), kept in the browser's private storage
-(OPFS). No server or relay is needed: the extension calls your provider directly with
-your key.
+Chrome updates a Store install in place. Threads stay in this profile without
+an export. **Don't uninstall to update.** If you're switching from a ZIP, use
+**Settings → Storage → Back up…** in the old copy and **Restore…** in the new
+one. Check the result before removing anything. The two installs don't sync.
+
+Spindle runs in a side panel in Chrome, Edge or Brave. Each thread is a session of
+Spindle's embedded package (`embed/`), kept in the browser's private storage (OPFS).
+You can connect directly to a model provider without a Spindle host or relay.
+The instructions below use Chrome's names for the controls.
 
 - **Threads keep going while the panel is closed.** They run in an engine Chrome keeps
   open in the background (an offscreen document's worker), not in the panel.
@@ -1006,8 +1008,8 @@ always removed; `SPINDLE_SHOTS=DIR` keeps only screenshots, in DIR.
 ## Limits
 
 - Chromium browsers on the desktop only (Chrome, Edge, Brave; the side panel API,
-  version 116 or later). Not in the Chrome Web Store yet: unzip a release's
-  `spindle-browser.zip` (or build it) and load it unpacked.
+  version 116 or later). Only installs from the Store get automatic Store updates.
+  Loading either GitHub ZIP as a folder is a manual install.
 - The browser Linux is emulated: commands are slower than native (Python starts in about
   half a second; `pip install` of one small package takes over a minute), and it is
   32-bit x86, so packages with native code need a 32-bit musl build. Its network through

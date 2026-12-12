@@ -1,5 +1,7 @@
 # Spindle for Browser
 
+[Add to Chrome](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch) · [Updates](#install-a-release) · [Switch from the ZIP](#switch-from-the-zip) · [Manual install](#manual-zip-install)
+
 Spindle for Browser is a Manifest V3 side-panel extension that runs Spindle threads inside the
 browser. Each thread is a session of Spindle's embedded package ([`spindle-embed`](../spindle/embed/),
 see [embedded.md](embedded.md)) stored in the extension's origin private file system (OPFS).
@@ -37,7 +39,7 @@ each release whole.
 - [Moving threads to and from a native host](#moving-threads-to-and-from-a-native-host)
 - [Running a thread on your Spindle host](#running-a-thread-on-your-spindle-host)
 - [Permissions](#permissions)
-- [Install a release](#install-a-release)
+- [Install a release](#install-a-release): [move from the ZIP](#switch-from-the-zip), [manual install](#manual-zip-install), [release files](#release-files)
 - [Build and load](#build-and-load)
 - [Tests](#tests)
 
@@ -1497,6 +1499,72 @@ package's wasm needs. The sandboxed `preview.html` has a separate policy (see
 
 ## Install a release
 
+On desktop Chrome, Edge or Brave, open the [Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch),
+choose **Add to Chrome** and confirm. Edge may ask to allow extensions from other stores.
+Pin Spindle from the Extensions menu. Open its panel, then sign in with ChatGPT, add a
+provider's key or choose a model on this computer. No separate Linux or Spindle installation
+is needed.
+
+**Already installed from the Store?** Chrome [updates the extension in place](https://developer.chrome.com/docs/extensions/develop/concepts/extensions-update-lifecycle).
+Threads, files, settings and saved keys stay in the same profile under the same extension
+ID (`magnkfhplfnlffohddokjkcmbkgacpch`). No export, reinstall or second click on **Add to
+Chrome** is needed. If an update is waiting, let work finish, close the panel and any
+Spindle tabs, then restart Chrome. New permission warnings may require your approval.
+Check **Settings → About → Build** for the installed version and source revision.
+
+**Don't uninstall to update.** Removing the extension deletes its local data. A backup
+is still useful against device loss. Installing in another profile or on another computer
+doesn't sync local threads, even if Chrome installs the extension there too.
+
+### Switch from the ZIP
+
+Installing the Store version alongside a folder install opens a separate, initially empty
+copy. Your original threads are still in the old copy. Move them once:
+
+1. **Keep the old install.** If it's older than 0.1.15, [update in the same folder](#manual-zip-install)
+   first to get backup support. If your ZIP is newer than the Store, check the
+   [compatibility notes](../CHANGELOG.md) before moving. Wait if the Store version can't
+   read the newer data. The Store build doesn't include the legacy ChatGPT (Codex) client;
+   use **Sign in with ChatGPT** or another supported provider instead.
+2. Let local work and moves finish. In the old copy choose **Settings → Storage → Back up…**
+   and select a private folder. To include keys and sign-ins, enter a passphrase **before**
+   clicking the button. Only those credentials are encrypted. Keep the folder private even
+   with a passphrase. Read the result: check skipped threads and any larger than the browser
+   restore limit (1 GiB per thread). Don't discard originals you can't restore.
+3. Disable the unpacked copy without removing it. Install from the Store if needed.
+   In **Settings → Storage**, enter the same passphrase if used, then **Restore…** and
+   select the backup folder. Restore replaces settings and adds missing threads; it doesn't
+   merge two copies of the same thread. Reconnect your host separately. Hosted threads stay
+   on that host. Grant site and provider permissions in the new install as needed.
+4. Check the restore report and open your threads and files before removing the old copy.
+   Keep the [backup](#a-backup-of-everything). Future Store updates need no transfer.
+
+### Manual ZIP install
+
+Use this only if you prefer to manage updates yourself. **Neither ZIP gets Store updates**
+when loaded from disk, including the ZIP prepared for Store submission.
+
+1. Download [`spindle-browser.zip`](https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip)
+   and its [checksum](https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip.sha256).
+   Check with `sha256sum -c spindle-browser.zip.sha256` or
+   `gh attestation verify spindle-browser.zip -R SiliconState/Spindle`.
+2. Extract into a permanent folder. Open `chrome://extensions`, `edge://extensions` or
+   `brave://extensions`, enable **Developer mode**, choose **Load unpacked** and select
+   the folder containing `manifest.json`.
+3. For manual updates, let work finish, back up if available, replace the files at the
+   **same path** and click **Reload** on the extension card. Don't remove the extension
+   or rename the folder. The path determines the unpacked extension's ID; the threads
+   live in the browser profile, not among the files you replace.
+
+### Release files
+
+GitHub releases and Chrome Web Store updates ship separately. The Store may offer a
+previous version while a new submission is under review. For a Store update, raise the
+version, upload the checked `spindle-browser-store.zip` to the **existing** listing and
+[submit it for review](https://developer.chrome.com/docs/webstore/update). Creating a new
+listing would give users a different ID and separate storage. A GitHub tag alone never
+updates Store installs.
+
 [`browser-release.yml`](../.github/workflows/browser-release.yml) publishes a release when a
 tag `browser-vVERSION` is pushed (`VERSION` is `manifest.json`'s, which the native binary
 and the embedded package share, and which [CHANGELOG.md](../CHANGELOG.md) must have a
@@ -1511,7 +1579,7 @@ draft until every file is attached, and public only then. Its files:
 | File | What it is |
 | --- | --- |
 | `spindle-browser.zip` | The extension, to load unpacked. |
-| `spindle-browser-store.zip` | The Chrome Web Store's build of the same commit: ChatGPT signs in only through OpenAI's Sign in with ChatGPT. |
+| `spindle-browser-store.zip` | Store submission package for the same commit. ChatGPT uses only OpenAI's Sign in with ChatGPT. |
 | `spindle-embed-VERSION.tgz` | The embedded package, which npm installs by its address ([embedded.md](embedded.md#install-the-package)). |
 | `spindle-linux-x86_64.tar.gz`, `spindle-linux-aarch64.tar.gz` | The native `spindle` binary for Linux ([cli.md](cli.md#installing)). |
 | `install.sh` | Installs the native binary for the machine it runs on. |
@@ -1523,18 +1591,6 @@ an existing tag builds it again and replaces the files. Each zip holds the `LICE
 carries, with licenses and sources; the texts of the GNU licenses it names (GPL-2.0,
 GPL-3.0, LGPL-2.1, LGPL-3.0) are in the zip's `licenses/` folder. Through 0.1.14 the zips
 carried the version in their names (`spindle-browser-0.1.14.zip`).
-
-1. Download
-   [`spindle-browser.zip`](https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip)
-   and unzip it into a folder you will keep. To check it first, take
-   `spindle-browser.zip.sha256` from the same release and run
-   `sha256sum -c spindle-browser.zip.sha256`, or
-   `gh attestation verify spindle-browser.zip -R SiliconState/Spindle`.
-2. Load the folder as below (**Load unpacked**).
-3. To update, unzip the next version over the same folder and click **Reload** on the
-   extension's card. The browser derives an unpacked extension's id from its folder, and its
-   threads and keys live under that id, so a different folder is a separate install
-   ([A backup of everything](#a-backup-of-everything) moves them between two).
 
 ## Build and load
 

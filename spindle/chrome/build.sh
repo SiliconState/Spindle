@@ -119,7 +119,7 @@ fi
 cp chrome/icons/*.png "$out/icons/"
 cp clients/js/common.mjs clients/js/embedded.mjs clients/js/opfs.mjs clients/js/remote.mjs clients/js/runtime.mjs "$out/clients/"
 cp store/ui/text.js store/ui/theme.js "$out/"
-cp chrome/THIRD-PARTY.md "$out/"
+cp chrome/THIRD-PARTY.md chrome/INSTALL.txt "$out/"
 # The GNU licenses of the parts THIRD-PARTY.md names (GPL and LGPL ones travel with them).
 mkdir -p "$out/licenses"
 cp chrome/licenses/*.txt "$out/licenses/"

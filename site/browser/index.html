@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Spindle for Browser: an agent that lives in your browser</title>
-<meta name="description" content="A free, open-source AI agent for Chrome, Edge and Brave. It reads the tabs you point it at, fills in forms, and runs Python, Node and shell in a real Linux inside your browser, on your own model, with no server in between.">
+<meta name="description" content="Get Spindle from the Chrome Web Store. A free, open-source AI agent for Chrome, Edge and Brave. Work with tabs, files and code using your own model.">
 <meta property="og:title" content="Spindle for Browser: an agent that lives in your browser">
-<meta property="og:description" content="From open tabs to finished work, on your own model, with a Linux inside the browser. Free and open source.">
+<meta property="og:description" content="An open-source agent for tabs, files and code, on your own model. Available from the Chrome Web Store.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Spindle">
 <meta property="og:url" content="https://siliconstate.github.io/Spindle/browser/">
@@ -35,7 +35,7 @@
       <a href="#faq">FAQ</a>
       <a href="https://github.com/SiliconState/Spindle">GitHub</a>
     </nav>
-    <a class="cta fill" href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip">Download</a>
+    <a class="cta fill" href="https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch">Add to Chrome</a>
   </div>
 </header>
 
@@ -50,11 +50,11 @@
         real Linux inside the browser. <strong>Your model, your keys, and no server of ours in between.</strong>
         Close the panel and it keeps working.</p>
       <div class="actions">
-        <a class="button primary big" href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip">Download for Chrome, Edge and Brave</a>
+        <a class="button primary big" href="https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch">Add to Chrome</a>
         <a class="button big" href="#install">How to install</a>
       </div>
-      <p class="note" style="margin-top:1rem">Free, MIT licensed. The latest release, a zip of about 70 MB.
-        <a href="https://github.com/SiliconState/Spindle/blob/main/CHANGELOG.md">What is new</a>.</p>
+      <p class="note" style="margin-top:1rem">Chrome, Edge and Brave on desktop. Updates keep your threads.
+        <a href="#migrate">Moving from the ZIP?</a></p>
 
       </div>
       <div class="stage" id="tour">
@@ -214,9 +214,9 @@
         <figure>
           <div class="shot"><img loading="lazy" src="../assets/shots/panel-backup.webp" width="400" height="588"
             alt="Settings, Storage: Back up and Restore, with an optional passphrase for keys."></div>
-          <h3>Back up everything.</h3>
-          <p>One folder holds every thread and your settings; keys go in only under a passphrase. Restore it
-            in any install, on any computer.</p>
+          <h3>Take your threads with you.</h3>
+          <p>Save local threads and settings in a private folder. Add a passphrase to include keys and sign-ins.
+            Restore the folder in another browser profile.</p>
         </figure>
       </div>
       <div class="mini ruled">
@@ -336,47 +336,57 @@
     <div class="wrap">
       <div class="head">
         <span class="num">05 &mdash; INSTALL</span>
-        <h2 id="install-h">Download, load, pick a model.</h2>
-        <p>Spindle for Browser is not in the Chrome Web Store yet, so you load the release yourself. It takes
-          about a minute, and updates are the same three clicks.</p>
+        <h2 id="install-h">Add Spindle to your browser.</h2>
+        <p>Install once from the Chrome Web Store. Chrome updates Spindle automatically,
+          keeping your threads and settings in this profile. No ZIP or Developer mode needed.</p>
       </div>
       <ol class="steps three">
-        <li><div><h3>Download and unzip.</h3>
-          <p>Get <a href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip"><code>spindle-browser.zip</code></a>
-            and unzip it into a folder you will keep.</p></div></li>
-        <li><div><h3>Load it.</h3>
-          <p>Open <code>chrome://extensions</code>, turn on <strong>Developer mode</strong>, click
-            <strong>Load unpacked</strong> and choose the folder. Pin Spindle to the toolbar.</p></div></li>
+        <li><div><h3>Add the extension.</h3>
+          <p>Open the <a href="https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch">Chrome Web Store</a>,
+            choose <strong>Add to Chrome</strong> and confirm. Edge may ask you to allow extensions from other stores.</p></div></li>
+        <li><div><h3>Open the panel.</h3>
+          <p>Pin Spindle from the Extensions menu and click its icon, or press Alt+Shift+S
+            (Control+Shift+S on Mac).</p></div></li>
         <li><div><h3>Pick a model.</h3>
-          <p>Open the panel. Sign in with ChatGPT, use a model running on your computer, or add a provider's
-            key. Then ask it something.</p></div></li>
+          <p>Sign in with ChatGPT, add a provider's key, or choose a model running on your computer.
+            Type a message to start your first thread.</p></div></li>
       </ol>
-      <details class="more"><summary>Edge and Brave <small>the same, at their own address</small></summary>
-        <div><p>In Edge open <code>edge://extensions</code>; in Brave, <code>brave://extensions</code>. Chromium
-          116 or later, on desktop. Other Chromium browsers are untested. The panel opens from the toolbar
-          button or with Alt+Shift+S (Control+Shift+S on a Mac).</p></div></details>
-      <details class="more"><summary>Update <small>unzip over the same folder, then Reload</small></summary>
-        <div><p>Unzip the new <code>spindle-browser.zip</code> over the same folder, replacing its files, and
-          click <strong>Reload</strong> on Spindle's card at <code>chrome://extensions</code>. On macOS or Linux,
-          <code class="long">unzip -o spindle-browser.zip -d FOLDER</code> does it. Reload stops the turns
-          running in that browser; they show as interrupted, and Continue goes on.</p>
-          <p>The browser ties an unpacked extension's threads and keys to its folder's path, so another
-            folder, or this one moved or renamed, is a separate install. To move everything between two,
-            use Settings, Storage, <strong>Back up…</strong> in the one and <strong>Restore…</strong> in the other.</p></div></details>
-      <details class="more"><summary>Check the download <small>checksum and build attestation</small></summary>
-        <div><p>Each release file has a <code>.sha256</code> beside it on
+      <div class="migration" id="migrate">
+        <h3>Already using the ZIP?</h3>
+        <p>The Store install starts with an empty thread list. <strong>Keep the old copy installed</strong> until you verify the new one.</p>
+        <ol>
+          <li>Let work finish. In the old copy, go to <strong>Settings → Storage → Back up…</strong>.
+            Choose a private folder. Check the result for skipped or oversized threads.</li>
+          <li>Disable the old copy without removing it. Add Spindle from the Store, then use
+            <strong>Settings → Storage → Restore…</strong> and pick that folder.</li>
+          <li>Open your threads and check their files. Reconnect your host if you use one.
+            You only need to do this once, not after each update.</li>
+        </ol>
+        <p class="note">To include keys and sign-ins, enter a passphrase before backing up and again before restoring.
+          Only those credentials are encrypted. Threads and settings remain readable.
+          <a href="https://github.com/SiliconState/Spindle/blob/main/docs/chrome.md#switch-from-the-zip">Migration details and older versions</a>.</p>
+      </div>
+      <details class="more"><summary>Install the ZIP instead <small>manual updates</small></summary>
+        <div><p>For a manual install, download
+          <a href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip"><code>spindle-browser.zip</code></a>
+          and extract it into a permanent folder. Open <code>chrome://extensions</code>,
+          <code>edge://extensions</code> or <code>brave://extensions</code>, turn on <strong>Developer mode</strong>
+          and choose <strong>Load unpacked</strong>. Select the folder containing <code>manifest.json</code>.</p>
+          <p>To update, let work finish, back up, replace the files in the same folder and click
+          <strong>Reload</strong>. Don't remove the extension or change the folder path. Loading either GitHub ZIP
+          gives you a manual install, even the package built for Store submission.</p></div></details>
+      <details class="more"><summary>Verify the ZIP <small>checksum and build attestation</small></summary>
+        <div><p>Each release archive has a <code>.sha256</code> beside it on
           <a href="https://github.com/SiliconState/Spindle/releases/latest">the release</a>:
-          <code>sha256sum -c spindle-browser.zip.sha256</code> (on macOS, <code>shasum -a 256 -c</code>; on
+          <code class="long">sha256sum -c spindle-browser.zip.sha256</code> (on macOS, <code>shasum -a 256 -c</code>; on
           Windows, compare <code>Get-FileHash</code> with it). To see that the repository's own workflow
           built it: <code class="long">gh attestation verify spindle-browser.zip -R SiliconState/Spindle</code>.</p></div></details>
       <details class="more"><summary>Have your agent set it up <small>instructions written for AI agents</small></summary>
         <div><p>Spindle's site carries instructions for agents at
-          <a href="../llms.txt"><code>llms.txt</code></a>: what to download, how to check it, and what only
-          you can do. Give your agent this:</p>
-          <div class="cmd" data-copy="Read https://siliconstate.github.io/Spindle/llms.txt and set up Spindle for Browser for me: download and check the latest release, unzip it into a folder I will keep, and tell me the clicks that load it.">
-<pre><code>Read https://siliconstate.github.io/Spindle/llms.txt and set up Spindle for Browser
-for me: download and check the latest release, unzip it into a folder I will keep,
-and tell me the clicks that load it.</code></pre></div>
+          <a href="../llms.txt"><code>llms.txt</code></a>: how to get started and what only you can do. Give your agent this:</p>
+          <div class="cmd" data-copy="Read https://siliconstate.github.io/Spindle/llms.txt and help me install Spindle for Browser from the Chrome Web Store. If I already use the ZIP, help me keep my threads.">
+<pre><code>Read https://siliconstate.github.io/Spindle/llms.txt and help me install Spindle
+for Browser from the Chrome Web Store. If I already use the ZIP, help me keep my threads.</code></pre></div>
           <p>It will not ask for your keys: you type those into Spindle yourself.</p></div></details>
       <details class="more"><summary>Build it yourself <small>on Linux, or in WSL on Windows</small></summary>
         <div><p>It needs Rust, clang, curl, npm, python3 and user namespaces; Ubuntu 23.10 and later allow them
@@ -444,7 +454,7 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
             <tr><td>Commands</td><td>A Linux inside the browser, or a Spindle host you connect</td><td>A bubblewrap sandbox on Linux, with your Rust toolchain read-only if you ask</td></tr>
             <tr><td>Your tabs</td><td>Reads and acts on them, once you switch that on</td><td>No</td></tr>
             <tr><td>Spending limit</td><td>An optional dollar limit per thread, its tasks included, on its model page</td><td><code>--max-usd</code> per thread</td></tr>
-            <tr><td>Setup</td><td>Unzip, load, pick a model</td><td>One line on Linux, then <code>spindle login</code></td></tr>
+            <tr><td>Setup</td><td>Add from the Store, pick a model</td><td>One line on Linux, then <code>spindle login</code></td></tr>
             <tr><td>Best for</td><td>Work that starts on a page, or a machine with nothing installed</td><td>Real repositories, long builds, servers</td></tr>
           </tbody>
         </table>
@@ -454,10 +464,13 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
         <div><p>Chrome, Edge and Brave (Chromium 116 or later), on desktop; all three are tested. It is a Manifest
           V3 extension with a side panel. Other Chromium browsers are untested, and Firefox and Safari are not
           supported.</p></div></details>
-      <details class="qa"><summary>Why is it not in the Chrome Web Store?</summary>
-        <div><p>Not yet. Until it is, each release is a zip built, checked and attested by the repository's own
-          workflow, which you load as an unpacked extension. When you later move to the store's build, a backup
-          carries your threads and settings over.</p></div></details>
+      <details class="qa"><summary>Do I need to export threads before updating?</summary>
+        <div><p>No. Chrome updates a Store install in place, usually when Spindle is idle. If the update is
+          waiting, finish your work, close the panel and any Spindle tabs, then restart Chrome.
+          Don't uninstall: that deletes the local copy.</p>
+          <p>The Store reviews each new package, so its version can differ from the one on GitHub.
+          If you switch from a ZIP or change browser profiles, <a href="#migrate">move your threads once</a>.
+          They don't sync between installs.</p></div></details>
       <details class="qa"><summary>Can it see my other tabs?</summary>
         <div><p>Only with page reading on, which a new install has off. Page actions are a second switch on top
           of that. Take the browser's site access back and both go off. What a thread reads of a page, and a
@@ -485,9 +498,9 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
           included.</p></div></details>
       <details class="qa"><summary>Where are my threads kept, and how do I back them up?</summary>
         <div><p>In the extension's own storage on this computer. Removing the extension removes them. Settings,
-          Storage, <strong>Back up…</strong> writes every thread and your settings into a folder you choose, and
-          <strong>Restore…</strong> brings them back in any install. One thread moves by itself as a
-          <code>.spindle</code> file.</p></div></details>
+          Storage, <strong>Back up…</strong> saves idle local threads and settings to a private folder.
+          <strong>Restore…</strong> adds missing threads and replaces settings. Threads on your host stay there.
+          To copy just one thread, use <strong>Export a copy</strong>.</p></div></details>
       <details class="qa"><summary>Do I need Spindle on my computer too?</summary>
         <div><p>No. Connecting a native Spindle host is optional. It adds a second place for commands to run, and
           a thread can move there to keep going on your machine (Run on my host), then come back.</p></div></details>
@@ -503,7 +516,7 @@ chrome/build.sh         <span class="c"># the extension, into chrome/dist</span>
       <p class="eyebrow">Spindle for Browser · free and open source</p>
       <h2 id="get-h">Put it beside <em>your next tab</em>.</h2>
       <div class="actions">
-        <a class="button primary big" href="https://github.com/SiliconState/Spindle/releases/latest/download/spindle-browser.zip">Download for Chrome, Edge and Brave</a>
+        <a class="button primary big" href="https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch">Add to Chrome</a>
         <a class="button big" href="#install">Install guide</a>
         <a class="button big" href="https://github.com/SiliconState/Spindle">Source on GitHub</a>
       </div>

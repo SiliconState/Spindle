@@ -38,6 +38,7 @@ cat > "$out/package.json" <<PACKAGE
   "description": "Spindle inside a JS/TS app: durable agent sessions in Node, Electron or a browser worker",
   "license": "MIT",
   "repository": "github:SiliconState/Spindle",
+  "homepage": "https://github.com/SiliconState/Spindle/blob/main/docs/embedded.md",
   "type": "module",
   "engines": { "node": ">=20" },
   "exports": {

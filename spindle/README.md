@@ -1,7 +1,9 @@
 # Spindle workspace
 
 The Rust workspace for Spindle, plus its JavaScript and Python clients and Spindle for
-Browser (Chrome, Edge and Brave).
+Browser (Chrome, Edge and Brave). To use the extension without building it,
+[install from the Chrome Web Store](https://chromewebstore.google.com/detail/spindle-for-browser-open/magnkfhplfnlffohddokjkcmbkgacpch).
+[Moving from an unpacked copy?](../docs/chrome.md#switch-from-the-zip)
 
 | Member | Contents |
 | --- | --- |

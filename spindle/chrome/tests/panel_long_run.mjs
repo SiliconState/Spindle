@@ -214,6 +214,11 @@ await panel.until('globalThis.spindlePanel?.engine', { timeout: 60_000, what: 't
 // this computer, a key), and no starters yet.
 const firstRun = await panel.until(`(() => { const start = document.querySelector('#start'); return start && !start.hidden ? { ways: [...start.querySelectorAll('button')].filter((button) => !button.hidden).map((button) => button.id), signin: document.querySelector('#start-signin-label').textContent, starters: !document.querySelector('#starters').hidden } : null; })()`, { what: 'the first run\'s ways in' });
 await panel.screenshot(join(shots, 'first-run.png'));
+await panel.click('#start-restore');
+await panel.until(`document.querySelector('#settings-dialog').open && document.querySelector('[data-fold="storage"]').open && document.activeElement.id === 'backup-passphrase'`, { what: 'the first-run shortcut to Storage' });
+const restoreWay = await panel.eval(`document.querySelector('#backup-restore').offsetParent && document.querySelector('#backup-restore').textContent`);
+check('a new install can reach Restore before setting up a provider', () => assert.equal(restoreWay, 'Restore…'));
+await panel.click('#settings-dialog [data-close]');
 await panel.click('#start-key');
 const keyWay = await panel.until(`document.querySelector('#settings-dialog').open ? { note: document.querySelector('#settings-note').textContent, providers: document.querySelector('[data-fold="providers"]').open } : null`, { what: 'Settings from the first run' });
 await panel.click('#settings-dialog [data-close]');
@@ -246,7 +251,7 @@ const started = await panel.eval(`({ box: document.querySelector('#prompt').valu
 await panel.screenshot(join(shots, 'first-run-starters.png'));
 await panel.eval(`(() => { const box = document.querySelector('#prompt'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 check('a first run offers the ways to give it a model (each the one Settings has), then things to try that go in the box', () => {
-  assert.deepEqual(firstRun.ways.filter((id) => id !== 'start-signin'), ['start-local', 'start-key']);
+  assert.deepEqual(firstRun.ways.filter((id) => id !== 'start-signin'), ['start-local', 'start-key', 'start-restore']);
   if (firstRun.ways.includes('start-signin')) assert.match(firstRun.signin, /^Sign in (with ChatGPT|to .+)$/);
   assert.equal(firstRun.starters, false, 'nothing to try before a model is there');
   assert.deepEqual(keyWay, { note: "Add a provider's key, or sign in, to begin.", providers: true });
